@@ -54,6 +54,7 @@ from datetime import datetime
 from typing import Literal
 
 from unified_pipeline.core.render_check import entry_lines
+from unified_pipeline.core.text_norm import MONTH_PATTERN
 
 from ..fan_out import is_split_record
 from ..formatting import _set_font, format_date_for_section
@@ -302,6 +303,10 @@ _SINGLE_YEAR_RE = re.compile(r'\d{4}')
 # What may join the two years of a range the CV writes itself: "2013-2023",
 # "2014 - 2024", "2000/2003".
 _STATED_RANGE_JOINER = r'\s*[-\u2013\u2014/]\s*'
+# The month, or month and day, a stated range may write before its end year:
+# "12/2014 - 12/2024", "12/01/2014 - 12/01/2024", "Dec 2014 - Dec 2024" (#2207).
+# The start year needs none: `\b` already lets a month sit in front of it.
+_STATED_END_MONTH = rf'(?:(?:\d{{1,2}}/){{1,2}}|(?i:{MONTH_PATTERN})\s*(?:\d{{1,2}},?\s+)?)?'
 
 
 def _stated_expiry_year(recertification_date: object, current_year: int | None = None) -> str:
@@ -326,10 +331,12 @@ def _stated_expiry_year(recertification_date: object, current_year: int | None =
 
 def _cv_states_the_range(start_fmt: str, recert_fmt: str, source_text: str) -> bool:
     """True when the source line itself writes "<start>-<recert>" as one
-    range, so the range is the CV's own wording, not a derived one."""
+    range, so the range is the CV's own wording, not a derived one. Either
+    year may carry a month ("12/2014 - 12/2024", #2207), and each date may
+    sit in its own parentheses ("(12/01/2014) - (12/01/2024)")."""
     if not source_text or not _SINGLE_YEAR_RE.fullmatch(recert_fmt):
         return False
-    pattern = rf'\b{re.escape(start_fmt)}{_STATED_RANGE_JOINER}{recert_fmt}\b'
+    pattern = rf'\b{re.escape(start_fmt)}\)?{_STATED_RANGE_JOINER}\(?{_STATED_END_MONTH}{recert_fmt}\b'
     return re.search(pattern, str(source_text)) is not None
 
 
