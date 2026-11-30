@@ -241,16 +241,26 @@ _PERCENT_EFFORT_ACTIVITY_SYNONYMS: dict[str, str] = {
     'total': 'Total',
 }
 
-# A percent cell as stage 2 emits it: digits then '%', an optional space
+# A percent cell's number: a whole number, optionally with one or two
+# decimals ("10", "22.5", "33.25", #2208). No sign, so never below 0.
+_PERCENT_NUMBER = r'(\d{1,3}(?:\.\d{1,2})?)'
+# The largest percent a cell may hold; a larger number is refused.
+_PERCENT_EFFORT_MAX = 100
+# A percent cell as stage 2 emits it: the number then '%', an optional space
 # between ("10%" or "10 %"). Matched cell-by-cell against the row's non-
 # activity cells; the FIRST such cell wins, so a stray '%' anywhere else in
 # the row (e.g. a Yes/No cell can't have one, but a header cell can) doesn't
 # get picked over a genuine percent cell.
-_PERCENT_CELL_RE = re.compile(r'^(\d{1,3})\s*%$')
-# A bare integer cell, used ONLY when no cell in the row contains a literal
+_PERCENT_CELL_RE = re.compile(rf'^{_PERCENT_NUMBER}\s*%$')
+# A bare number cell, used ONLY when no cell in the row contains a literal
 # '%' at all -- so a malformed percent cell (e.g. "10 pct") never silently
 # falls back to reading some unrelated numeric cell as the percentage.
-_BARE_INT_CELL_RE = re.compile(r'^(\d{1,3})$')
+_BARE_NUMBER_CELL_RE = re.compile(rf'^{_PERCENT_NUMBER}$')
+# A bare decimal no larger than this is how a full-time-equivalent fraction
+# is written ("0.6" FTE is 60%, "1.0" is full time), not a percent: read
+# as one it would print 60% effort as "0.6%". Refused unless the cell
+# itself carries '%' (#2208).
+_FTE_FRACTION_MAX = 1
 
 # The hierarchy substring AND, since #260's TRAINING-collision fix, the
 # taxonomy code stage 3b can also assign a J row even when dedup leaves it
@@ -377,6 +387,37 @@ def _percent_effort_row_has_extra_cells(text: str) -> bool:
     return any(cells[_PERCENT_EFFORT_MAX_ROW_CELLS:])
 
 
+def _is_blank_percent_effort_row(text: str) -> bool:
+    """Whether `text` is a blank form row: a template activity and every
+    other cell empty ("Research |  |"). The template prints that label
+    already, so the row has nothing to write and nothing an entry could
+    lose by leaving the Appendix (#2208)."""
+    cells = [c.strip() for c in text.split(_PERCENT_EFFORT_CELL_SEPARATOR)]
+    return (len(cells) > 1 and not any(cells[1:])
+            and _map_percent_effort_activity(cells[0]) is not None)
+
+
+def _first_percent(cells: list[str], cell_re: re.Pattern[str]) -> str | None:
+    """The "NN%" text of the first of `cells` that `cell_re` matches with a
+    number no larger than `_PERCENT_EFFORT_MAX`, or None. The whole part
+    prints without leading zeros ("05" -> "5%"), a fraction as written
+    ("7.50" -> "7.50%"): never rounded (#2208)."""
+    for cell in cells:
+        m = cell_re.match(cell)
+        if m and float(m.group(1)) <= _PERCENT_EFFORT_MAX:
+            whole, point, fraction = m.group(1).partition('.')
+            return f"{int(whole)}{point}{fraction}%"
+    return None
+
+
+def _is_fte_fraction(cell: str) -> bool:
+    """Whether a bare cell is a decimal no larger than `_FTE_FRACTION_MAX`
+    ("0.6", "1.0"): a full-time-equivalent fraction, never read as a
+    percent."""
+    m = _BARE_NUMBER_CELL_RE.match(cell)
+    return bool(m) and '.' in cell and float(m.group(1)) <= _FTE_FRACTION_MAX
+
+
 def _parse_percent_effort_row(text: str) -> PercentEffortRow | None:
     """Parse one pipe-joined J source row (stage 2's table-row shape, e.g.
     "Teaching | 10% | Yes") into a `PercentEffortRow`. Returns None only when
@@ -390,18 +431,10 @@ def _parse_percent_effort_row(text: str) -> PercentEffortRow | None:
     other_cells = cells[1:]
 
     has_percent_sign = any('%' in c for c in other_cells)
-    percent = None
-    for cell in other_cells:
-        m = _PERCENT_CELL_RE.match(cell)
-        if m and 0 <= int(m.group(1)) <= 100:
-            percent = f"{int(m.group(1))}%"
-            break
+    percent = _first_percent(other_cells, _PERCENT_CELL_RE)
     if percent is None and not has_percent_sign:
-        for cell in other_cells:
-            m = _BARE_INT_CELL_RE.match(cell)
-            if m and 0 <= int(m.group(1)) <= 100:
-                percent = f"{int(m.group(1))}%"
-                break
+        bare_cells = [c for c in other_cells if not _is_fte_fraction(c)]
+        percent = _first_percent(bare_cells, _BARE_NUMBER_CELL_RE)
 
     # Cell 3 (the third pipe-separated cell overall) is the "does it involve
     # trainees" column. A real run's "Teaching | 3 | X" showed this cell can
@@ -940,7 +973,8 @@ class PassthroughSection:
         (`_percent_effort_rows`: its text's lines, or its stage-4 records
         when the text has no cell separator, #2192), each placed on its own
         (`_place_percent_effort_row`), and the entry is consumed only when
-        every row is. Each row is parsed and activity-mapped FIRST: an unmapped activity may still be
+        every row is. A blank form row (`_is_blank_percent_effort_row`) is
+        skipped: it neither blocks that nor, alone, consumes an entry. Each row is parsed and activity-mapped FIRST: an unmapped activity may still be
         the source table's own header row (`_is_percent_effort_header_row`,
         checked regardless of cell count -- the real 13-CV corpus header has
         4, uid 1FRABQ), consumed with nothing written. Only a MAPPED
@@ -982,7 +1016,7 @@ class PassthroughSection:
         consumed = []
         written: dict[str, PercentEffortRow] = {}
         for entry in candidates:
-            lines = _percent_effort_rows(entry)
+            lines = [line for line in _percent_effort_rows(entry) if not _is_blank_percent_effort_row(line)]
             placed = [self._place_percent_effort_row(table, row_index, written, line) for line in lines]
             if placed and all(placed):
                 consumed.append(entry)
