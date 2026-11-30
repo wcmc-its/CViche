@@ -3287,3 +3287,120 @@ def test_847_each_paragraph_shape_reaches_every_reader_output(tmp_path):
     expected = [scrubbed for _, scrubbed in _847_READER_PARAGRAPHS]
     assert [e["text"] for e in extract_unified_elements(str(path))["elements"]] == expected
     assert extract_text_from_docx(str(path)) == expected
+
+
+
+# --------------------------------------------------------------------------
+# #259 (GFIDGK): row 0's first line is a stacked record, not a table header
+# --------------------------------------------------------------------------
+
+_STACKED_TITLES = ["Example Service Award", "Example Writing Award", "Example Lecture Award"]
+_STACKED_EXTRA_TITLE = "Example Sample Prize"
+_STACKED_ORGS = ["Fictional Guild A", "Fictional Guild B", "Fictional Guild C"]
+_STACKED_DATES = ["01/2011", "02/2012", "03/2013"]
+_PLAIN_ROW = [["Example workshop on sample methods"], ["Fictional Institute"], ["04/2014"]]
+
+
+def _stacked_table_docx(path, rows):
+    """One table; `rows` is a list of rows, each a list of cells, each a list
+    of paragraphs, with a blank paragraph between records as a stacked
+    WCM-template cell has."""
+    doc = Document()
+    table = doc.add_table(rows=len(rows), cols=len(rows[0]))
+    for r, row in enumerate(rows):
+        for c, paragraphs in enumerate(row):
+            cell = table.cell(r, c)
+            cell.paragraphs[0].text = paragraphs[0] if paragraphs else ""
+            for text in paragraphs[1:]:
+                cell.add_paragraph("")
+                cell.add_paragraph(text)
+    doc.save(str(path))
+    return str(path)
+
+
+def _table_headers_and_row0(path):
+    elements = extract_unified_elements(path)["elements"]
+    headers = [e["text"] for e in elements if e["type"] == "table_header"]
+    content = next((e for e in elements if e["type"] in ("table_content", "table")), None)
+    return headers, content["data"][0] if content else None
+
+
+def _cell_lines(cell):
+    return [line for line in cell["text"].split("\n") if line.strip()]
+
+
+def test_one_row_stacked_table_keeps_its_first_title_in_the_row(tmp_path):
+    """GFIDGK: a one-row honors table (titles | organizations | dates, one
+    paragraph per award; the last two awards have no organization or date).
+    The first title was taken as the table header, so the row's titles no
+    longer lined up with its dates."""
+    titles = [*_STACKED_TITLES, _STACKED_EXTRA_TITLE]
+    path = _stacked_table_docx(
+        tmp_path / "honors.docx", [[titles, _STACKED_ORGS[:2], _STACKED_DATES[:2]]])
+
+    headers, row0 = _table_headers_and_row0(path)
+
+    assert headers == []
+    assert _cell_lines(row0[0]) == titles
+    assert _cell_lines(row0[2]) == _STACKED_DATES[:2]
+
+
+def test_stacked_row_zero_with_equal_line_counts_keeps_its_first_title(tmp_path):
+    """GFIDGK: a two-row table whose row 0 stacks two records per cell."""
+    titles = [_STACKED_TITLES[0], "Example Writing Award for Fictional Contributions to a Sample Guild Committee"]
+    path = _stacked_table_docx(
+        tmp_path / "programs.docx", [[titles, _STACKED_ORGS[:2], _STACKED_DATES[:2]], _PLAIN_ROW])
+
+    headers, row0 = _table_headers_and_row0(path)
+
+    assert headers == []
+    assert _cell_lines(row0[0]) == titles
+
+
+@pytest.mark.parametrize(
+    "rows, header",
+    [
+        # column labels: no first line carries a digit
+        ([[["Research Role", "Example Fellowship"], ["Institution", "Fictional Institute"],
+           ["Dates", "05/2015-06/2016"]], _PLAIN_ROW], "Research Role"),
+        # an all-caps section heading over dated records in a one-row table
+        ([[["HONORS AND AWARDS", *_STACKED_TITLES], _STACKED_ORGS[:2], _STACKED_DATES[:2]]],
+         "HONORS AND AWARDS"),
+        # a title-case heading over N dated records: one line more than its siblings
+        ([[["Honors and Awards", *_STACKED_TITLES], _STACKED_ORGS, _STACKED_DATES]], "Honors and Awards"),
+        # a title-case sub-heading over one dated record
+        ([[["Example Awards", _STACKED_TITLES[0]], _STACKED_ORGS[:1], _STACKED_DATES[:1]]], "Example Awards"),
+        # a column label holding a digit that is not a year
+        ([[["Research Role", "Example Fellowship"], ["Phase 2 Site", "Fictional Institute"],
+           ["Dates", "05/2015"]], _PLAIN_ROW], "Research Role"),
+        # a two-row table whose row 0 cells disagree on their line counts
+        ([[_STACKED_TITLES, _STACKED_ORGS[:2], _STACKED_DATES[:2]], _PLAIN_ROW], _STACKED_TITLES[0]),
+        # a one-line first cell beside a date (#886)
+        ([[["Example Research Fellow"], ["07/2017-08/2018"]]], "Example Research Fellow"),
+        # dated lines in the first cell, but no other cell has a value
+        ([[["Example Service Award 2011", "Example Writing Award 2016"], []]], "Example Service Award 2011"),
+    ],
+)
+def test_a_real_row_zero_header_line_is_still_the_table_header(tmp_path, rows, header):
+    path = _stacked_table_docx(tmp_path / "header.docx", rows)
+
+    headers, _ = _table_headers_and_row0(path)
+
+    assert headers[:1] == [header]
+
+
+@pytest.mark.parametrize("stacked", [True, False])
+def test_a_form_label_row_zero_reaches_the_table_content(tmp_path, stacked):
+    """A one-row table whose first cell ends in a form label (":") is content,
+    not a header (#811 round 2), even when it also reads as stacked (#259):
+    two lines with a year, beside a value cell."""
+    first = ["Example Service Award 2011", "Example Panel Seat:"]
+    values = _STACKED_ORGS[:2] if stacked else ["Fictional Guild A"]
+    path = _stacked_table_docx(tmp_path / "form.docx", [[first, values]])
+
+    elements = extract_unified_elements(path)["elements"]
+    data = [row for e in elements if e["type"] in ("table_content", "table") for row in e["data"]]
+    lines = [line for row in data for cell in row for line in _cell_lines(cell)]
+
+    assert [e["text"] for e in elements if e["type"] == "table_header"] == []
+    assert set(first + values) <= set(lines)

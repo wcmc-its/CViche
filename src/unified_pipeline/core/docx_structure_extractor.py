@@ -1344,6 +1344,36 @@ def _table_header_element(
     }
 
 
+def _row0_first_line_is_stacked_value(rows: list[list[dict[str, Any]]]) -> bool:
+    """True when row 0's first line is its first record, not a header (#259, GFIDGK).
+
+    A WCM-template table often holds a whole section in one row: each cell
+    has one paragraph per record (titles | organizations | dates). Taking
+    the first title as the table header left the row with one title fewer
+    than its dates, and stage 4 paired them by position. Row 0 reads as
+    stacked when its first cell has 2+ lines, another cell has a value,
+    the first lines carry a year (a dated line is a record, while a
+    column-label line never carries one, #424), and every non-blank cell
+    has the first cell's line count. A one-row table also reads as stacked
+    when the counts differ, unless the first cell has exactly one line more
+    than its fullest sibling: that is a heading over N records. An all-caps
+    first line ("HONORS AND AWARDS") stays a header.
+    """
+    if not rows or not row_has_nonblank_value_cells(rows[0]):
+        return False
+    cell_lines = [_nonblank_lines(_cell_text(cell)) for cell in rows[0]]
+    first_count = len(cell_lines[0])
+    if first_count < 2 or cell_lines[0][0].isupper():
+        return False
+    first_lines = [lines[0] for lines in cell_lines if lines]
+    if not any(_YEAR_RE.search(line) for line in first_lines):
+        return False
+    sibling_counts = {len(lines) for lines in cell_lines[1:] if lines}
+    if len(rows) == 1:
+        return first_count != max(sibling_counts) + 1
+    return sibling_counts == {first_count}
+
+
 def _handle_table_row_zero(
     table_data: dict[str, Any],
     first_cell_text: str,
@@ -1386,11 +1416,16 @@ def _handle_table_row_zero(
         or is_blank_value_field_row(first_cell_text, row_0, data)  # #1226
     )
 
+    row0_is_stacked_value = not row0_is_form_label and _row0_first_line_is_stacked_value(data)
+
     new_elements: list[dict[str, Any]] = []
     num_table_headers_emitted = 0
     lines = first_cell_text.strip().split('\n')
 
-    if not row0_is_form_label:
+    if row0_is_stacked_value:
+        # #259: row 0's first line is a record; no header line to emit.
+        table_rows = data[1:]
+    elif not row0_is_form_label:
         # Use just the first line as the header text
         header_text = lines[0].strip()
 
@@ -1424,8 +1459,10 @@ def _handle_table_row_zero(
         if remaining_content and (len(remaining_content) > 50 or remaining_content.count('\n') >= 2):
             # Get the rest of row 0 (other cells) to pair with the remaining content
             if len(row_0) > 1:
-                # Create a modified row with the remaining content in cell 0
-                modified_row = [{"text": remaining_content}] + row_0[1:]
+                # Create a modified row with the remaining content in cell 0;
+                # a stacked first line is a record and stays in it (#259).
+                first_cell = row_0[0] if row0_is_stacked_value else {"text": remaining_content}
+                modified_row = [first_cell] + row_0[1:]
                 current_content_rows.append(modified_row)
                 row0_other_cells_recovered = True
             else:
