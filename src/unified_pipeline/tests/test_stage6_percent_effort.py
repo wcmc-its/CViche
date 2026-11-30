@@ -170,6 +170,113 @@ def test_bare_integer_rows_render_with_percent_sign_appended(tmp_path):
         assert _clean_inline_tabs(source_text) not in appendix
 
 
+def test_decimal_percent_rows_render_as_written(tmp_path):
+    """#2208: a percent with one or two decimals, with or without '%', fills
+    its row as the CV writes it (never rounded) and leaves the Appendix."""
+    entries = [
+        _OWNER_ENTRY,
+        _j_entry("Teaching | 2.5% | Yes", 1),
+        _j_entry("Clinical | 61.25 | No", 2),
+        _j_entry("Administrative | 0.5 % | No", 3),
+        _j_entry("Research | 35.75 | Yes", 4),
+    ]
+    doc = _render(tmp_path, entries)
+    rows = _j_rows_by_label(doc)
+
+    assert rows["Teaching"] == ["Teaching", "2.5%", "Yes"]
+    assert rows["Clinical"] == ["Clinical", "61.25%", "No"]
+    assert rows["Administrative"] == ["Administrative", "0.5%", "No"]
+    assert rows["Research"] == ["Research", "35.75%", "Yes"]
+
+    appendix = _appendix_text(doc)
+    for source_text in ("Teaching | 2.5% | Yes", "Clinical | 61.25 | No",
+                        "Administrative | 0.5 % | No", "Research | 35.75 | Yes"):
+        assert _clean_inline_tabs(source_text) not in appendix
+
+
+def test_piped_table_with_bare_decimal_percents_fills_and_is_consumed(tmp_path):
+    """#2208's shape: a whole piped table under one entry, its own header row
+    first, bare decimal percents, and two blank form rows (activity only).
+    The decimal rows fill, the blank rows stay blank, and the entry is
+    consumed: a blank row has nothing the template doesn't already print."""
+    text = ("Area | Percent Effort (%) | Involves learners? (Yes/No)\n"
+            "Teaching | 22.5 |\nClinical | 77.5 |\nAdministrative |  |\n"
+            "Research |  |\nTotal | 100% |")
+    doc = _render(tmp_path, [_OWNER_ENTRY, _j_entry(text, 1)])
+    rows = _j_rows_by_label(doc)
+
+    assert rows["Teaching"] == ["Teaching", "22.5%", ""]
+    assert rows["Clinical"] == ["Clinical", "77.5%", ""]
+    assert rows["Administrative"] == ["Administrative", "", ""]
+    assert rows["Research"] == ["Research", "", ""]
+    appendix = _appendix_text(doc)
+    assert "22.5" not in appendix and "Teaching" not in appendix
+
+
+def test_blank_row_beside_an_unplaced_row_stays_appendix_bound(tmp_path):
+    """A blank form row never blocks consumption, but it does not lift the
+    rule for any other row: beside a row that can't be placed, the entry
+    stays in the Appendix whole, and its placeable row is still written."""
+    text = "Teaching | 22.5 |\nResearch |  |\nOther duties | 5% | No"
+    doc = _render(tmp_path, [_OWNER_ENTRY, _j_entry(text, 1)])
+
+    assert _clean_inline_tabs(text) in _appendix_text(doc)
+    assert _j_rows_by_label(doc)["Teaching"] == ["Teaching", "22.5%", ""]
+
+
+def test_blank_row_is_a_template_activity_with_every_other_cell_empty():
+    """Only a mapped activity with empty cells is blank; a number, a Yes/No,
+    an unknown activity or a line with no cell separator is not."""
+    blank = passthrough._is_blank_percent_effort_row
+    assert blank("Research |  |") and blank("Clinical Care | |  |") and blank("TEACHING |  | ")
+    for not_blank in ("Research | 0 |", "Research |  | Yes", "Other duties |  |", "Research", "|  |"):
+        assert not blank(not_blank), not_blank
+
+
+def test_decimal_percent_over_100_not_written_stays_appendix_bound(tmp_path):
+    """The 0-100 range applies to a decimal too: 100.5 is refused, its row
+    left blank and its entry left in the Appendix."""
+    doc = _render(tmp_path, [_OWNER_ENTRY, _j_entry("Teaching | 100.5% | Yes", 1)])
+
+    assert _clean_inline_tabs("Teaching | 100.5% | Yes") in _appendix_text(doc)
+    assert _j_rows_by_label(doc)["Teaching"] == ["Teaching", "", ""]
+
+
+def test_percent_cell_number_shapes_parsed_or_refused():
+    """Which percent cells parse, and the text each writes: a whole number
+    prints without leading zeros (as before #2208), a fraction as written;
+    a value over 100, more than two decimals, or not a plain number is
+    refused."""
+    def percent(cell: str) -> str | None:
+        return passthrough._parse_percent_effort_row(f"Teaching | {cell} | Yes").percent
+
+    assert percent("007%") == "7%"
+    assert percent("05.50%") == "5.50%"
+    assert percent("100.0") == "100.0%"
+    assert percent("0.25%") == "0.25%"
+    assert percent("1.5") == "1.5%"
+    for refused in ("100.01", "101%", "12.345", "12.", ".5", "1.2.3", "12,5%", "twelve"):
+        assert percent(refused) is None, refused
+
+
+def test_bare_fte_fraction_is_not_read_as_a_percent(tmp_path):
+    """#2208: a bare decimal of 1 or less is how a full-time-equivalent
+    fraction is written (0.6 FTE is 60%). Read as a percent it would print
+    "0.6%", so it is refused and its entry stays in the Appendix; the same
+    number with a '%' sign is a percent."""
+    def percent(cell: str) -> str | None:
+        return passthrough._parse_percent_effort_row(f"Research | {cell} | No").percent
+
+    for fraction in ("0.6", "0.05", "1.0", "1.00", "0.0"):
+        assert percent(fraction) is None, fraction
+    assert percent("0.6%") == "0.6%"
+    assert (percent("0"), percent("1")) == ("0%", "1%")  # a whole number reads as before
+
+    doc = _render(tmp_path, [_OWNER_ENTRY, _j_entry("Research | 0.6 | No", 1)])
+    assert _clean_inline_tabs("Research | 0.6 | No") in _appendix_text(doc)
+    assert _j_rows_by_label(doc)["Research"] == ["Research", "", ""]
+
+
 def test_total_row_survives_and_is_not_duplicated(tmp_path):
     """#260's own recorded trap: a coarser filter ate this exact row."""
     entries = [_OWNER_ENTRY, _j_entry("Total | 100% |", 1)]
@@ -474,18 +581,41 @@ def test_pipe_free_table_led_by_its_header_row_fills_from_its_stage4_records(tmp
     assert "Research 70% Yes" not in _appendix_text(doc)
 
 
-def test_pipe_free_table_with_an_unfilled_record_stays_appendix_bound(tmp_path):
-    """A record with no percent (a blank form row) is not placed, so the
-    entry stays in the Appendix whole, as every unplaced row's entry does."""
-    text = "AREA SHARE TEACHING CLINICAL\tTOTAL 100%"
-    records = [_j_record("TEACHING", None, None), _j_record("CLINICAL", None, None),
+def test_pipe_free_table_with_decimal_record_percents_fills_as_written(tmp_path):
+    """#2208 on the records path: a decimal percent, a float or a string
+    with '%', fills its row as written and the entry leaves the Appendix."""
+    text = "AREA SHARE LEARNERS?\tTEACHING 17.5 Yes\tRESEARCH 82.5% No\tTOTAL 100%"
+    records = [_j_record("TEACHING", 17.5, True), _j_record("RESEARCH", "82.5%", False),
                _j_record("TOTAL", 100, None)]
     doc = _render(tmp_path, [_OWNER_ENTRY, _j_table_entry(text, records, 1)])
     rows = _j_rows_by_label(doc)
 
-    assert "TOTAL 100%" in _appendix_text(doc)
+    assert rows["Teaching"] == ["Teaching", "17.5%", "Yes"]
+    assert rows["Research"] == ["Research", "82.5%", "No"]
+    assert "TOTAL 100%" not in _appendix_text(doc)
+
+
+def test_pipe_free_table_with_blank_records_fills_the_rest_and_is_consumed(tmp_path):
+    """#2208: a record with no percent and no Yes/No (a blank form row) is
+    skipped, not refused, so the entry is consumed once its other records
+    are placed. A record with no percent but a Yes/No is not blank: it is
+    not placed, and its entry stays in the Appendix whole."""
+    text = "AREA SHARE TEACHING CLINICAL\tTOTAL 100%"
+    records = [_j_record("TEACHING", None, None), _j_record("CLINICAL", None, None),
+               _j_record("TOTAL", 100, None)]
+    kept_text = "AREA SHARE RESEARCH\tRESEARCH Yes"
+    kept = [_j_record("RESEARCH", None, True)]
+    doc = _render(tmp_path, [_OWNER_ENTRY, _j_table_entry(text, records, 1),
+                             _j_table_entry(kept_text, kept, 2)])
+    rows = _j_rows_by_label(doc)
+    appendix = _appendix_text(doc)
+
+    assert "TOTAL 100%" not in appendix
     assert rows["Teaching"] == ["Teaching", "", ""]
     assert rows["Clinical"] == ["Clinical", "", ""]
+    assert rows["Total"] == ["Total", "100%", ""]
+    assert "RESEARCH Yes" in appendix
+    assert rows["Research"] == ["Research", "", ""]
 
 
 def test_piped_text_is_read_from_its_text_not_its_records(tmp_path):
