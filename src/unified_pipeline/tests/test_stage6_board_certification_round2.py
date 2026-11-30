@@ -1613,6 +1613,33 @@ class TestRecertificationIsNeverTheRangeEnd:
         assert (_format_certification_date_str(fields, "Example Board, 2005, recertified 2015")
                 == "2005 (recertified 2015)")
 
+    def test_a_stated_range_with_a_month_before_each_year_is_kept(self):
+        # #2207: the month in front of the end year hid the stated range, so
+        # a validity period printed as a recertification once its end passed.
+        fields = {"year_certified": "2014-06", "recertification_date": "2024-06"}
+        for dates in ("06/2014 – 06/2024", "6/2014-6/2024", "06/15/2014 - 06/15/2024",
+                      "Jun 2014 - Jun 2024", "June 2014 — June 2024",
+                      "Sept. 2014 - Sept. 2024", "June 15, 2014 - June 15, 2024",
+                      "(06/15/2014) – (06/14/2024)"):
+            source = f"Example Board of Testing\tA12345\t{dates}"
+            assert _format_certification_date_str(fields, source, current_year=2026) == "2014-2024", dates
+
+    def test_a_month_dated_recertification_is_still_named(self):
+        fields = {"year_certified": "2014-06", "recertification_date": "2024-06"}
+        for source in ("Example Board, 06/2014, recertified 06/2024",
+                       "Example Board 06/2014 - renewed 06/2024",
+                       "Example Board Jun 2014; recert Jun 2024",
+                       "Example Board (06/2014) - (recertified 06/2024)"):
+            assert (_format_certification_date_str(fields, source, current_year=2026)
+                    == "2014 (recertified 2024)"), source
+
+    def test_the_rendered_row_keeps_a_month_dated_range_its_source_line_states(self):
+        gen = _generator()
+        entry = _certification("Example Board of Testing", "2014-06", "2024-06")
+        entry["text"] = "Example Board of Testing\tA12345\t06/2014 – 06/2024"
+        gen._fill_board_certification([entry])
+        assert _rows_after_board(gen) == [("Example Board of Testing", "A12345", "2014-2024")]
+
     def test_the_rendered_row_keeps_a_range_its_source_line_states(self):
         gen = _generator()
         entry = _certification("Example Board of Testing", "2013", "2023")
