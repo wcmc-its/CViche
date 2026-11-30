@@ -48,6 +48,7 @@ except ImportError as exc:
         "python-docx is required for stage 6. Install with: pip install python-docx lxml"
     ) from exc
 
+from unified_pipeline.core.credentials import CREDENTIALS
 from unified_pipeline.core.render_check import entry_fragments
 from unified_pipeline.core.two_digit_year import expand_two_digit_year
 
@@ -97,6 +98,27 @@ CONTACT_BLOCK_CODE = 'A'
 _CONTACT_EMPLOYER_FIELDS = ('department', 'institution')
 # Where one contact-block `title` string separates two posts.
 _CONTACT_TITLE_SEPARATOR_RE = re.compile(r'[\n\t;]')
+# A contact-block title stage 4 filled with the owner's post-nominals ("MD,
+# PhD", "DO, FACP") names no post (#2001). It is credentials only when one
+# word, periods dropped, is a degree or credential `core.credentials.
+# CREDENTIALS` lists, and every word is a listed one or a post-nominal of a
+# shape that list lacks. An acronym post ("CEO", "CMO, MD") is neither, so it
+# keeps its row.
+_CREDENTIAL_WORDS = frozenset(credential.replace('.', '') for credential in CREDENTIALS)
+# A listed word counts only when abbreviation-shaped -- 2-6 letters, a capital
+# first and another after it -- so a "Prof" or "Dr" stays a word of a post.
+_CREDENTIAL_SHAPED_WORD_RE = re.compile(r'(?=(?:[a-z]*[A-Z]){2})[A-Z][A-Za-z]{1,5}')
+# The suffix of a certified title: "PA-C", "ANP-BC".
+_CERTIFICATION_SUFFIX = r'(?:BC|C)'
+# Post-nominals the list lacks: the physical-therapist licence ("PT"), a
+# fellowship ("FACS") or licence ("LCSW") but not a rank ("LTC", "LCDR",
+# "LCOL"), a board ("ABPP", "BCPS"), a Royal College membership ("MRCP") or a
+# certified title ("PA-C").
+_UNLISTED_CREDENTIAL_RE = re.compile(
+    rf'PT|(?:F|L(?!T|CDR|COL))[A-Z]{{2,4}}|(?:AB|BC|MR)[A-Z]{{1,3}}|[A-Z]{{2,5}}-{_CERTIFICATION_SUFFIX}')
+# A title's words: split at commas, slashes and whitespace ("MD/PhD"), and at
+# a hyphen ("MD-PhD") unless a certification suffix follows it.
+_CREDENTIAL_WORD_SEPARATOR_RE = re.compile(rf'[,/\s]+|-(?!{_CERTIFICATION_SUFFIX}\b)')
 
 # A start-only D row renders "<start>-Present" only when its source text
 # leaves that year open ("2019 -", "2019 - present"), else the bare start
@@ -405,6 +427,21 @@ def _contact_titles(title: object) -> list[str]:
             for part in _CONTACT_TITLE_SEPARATOR_RE.split(value) if _title_key(part)]
 
 
+def _names_only_credentials(title: str) -> bool:
+    """True when `title` is a list of degree and credential abbreviations
+    ("MD, PhD", "PsyD, ABPP"), not a post (#2001)."""
+    words = [word for word in _CREDENTIAL_WORD_SEPARATOR_RE.split(title.replace('.', '')) if word]
+    return (all(_is_credential_word(word) for word in words)
+            and any(word in _CREDENTIAL_WORDS for word in words))
+
+
+def _is_credential_word(word: str) -> bool:
+    """True when `word` is an abbreviation-shaped degree or credential
+    `CREDENTIALS` lists, or a post-nominal of a shape the list lacks."""
+    return ((word in _CREDENTIAL_WORDS and bool(_CREDENTIAL_SHAPED_WORD_RE.fullmatch(word)))
+            or bool(_UNLISTED_CREDENTIAL_RE.fullmatch(word)))
+
+
 def _named_elsewhere(key: str, position_titles: set[str], other_texts: list[str]) -> bool:
     """True when a position record's title is `key`, or another record's
     text holds it as whole words: the CV already renders that post, as an
@@ -418,7 +455,8 @@ def _contact_block_appointments(contact_entries: list[dict],
     """One new D1 record per title an A record states that the rest of the CV
     does not (#1697).
 
-    *other_entries* is every non-A record. A title is dropped when a D1, D2
+    *other_entries* is every non-A record. A title is dropped when it is
+    only the owner's credentials (`_names_only_credentials`), when a D1, D2
     or D3 record's title equals it after `_title_key`, or any record's text
     holds it (`_named_elsewhere`); two A records with one title add one row.
 
@@ -434,6 +472,8 @@ def _contact_block_appointments(contact_entries: list[dict],
     for entry in contact_entries:
         fields = entry.get('extracted_fields') or {}
         for title in _contact_titles(fields.get('title')):
+            if _names_only_credentials(title):
+                continue
             if _named_elsewhere(_title_key(title), position_titles, other_texts):
                 continue
             position_titles.add(_title_key(title))
