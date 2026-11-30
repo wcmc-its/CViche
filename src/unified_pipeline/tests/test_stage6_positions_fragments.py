@@ -2259,6 +2259,52 @@ def test_a_contact_block_with_two_posts_adds_only_the_one_not_named(title):
     assert sorted(row[0] for row in rows) == ["Director of Example Imaging", CONTACT_TITLE]
 
 
+@pytest.mark.parametrize("title", [
+    "MD, PhD", "M.D., Ph.D.", "MD PhD", "MD/PhD", "MD-PhD", "PharmD", "PT, DPT",
+    "DO, FACP", "DO, FACOG", "PsyD, ABPP", "DO, ABS", "PharmD, BCACP", "MBBS, MRCP", "MSW, LCSW",
+    "MA, LPC", "MS, PA-C", "MSN, ANP-BC", "MSN, PMHNP-BC",
+    # a hyphen before a board that starts like a certification suffix
+    "MS-BCBA",
+    # a separator with nothing after it
+    "MD - PhD", "MD, PhD,",
+    # listed only with periods ("Psy.M.", "M.S.C.I.")
+    "PsyM, LCSW", "MSCI",
+    # a master's degree, not a Medical Assistant post
+    "MA",
+])
+def test_a_contact_block_title_of_only_credentials_adds_no_row(title):
+    """#2001: stage 4 put the owner's post-nominals in the A title. They name
+    no post, so no Academic Appointments row is made from them."""
+    assert _render_with_contact({"A": [_contact_entry(title=title)]}) == []
+
+
+def test_a_contact_block_with_credentials_and_a_post_adds_only_the_post():
+    rows = _render_with_contact({"A": [_contact_entry(title="MD, PhD; Director of Example Imaging")]})
+    assert [row[0] for row in rows] == ["Director of Example Imaging"]
+
+
+@pytest.mark.parametrize("title", [
+    "Assistant Professor", "Director", "Attending Physician", "Fellow", "Research Associate",
+    "Chief, Division of Example Medicine", "Director, MPH Program", "CEO", "VP, CMO",
+    "CEO, MBA", "CMO, MD", "Chief, MD", "Prof., MD", "Vice-Chair, MD", "LTC, MD",
+    "LCDR, MD", "LCOL, MD",
+])
+def test_a_contact_block_job_title_still_adds_its_row(title):
+    """A post keeps its row: one with a degree word in it, an acronym post
+    no degree list names, and either one beside the owner's degree."""
+    rows = _render_with_contact({"A": [_contact_entry(title=title)]})
+    assert [row[0] for row in rows] == [title]
+
+
+@pytest.mark.parametrize("title", ["FACS", "PT", "LCSW, LMFT"])
+def test_a_contact_block_title_with_no_listed_degree_keeps_its_row(title):
+    """A title counts as credentials only beside a degree `CREDENTIALS`
+    lists: an acronym of fellowship or licence shape alone keeps its row, as
+    before #2001, since an unlisted acronym could be a post."""
+    rows = _render_with_contact({"A": [_contact_entry(title=title)]})
+    assert [row[0] for row in rows] == [title]
+
+
 @pytest.mark.parametrize("header_span, titled_spans, kept", [
     # #1703: the titled row covers only the tail of the employment span
     (("07/00", "05/10"), [("2005", "2010")], True),
