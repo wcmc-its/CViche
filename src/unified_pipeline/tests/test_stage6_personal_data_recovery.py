@@ -1365,6 +1365,320 @@ def test_1222_a_cell_number_under_a_home_heading_still_fills_the_cell_row(tmp_pa
     assert rows["Cell phone:"] == "555-0100"
 
 
+# #1222 (GFIDGK 0 / 11.0): an unlabelled banner address that the CV's contact
+# table repeats under "Home address:" (here with a different ZIP), beside a
+# labelled office address in the same table entry.
+_BANNER_HOME = "12 Example Lane, Apt 4, Exampleton, ZZ 00001"
+_LABELLED_HOME = "12 Example Lane, Apt 4, Exampleton, ZZ 00002"
+_OFFICE = "1 Sample Way, Box 9, Exampleton, ZZ 00000"
+
+
+def _banner(address=_BANNER_HOME):
+    return _a(f"Example Doe, MD\t{address}\tdoe@example.com", {"address": address}, idx=0)
+
+
+def _contact_table(*lines, address=_OFFICE, idx=11):
+    return _a("\n".join(lines), {"address": address}, idx=idx)
+
+
+def test_1222_a_banner_address_the_cv_labels_home_never_fills_the_office_row(tmp_path):
+    rows = _contact_rows(tmp_path, [
+        _banner(),
+        _contact_table(f"Office address: | {_OFFICE}", f"Home address: | {_LABELLED_HOME}",
+                       "Cell phone: | 555-0100"),
+    ])
+    text = _all_text(tmp_path / "out.docx")
+    assert "1 Sample Way" in rows["Office address:"]
+    assert "12 Example Lane" not in text
+    assert CAT_HOME_CONTACT in _withheld_comment(tmp_path)
+
+
+@pytest.mark.parametrize("code", ["A", "T"])
+def test_1222_a_banner_home_address_is_withheld_with_no_office_address_given(tmp_path, code):
+    """Rule 1 alone: the home-labelled entry has no office part, so the
+    Office address row stays empty rather than print the home address. The
+    home label counts wherever the CV gives it, an Appendix-bound (T) line
+    included."""
+    rows = _contact_rows(tmp_path, [
+        _banner(),
+        _entry(f"Home address: | {_LABELLED_HOME}", code, idx=11),
+    ])
+    assert rows["Office address:"] == ""
+    assert "12 Example Lane" not in _all_text(tmp_path / "out.docx")
+
+
+def test_1222_a_withheld_banner_home_address_is_not_recovered_to_the_appendix(tmp_path):
+    """A banner holding only the home address, after the home slot is
+    already filled, counts as consumed: handed to the Appendix recovery,
+    its unlabelled address would print."""
+    _contact_rows(tmp_path, [
+        _a(f"Home address: | {_LABELLED_HOME}", idx=0),
+        _a("Home: 12 Example Lane, Exampleton", {"address": "12 Example Lane, Exampleton"}, idx=1),
+        _a(_BANNER_HOME, {"address": _BANNER_HOME}, idx=2),
+    ])
+    assert "12 Example Lane" not in _all_text(tmp_path / "out.docx")
+
+
+def test_1222_a_labelled_office_address_fills_its_row_beside_a_home_part(tmp_path):
+    """Rule 2 alone: one contact entry with an "Office address:" line and a
+    "Home address:" line. The pii pass cuts the home line; its fragment no
+    longer sends the office address to the withheld home slot."""
+    rows = _contact_rows(tmp_path, [
+        _contact_table(f"Office address: | {_OFFICE}", "Home address: | 9 Private Lane, Exampleton",
+                       idx=0),
+    ])
+    text = _all_text(tmp_path / "out.docx")
+    assert "1 Sample Way" in rows["Office address:"]
+    assert "9 Private Lane" not in text
+
+
+def test_1222_a_labelled_office_address_fills_its_row_when_its_tail_was_re_read(tmp_path):
+    """Rule 2 reads only the street line: stage 4 can give the office value
+    another ZIP or city part than its "Office address:" line, and the
+    home part beside it, sharing nothing, still does not take it."""
+    rows = _contact_rows(tmp_path, [
+        _contact_table(f"Office address: | {_OFFICE}", "Home address: | 9 Private Lane, Exampleton",
+                       address="1 Sample Way, Otherton ZZ", idx=0),
+    ])
+    assert "1 Sample Way" in rows["Office address:"]
+    assert "9 Private Lane" not in _all_text(tmp_path / "out.docx")
+
+
+def test_1222_a_labelled_office_address_fills_its_row_beside_an_uncut_home_line(tmp_path):
+    """The home word on another line, which the pii pass leaves in the text
+    ("Home:" is not one of its labels), does not reach the office line."""
+    rows = _contact_rows(tmp_path, [
+        _contact_table(f"Work address: {_OFFICE}", "Home: 9 Private Lane, Exampleton", idx=0),
+    ])
+    assert "1 Sample Way" in rows["Office address:"]
+    assert "9 Private Lane" not in _all_text(tmp_path / "out.docx")
+
+
+@pytest.mark.parametrize("lines, address", [
+    pytest.param((f"Office address: | {_OFFICE}", "Home: 9 Private Lane, Exampleton"),
+                 "9 Private Lane, Exampleton", id="home-value-off-the-office-line"),
+    pytest.param(("Home/Office Address: | 9 Private Lane, Exampleton",),
+                 "9 Private Lane, Exampleton", id="home-word-on-the-office-line"),
+    pytest.param(("Home address: | 7 Other Road, Exampleton", "9 Private Lane, Exampleton"),
+                 "9 Private Lane, Exampleton", id="unlabelled-line-in-a-home-entry"),
+])
+def test_1222_only_an_address_on_its_own_office_line_escapes_a_home_label(tmp_path, lines, address):
+    """The negative controls for rule 2: an address that is not on an
+    Office-address line, or whose line also says home, stays home."""
+    rows = _contact_rows(tmp_path, [_contact_table(*lines, address=address, idx=0)])
+    assert rows["Office address:"] == ""
+    assert "9 Private Lane" not in _all_text(tmp_path / "out.docx")
+
+
+@pytest.mark.parametrize("banner_address", [
+    pytest.param("3 Plain Street, Exampleton, ZZ 00000", id="different-street"),
+    pytest.param("Exampleton, ZZ 00000", id="shared-town-only"),
+])
+def test_1222_a_banner_address_the_cv_never_labels_home_still_fills_office(tmp_path, banner_address):
+    """The negative controls for rule 1: a home label elsewhere withholds
+    only its own street line, not a different street or a shared town."""
+    rows = _contact_rows(tmp_path, [
+        _banner(banner_address),
+        _a(f"Home address: | {_LABELLED_HOME}", idx=11),
+    ])
+    assert banner_address.split(",")[0] in rows["Office address:"]
+
+
+def test_1222_home_labelled_fragments_keep_only_home_ones():
+    from unified_pipeline.stage6.sections import personal_data
+    entries = [{"_pii_fragments": ["Place of birth: 1 Sample Way, Exampleton",
+                                   "Home address: | 9 Private Lane"]}, {"text": "x"}]
+    assert personal_data._home_labelled_fragments(entries) == ("Home address: | 9 Private Lane",)
+
+
+@pytest.mark.parametrize("label", [
+    pytest.param("Home Address:\n{}", id="value-on-the-next-line"),
+    pytest.param("Residence:\n{}", id="uncut-label-value-on-the-next-line"),
+    pytest.param("HOME ADDRESS\t{}", id="tab"),
+    pytest.param("Residence: {}", id="residence"),
+    pytest.param("Home: {}", id="home-colon"),
+    pytest.param("Permanent address: {}", id="permanent-address"),
+    pytest.param("Address (home): {}", id="home-in-brackets"),
+    pytest.param("Current Home Address: {}", id="qualified-home-address"),
+    pytest.param("Home address - {}", id="dash"),
+    pytest.param("Home | {}", id="table-cell"),
+    pytest.param("Residence\n{}", id="label-only-line"),
+    pytest.param("Primary home address: {}", id="primary-qualifier"),
+    pytest.param("Mailing/home address: {}", id="slash-qualifier"),
+    pytest.param("Home (mailing): {}", id="bracketed-note"),
+    pytest.param("Family residence: {}", id="family-qualifier"),
+    pytest.param("\u2022 Home: {}", id="bullet-before-the-label"),
+    pytest.param("| Residence | {}", id="pipe-before-the-label"),
+    pytest.param("Home - {}", id="dash-before-a-space"),
+    pytest.param("Residential address: {}", id="residential-address"),
+    pytest.param("Permanent Home Address: {}", id="permanent-home-address"),
+])
+def test_1222_a_banner_address_under_any_home_label_shape_never_fills_office(tmp_path, label):
+    """Rule 1 reads the home label from each entry's own text too, not
+    only from what the pii pass cut: most of these labels it never cuts,
+    and a bare "Home Address:" it cuts leaves its next-line value behind."""
+    rows = _contact_rows(tmp_path, [
+        _banner(),
+        _a(label.format("12 Example Lane, Exampleton"), idx=11),
+    ])
+    assert rows["Office address:"] == ""
+
+
+@pytest.mark.parametrize("office_lines", [
+    pytest.param(("Office address: 100 Main Street, Suite 5, Exampleton",), id="same-line"),
+    pytest.param(("Office address:", "100 Main Street, Suite 5, Exampleton"), id="next-line"),
+])
+def test_1222_a_labelled_office_address_sharing_a_home_street_line_still_fills_office(
+        tmp_path, office_lines):
+    """The negative control for rule 1: it is for an unlabelled address.
+    An address on its own Office-address line keeps the Office row though
+    a home address elsewhere shares its street line (another unit)."""
+    rows = _contact_rows(tmp_path, [
+        _contact_table(*office_lines, address="100 Main Street, Suite 5, Exampleton", idx=0),
+        _a("Home address: | 100 Main Street, Apt 3, Exampleton", idx=11),
+    ])
+    assert "100 Main Street" in rows["Office address:"]
+
+
+@pytest.mark.parametrize("other", [
+    pytest.param("Home Institution: Example University, 3 Plain Street, Exampleton",
+                 id="workplace-word-in-the-label"),
+    pytest.param("Office address:\n3 Plain Street, Exampleton\nHome Address:\n9 Private Lane",
+                 id="value-of-an-office-label-line"),
+    pytest.param("Mailing address: 3 Plain Street, Home Valley",
+                 id="home-word-in-the-value-not-the-label"),
+    pytest.param("Residence:\nMailing address: 3 Plain Street, Exampleton",
+                 id="label-line-before-a-labelled-line"),
+    pytest.param("Residence: 9 Private Lane\n3 Plain Street, Exampleton",
+                 id="line-after-a-label-with-its-value"),
+    pytest.param("3 Plain Street, Exampleton\nHome Address:",
+                 id="bare-home-label-with-no-value-after-it"),
+    pytest.param("Home Address: 9 Private Lane\nDate of Birth:\n01/01/1970\n3 Plain Street, Exampleton",
+                 id="orphan-of-another-label-beside-a-cut-home-address"),
+    pytest.param("Home Address:\n9 Private Lane\nMailing address: 3 Plain Street, Exampleton",
+                 id="labelled-line-in-an-orphaned-home-entry"),
+    pytest.param("Permanent position: 3 Plain Street, Exampleton",
+                 id="permanent-label-without-address"),
+    pytest.param("Permanent Business Address: 3 Plain Street, Exampleton",
+                 id="permanent-office-address"),
+    pytest.param("Home: Example University, 3 Plain Street, Exampleton",
+                 id="home-label-on-a-workplace-value"),
+    pytest.param("Permanent address (hospital): 3 Plain Street, Exampleton",
+                 id="workplace-note-in-a-home-label"),
+])
+def test_1222_a_banner_address_a_home_label_does_not_name_still_fills_office(tmp_path, other):
+    """Negative controls for the text-read home labels. A home word beside
+    a workplace word labels a workplace; a home word after the street is
+    not a label; a label-only line takes the next line only when that line
+    is a bare value, and a line with its value takes none. A bare "Home
+    Address:" the pii pass cut orphans a value only when it had one, and
+    only its own: not another label's orphan, not a labelled line, not
+    the street after an "Office address:" line."""
+    rows = _contact_rows(tmp_path, [
+        _banner("3 Plain Street, Exampleton, ZZ 00000"),
+        _a(other, idx=11),
+    ])
+    assert "3 Plain Street" in rows["Office address:"]
+
+
+@pytest.mark.parametrize("text, code", [
+    pytest.param("Coming home talk, 3 Plain Street, Exampleton", "M1", id="coming-home"),
+    pytest.param("Nursing home rounds, 3 Plain Street, Exampleton", "D2", id="nursing-home"),
+    pytest.param("Welcome home reception, 3 Plain Street, Exampleton", "M1", id="welcome-home"),
+    pytest.param("Home visits, 3 Plain Street, Exampleton", "D2", id="home-visits"),
+    pytest.param("Nursing home\n3 Plain Street, Exampleton", "D2", id="nursing-home-label-line"),
+    pytest.param("Nursing home: 3 Plain Street, Exampleton", "D2", id="nursing-home-colon"),
+    pytest.param("Outreach for people without a permanent address, 3 Plain Street, Exampleton",
+                 "D2", id="permanent-address-in-prose"),
+    pytest.param("Home-Care Services, 3 Plain Street, Exampleton, Medical Director, 2010-2015",
+                 "D2", id="hyphenated-home-compound"),
+    pytest.param("Home-Stretch Partners, 3 Plain Street", "D2", id="hyphenated-home-name"),
+    pytest.param("Home-Care at 3 Plain Street, Exampleton", "D2", id="hyphenated-home-before-the-street"),
+    pytest.param("Homestead: 3 Plain Street, Exampleton", "D2", id="home-word-run-on"),
+    pytest.param("Residential: 3 Plain Street cohort study of older adults", "M1",
+                 id="residential-colon-prose"),
+    pytest.param("Residence: 2010-2013, Example Clinic, 3 Plain Street, Exampleton", "D1",
+                 id="street-later-on-a-residence-line"),
+    pytest.param("Home | Visits | 3 Plain Street, Exampleton", "D2", id="home-column-of-a-table-row"),
+])
+def test_1222_a_home_word_in_prose_before_the_office_street_labels_nothing(tmp_path, text, code):
+    """Negative controls for the text-read home labels: a home word in a
+    line's prose is not a home label, so the banner office address keeps
+    the Office row and no home-contact notice is added."""
+    rows = _contact_rows(tmp_path, [
+        _banner("3 Plain Street, Exampleton, ZZ 00000"),
+        _entry(text, code, idx=11),
+    ])
+    assert "3 Plain Street" in rows["Office address:"]
+    assert CAT_HOME_CONTACT not in _withheld_comment(tmp_path)
+
+
+@pytest.mark.parametrize("label, code", [
+    pytest.param("Residence: {}", "D1", id="residence"),
+    pytest.param("HOME: {}", "A", id="home-colon"),
+])
+def test_1222_a_banner_address_under_an_uncut_home_label_is_withheld(tmp_path, label, code):
+    """The SET_ASIDE path fills the home slot itself: when the only home
+    signal is a label the pii pass does not cut, the banner address is
+    still recorded in the home-contact withheld notice."""
+    rows = _contact_rows(tmp_path, [
+        _banner(),
+        _entry(label.format("12 Example Lane, Exampleton"), code, idx=11),
+    ])
+    assert rows["Office address:"] == ""
+    assert CAT_HOME_CONTACT in _withheld_comment(tmp_path)
+
+
+@pytest.mark.parametrize("banner_address", [
+    pytest.param("12 Example Lane\tExampleton ZZ 00001", id="tab"),
+    pytest.param("12 Example Lane; Exampleton ZZ 00001", id="semicolon"),
+    pytest.param("12 Example Lane\nExampleton ZZ 00001", id="newline"),
+])
+def test_1222_a_banner_home_address_split_off_its_street_line_never_fills_office(
+        tmp_path, banner_address):
+    """The street line ends at a tab, semicolon or newline as well as a
+    comma, so the banner's street matches the home-labelled one."""
+    rows = _contact_rows(tmp_path, [
+        _banner(banner_address),
+        _a("HOME: 12 Example Lane, Exampleton", idx=11),
+    ])
+    assert rows["Office address:"] == ""
+
+
+_HOME_THEN_OFFICE = "Home: 9 Private Lane, Exampleton   Office: 1 Sample Way, Exampleton"
+
+
+@pytest.mark.parametrize("entry", [
+    pytest.param(_a(_HOME_THEN_OFFICE, {"address": "9 Private Lane, Exampleton"}, idx=11),
+                 id="home-value-extracted"),
+    pytest.param(_a(_HOME_THEN_OFFICE, idx=11), id="no-fields"),
+    pytest.param(_entry(_HOME_THEN_OFFICE, "T", idx=11), id="appendix-line"),
+    pytest.param(_a("Home | 9 Private Lane, Exampleton | Office | 1 Sample Way, Exampleton", idx=11),
+                 id="table-row"),
+])
+def test_1222_an_office_address_after_a_home_value_on_one_line_still_fills_office(tmp_path, entry):
+    """A keep-old control for rule 1: a home-labelled line labels home only
+    up to the office label after its value, so the banner's office street,
+    given again after "Office:" on that line, keeps the Office row. (Where
+    the pii pass leaves the "Home:" line uncut, the Appendix prints it on
+    origin/dev too; that is not this rule's to change.)"""
+    rows = _contact_rows(tmp_path, [_banner("1 Sample Way, Exampleton"), entry])
+    assert "1 Sample Way" in rows["Office address:"]
+
+
+@pytest.mark.parametrize("fragment, home", [
+    pytest.param(_HOME_THEN_OFFICE, "Home: 9 Private Lane, Exampleton   ", id="office-colon"),
+    pytest.param("Home address: 9 Private Lane; Work address 1 Sample Way",
+                 "Home address: 9 Private Lane; ", id="work-address"),
+    pytest.param("Home/Office Address: 9 Private Lane", "Home/Office Address: 9 Private Lane",
+                 id="office-word-in-the-label"),
+    pytest.param("Home: 9 Work Street", "Home: 9 Work Street", id="office-word-in-the-street"),
+])
+def test_1222_home_part_ends_at_an_office_label_after_the_value(fragment, home):
+    from unified_pipeline.stage6.sections import personal_data
+    assert personal_data._home_part(fragment) == home
+
+
 def test_an_address_beside_an_unlabelled_or_work_number_still_fills_the_office_row(tmp_path):
     """Only a HOME label moves the address: a banner with a plain or a
     work-labelled number keeps its address in Office address, as before."""
