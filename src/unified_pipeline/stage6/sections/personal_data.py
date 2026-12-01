@@ -94,6 +94,7 @@ from ..normalization import (
     _phone_cell_text,
     _pii_category_of,
 )
+from ..normalization.pii import _WORKPLACE_TOKEN_RE
 from ..parsing import _extract_name_from_uid
 
 logger = logging.getLogger(__name__)
@@ -544,6 +545,139 @@ def _heading_names_home(entry: dict, text: str) -> bool:
     return not any(word in text for word in _WORK_PLACE_WORDS)
 
 
+#: Where an address's first part ends: a comma, semicolon, tab, pipe (a
+#: table cell's edge) or newline.
+_ADDRESS_PART_SPLIT_RE = re.compile(r'[,;\t|\n]')
+
+
+def _street_line_of(address: str) -> str:
+    """The first part of `address` (`_ADDRESS_PART_SPLIT_RE`) when it holds
+    a digit, else ''. The number and street, not the whole value: a CV can
+    give the same home address twice with a different ZIP or city line."""
+    head = _ADDRESS_PART_SPLIT_RE.split(address, maxsplit=1)[0].strip()
+    return head if re.search(r'\d', head) else ''
+
+
+#: A line that starts with its value: a digit before any colon.
+_VALUE_LINE_RE = re.compile(r'[^:\d\n]*\d')
+
+
+def _label_lines(text: str) -> list[str]:
+    """`text`'s lines, a line with no digit ("Home Address:", "Office
+    Address") joined to the next line when that one is a bare value
+    (`_VALUE_LINE_RE`) by a tab: a docx table cell gives its value on the
+    next line, and the tab stands in for the cell break a label needs."""
+    lines = text.split('\n')
+    return [f'{line}\t{after}' if not re.search(r'\d', line) and _VALUE_LINE_RE.match(after)
+            else line for line, after in zip(lines, [*lines[1:], ''], strict=True)]
+
+
+#: A home label opening a line, and nothing else: optional leading
+#: punctuation ("• ", "| "), an optional qualifier from a fixed list
+#: ("Current", "Mailing/", "Address (home)"), then "Home" or "Residence"
+#: with an optional "address", or "Residential address" or "Permanent
+#: address", then an optional bracketed note ("Home (mailing)"), then a
+#: colon, tab, pipe, or a dash before a space, and the punctuation before
+#: the value ("Home address: | <street>"). A home word joined to another
+#: word ("Home-Care Services, <street>", "Homestead") or in prose ("Nursing
+#: home rounds, <street>", "Residential: <street> cohort study") labels
+#: nothing: a missed home label leaves the banner address where origin/dev
+#: puts it, a false one withholds an office address.
+_HOME_LABEL_SHAPE_RE = re.compile(
+    r'\W*(?:(?:permanent|current|present|primary|private|personal|mailing|family|address)[\s/]+)?'
+    r'(?:\(?(?:home|residence)\)?(?:\s+address)?|residential\s+address|permanent\s+address)'
+    r'(?:\s*\([^)]*\))?\s*(?:[:\t|]|-(?=\s))\W*', re.IGNORECASE)
+
+
+def _home_labelled_street(line: str) -> str:
+    """The street line (`_street_line_of`) of the value a home label opens
+    `line` with (`_HOME_LABEL_SHAPE_RE`), or '' when no home label opens it
+    or the part before its first digit names a workplace
+    (`_WORKPLACE_TOKEN_RE`): "Permanent address (hospital):" labels a
+    workplace. Only the value's own first part: a street later on the line
+    ("Residence: 2010-2013, <clinic>, <street>") is not the one labelled."""
+    label = _HOME_LABEL_SHAPE_RE.match(line)
+    head = re.split(r'\d', line, maxsplit=1)[0]
+    if not label or _WORKPLACE_TOKEN_RE.search(head):
+        return ''
+    return _street_line_of(line[label.end():])
+
+
+def _orphaned_home_address_lines(entry: dict) -> list[str]:
+    """The lines of `entry`'s text that may be the value of a bare "Home
+    Address:" label the pii pass cut while leaving its next-line value
+    (`_pii_orphaned_value`): each bare value line (`_VALUE_LINE_RE`) that
+    no label-only line before it claims. The cut removes the label's line,
+    so where the value sat is lost; a labelled line ("Office address: ...")
+    and the value of a label line ("Office address:" then its street) are
+    never taken."""
+    if not entry.get('_pii_orphaned_value') or not any(
+            _classify_contact_label(fragment) == _FIELD_HOME_ADDRESS and not re.search(r'\d', fragment)
+            for fragment in entry.get('_pii_fragments', [])):
+        return []
+    lines = (entry.get('text') or '').split('\n')
+    return [line for before, line in zip(['', *lines[:-1]], lines, strict=True)
+            if _VALUE_LINE_RE.match(line) and (not before or re.search(r'\d', before))]
+
+
+#: An office label ("Office:", "Work address", "Business |") that opens
+#: another value on a home-labelled line: "Home: <street>  Office: <street>".
+_NEXT_OFFICE_LABEL_RE = re.compile(
+    r'\b(?:office|work|business)(?:\s+address\b|\s*[:|\t])', re.IGNORECASE)
+
+
+def _home_part(fragment: str) -> str:
+    """`fragment` cut at the first office label (`_NEXT_OFFICE_LABEL_RE`)
+    after its first digit, where its home value has begun: the office
+    address after it on the same line is not labelled home (#1222). One
+    inside the label itself ("Home/Office Address: <street>") cuts nothing."""
+    first_digit = re.search(r'\d', fragment)
+    office_label = first_digit and _NEXT_OFFICE_LABEL_RE.search(fragment, first_digit.start())
+    return fragment[:office_label.start()] if office_label else fragment
+
+
+def _home_labelled_fragments(entries: list[dict]) -> tuple[str, ...]:
+    """Where the CV itself labels an address home: every fragment the pii
+    pass cut from `entries` that carries a home word (`_HOME_LABEL`), the
+    value it left behind a bare home-address label
+    (`_orphaned_home_address_lines`), each kept only up to its home part
+    (`_home_part`), and the street a home label in an entry's text gives
+    (`_home_labelled_street`, a label-only line read with its next-line
+    value, `_label_lines`): "Residence:", "Home:", "HOME ADDRESS<tab>" are
+    not labels the pii pass cuts."""
+    return tuple(
+        [_home_part(fragment) for entry in entries for fragment in entry.get('_pii_fragments', [])
+         if _HOME_LABEL.search(fragment.lower())]
+        + [_home_part(line) for entry in entries for line in _orphaned_home_address_lines(entry)]
+        + [street for entry in entries for line in _label_lines(entry.get('text') or '')
+           if (street := _home_labelled_street(line))])
+
+
+def _names_a_home_labelled_address(address: str, home_fragments: tuple[str, ...]) -> bool:
+    """Whether `address`'s street line (`_street_line_of`) is in a fragment
+    the CV labels home (`_home_labelled_fragments`), by `_from_pii_fragment`'s
+    token-aligned containment test. An unlabelled banner address the CV
+    gives again under "Home address:" is the home address; the Office
+    catch-all printed it as the Office address (#1222, GFIDGK 0 / 11.0).
+    A blank street line matches nothing: `_from_pii_fragment` of a blank
+    value is False."""
+    return _from_pii_fragment(_street_line_of(address), list(home_fragments))
+
+
+def _on_an_office_address_line(address: str, text: str) -> bool:
+    """Whether `address`'s street line sits on a line of `text` (lowercased;
+    a label-only line read with its next-line value, `_label_lines`) that
+    carries an "Office/Work/Business address" label
+    (`_WORK_ADDRESS_LABEL_RE`) and no home word (`_HOME_LABEL`). That label
+    is the address's own, so a "Home address:" line elsewhere in the same
+    contact entry, or in another entry, does not make it home (#1222,
+    GFIDGK 11.0)."""
+    street = _street_line_of(address)
+    return any(
+        _WORK_ADDRESS_LABEL_RE.search(line) and not _HOME_LABEL.search(line)
+        and _from_pii_fragment(street, [line]) for line in _label_lines(text))
+
+
 #: A birth word in an entry's text or its withheld fragments: "Born",
 #: "Date of Birth", "Birthplace", "DOB".
 _BIRTH_WORD_RE = re.compile(r'\b(?:born\b|birth|dob\b)', re.IGNORECASE)
@@ -618,14 +752,16 @@ def _office_slot_ranks(unconsumed: list[dict]) -> tuple[_SlotRank, _SlotRank]:
 class _AddressContext(NamedTuple):
     """What the address routing reads from one entry: its lowercased text,
     the fragments the pii pass cut from it, its stage-4 phone value, the
-    entry itself (the Office slot ranking records it), and the lowercased
+    entry itself (the Office slot ranking records it), the lowercased
     text of every non-A entry (where a department or school name is
-    carried by a record of its own)."""
+    carried by a record of its own), and the CV's home-labelled fragments
+    (`_home_labelled_fragments`)."""
     text: str
     pii_fragments: list[str]
     phone: _JsonValue
     entry: dict
     other_entries_text: str = ''
+    home_fragments: tuple[str, ...] = ()
 
 
 class _AddressFate(Enum):
@@ -660,18 +796,28 @@ def _route_address(address: _JsonValue, ctx: _AddressContext, home_address: str 
     else but a label, a record of its own renders it and SET_ASIDE keeps
     the header line out of the Appendix; otherwise LEFT_FOR_RECOVERY hands
     the entry to the Appendix recovery, as a displaced banner address is,
-    even when another of its values filled a row."""
+    even when another of its values filled a row.
+
+    An address on its own Office-address line (`_on_an_office_address_line`)
+    is not made home by a home label elsewhere, in its entry or another.
+    Any other address the CV labels home elsewhere
+    (`_names_a_home_labelled_address`) is the home address and is
+    SET_ASIDE, so no Appendix recovery prints it (#1222, GFIDGK 0 / 11.0)."""
     if _labels_its_own_address_slots(address):
         return (home_address or _address_cell_text(address, 'home'),
                 office_address or _address_cell_text(address, 'office'), _AddressFate.ROUTED)
-    if (_address_is_home(ctx.text, ctx.pii_fragments, ctx.phone)
+    office_text = _address_cell_text(address, 'office')
+    on_an_office_line = _on_an_office_address_line(office_text, ctx.text)
+    if not on_an_office_line and _names_a_home_labelled_address(office_text, ctx.home_fragments):
+        return home_address or _address_cell_text(address, 'home'), office_address, _AddressFate.SET_ASIDE
+    if ((_address_is_home(ctx.text, ctx.pii_fragments, ctx.phone)
+            and not on_an_office_line)
             or _heading_names_home(ctx.entry, ctx.text)
-            or _is_unlabelled_home_address(ctx.text, _address_cell_text(address, 'office'))):
+            or _is_unlabelled_home_address(ctx.text, office_text)):
         return home_address or _address_cell_text(address, 'home'), office_address, _AddressFate.ROUTED
     if _address_is_birthplace(ctx.text, ctx.pii_fragments):
         withheld.append(WithheldItem(CAT_PLACE_OF_BIRTH, _PERSONAL_DATA_SECTION_LABEL, None))
         return home_address, office_address, _AddressFate.SET_ASIDE
-    office_text = _address_cell_text(address, 'office')
     if not _names_a_street_or_number(office_text):
         name = office_text.lower()
         carried = name in ctx.other_entries_text and _holds_only_a_label_and(name, ctx.text)
@@ -1166,13 +1312,15 @@ class _ContactSlots:
 class _RoutingContext(NamedTuple):
     """What routing one A entry's records reads besides the record: the
     entry, its lowercased text, the fragments the pii pass cut from it, the
-    lowercased text of every non-A entry, and the list a withheld value is
-    recorded on."""
+    lowercased text of every non-A entry, the list a withheld value is
+    recorded on, and the CV's home-labelled fragments
+    (`_home_labelled_fragments`)."""
     entry: dict
     text: str
     pii_fragments: list[str]
     other_entries_text: str
     withheld: list[WithheldItem]
+    home_fragments: tuple[str, ...] = ()
 
 
 def _contact_records(fields: dict, records_key: str | None) -> list[dict]:
@@ -1296,7 +1444,7 @@ def _route_contact_record(fields: dict, ctx: _RoutingContext, slots: _ContactSlo
     for address, address_text in _entry_addresses(extracted_address, offschema.address, ctx.text):
         slots.home_address, slots.office_address, fate = _route_address(
             address, _AddressContext(address_text, ctx.pii_fragments, fields.get('phone'),
-                                     ctx.entry, ctx.other_entries_text),
+                                     ctx.entry, ctx.other_entries_text, ctx.home_fragments),
             slots.home_address, slots.office_address, address_rank, ctx.withheld)
         address_fates.append((fate, _address_cell_text(address, 'office') or ''))
 
@@ -1616,7 +1764,7 @@ class PersonalDataSection:
                                        if e.get('taxonomy_code') != 'A').lower()
 
         slots = _ContactSlots()
-        ranks = _office_slot_ranks(unconsumed)
+        ranks, home_fragments = _office_slot_ranks(unconsumed), _home_labelled_fragments(all_entries or entries)
         owner_words, third_party_entries = _owner_name_words(cv_owner), []
         for entry in entries:
             # Values stage 4 lifted out of a protected-personal-data fragment
@@ -1627,7 +1775,7 @@ class PersonalDataSection:
             # that pass, which stores what it found against the ORIGINAL text.
             ctx = _RoutingContext(entry, entry.get('text', '').lower(),
                                   entry.get('_pii_fragments', []), other_entries_text,
-                                  self._pii_result.withheld)
+                                  self._pii_result.withheld, home_fragments)
             slots_before = slots.rendered()
             records = _contact_records(entry.get('extracted_fields', {}) or {}, records_key)
             address_fates: list[tuple[_AddressFate, str]] = []
