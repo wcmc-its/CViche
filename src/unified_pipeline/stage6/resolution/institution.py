@@ -14,7 +14,13 @@ import logging
 import re
 from collections.abc import Mapping
 
-from ..normalization.institutions import enrichment_names_the_institution
+from ..normalization.institutions import (
+    _GENERIC_INSTITUTION_WORDS,
+    _distinctive_words,
+    _fold,
+    _is_acronym_of,
+    enrichment_names_the_institution,
+)
 from ..parsing import _parse_date_components
 
 logger = logging.getLogger(__name__)
@@ -203,6 +209,30 @@ def _names_a_foreign_country(enrichment: Mapping) -> bool:
 FALLBACK_LOCATION_FIELD = 'location'
 
 
+# Known institutions and their main campus's "City, ST" (should match
+# config.yaml). A substring key in the institution or the entry text selects
+# the default `_get_institution_location` prints.
+_KNOWN_INSTITUTION_LOCATIONS = {
+    'weill cornell': 'New York, NY',
+    'new york presbyterian': 'New York, NY',
+    'newyork-presbyterian': 'New York, NY',
+    'nyp': 'New York, NY',
+    'memorial sloan': 'New York, NY',
+    'hospital for special surgery': 'New York, NY',
+}
+# Other ways a CV or stage 5b writes a default's own city: the default, not
+# another city (#2219).
+_DEFAULT_CITY_ALIASES = {'new york': ('New York City', 'NYC')}
+# The words a known institution's name or default city shares with every one
+# of its campuses, so none of them tells a satellite from the main campus.
+_KNOWN_INSTITUTION_WORDS = frozenset(_distinctive_words(' '.join(
+    [*_KNOWN_INSTITUTION_LOCATIONS, *_KNOWN_INSTITUTION_LOCATIONS.values()])))
+# A place the institution field ends with: ", <City>, <State>", the city one
+# to three capitalised words (#2219).
+_INSTITUTION_CITY_TAIL_RE = re.compile(
+    r",\s*([A-Z][a-z][A-Za-z.'-]*(?:\s+[A-Z][a-z][A-Za-z.'-]*){0,2})\s*,\s*([A-Za-z][A-Za-z .]*?)\s*$")
+
+
 def _get_institution_location(entry: dict) -> tuple[str, bool]:
     """Get formatted location string from institution enrichment data.
 
@@ -217,6 +247,12 @@ def _get_institution_location(entry: dict) -> tuple[str, bool]:
     This handles cases like "Weill Cornell Medical College, Doha, Qatar" where
     enrichment returns "Doha, Qatar" but we want "New York, NY" for the main campus.
 
+    Nor is the default used when the institution field states another city,
+    or stage 5b places the institution in another city of the default's
+    state and the source agrees (`_another_city_than_the_default`): a
+    satellite campus in another borough or town keeps its city, instead of
+    the main campus's city written as if the CV had said so (#2219).
+
     Args:
         entry: Entry dict with potential institution_enrichment
 
@@ -225,16 +261,6 @@ def _get_institution_location(entry: dict) -> tuple[str, bool]:
         - location_string: Formatted location (e.g., "Columbus, OH") or empty string
         - is_from_enrichment: True if location came from enrichment (needs track change)
     """
-    # Known institutions with default locations (should match config.yaml)
-    known_institutions = {
-        'weill cornell': 'New York, NY',
-        'new york presbyterian': 'New York, NY',
-        'newyork-presbyterian': 'New York, NY',
-        'nyp': 'New York, NY',
-        'memorial sloan': 'New York, NY',
-        'hospital for special surgery': 'New York, NY',
-    }
-
     # Check if this is a known institution that should use default location
     fields = entry.get('extracted_fields') or {}
     institution_name = (fields.get('institution', '') or '').lower()
@@ -242,7 +268,7 @@ def _get_institution_location(entry: dict) -> tuple[str, bool]:
 
     # Check for known institution match (substring)
     default_location = None
-    for known_inst, default_loc in known_institutions.items():
+    for known_inst, default_loc in _KNOWN_INSTITUTION_LOCATIONS.items():
         if known_inst in institution_name or known_inst in original_text:
             default_location = default_loc
             break
@@ -255,9 +281,137 @@ def _get_institution_location(entry: dict) -> tuple[str, bool]:
         has_explicit_non_default = any(loc in original_text for loc in non_default_locations)
 
         if not has_explicit_non_default:
-            # Use default location for known institution
-            return (default_location, False)  # False = not from enrichment (no track change needed)
+            # Use default location for known institution, unless the CV or
+            # stage 5b places this one elsewhere. False = not from
+            # enrichment (no track change needed).
+            return _another_city_than_the_default(entry, default_location) or (default_location, False)
 
+    return _enriched_or_extracted_location(entry)
+
+
+def _another_city_than_the_default(entry: dict, default_location: str) -> tuple[str, bool] | None:
+    """The location of a known institution's satellite campus, or None when
+    the default stands (#2219): the city the raw institution field states as
+    its tail (`_city_the_institution_states`), with or without stage 5b,
+    else the campus stage 5b places in another city
+    (`_a_campus_stage_5b_places`). The tail goes first: it is this entry's
+    own institution, where a 5b city the text states can belong to another
+    appointment merged into it."""
+    return _city_the_institution_states(entry) or _a_campus_stage_5b_places(entry, default_location)
+
+
+def _a_campus_stage_5b_places(entry: dict, default_location: str) -> tuple[str, bool] | None:
+    """Stage 5b's location for a known institution's satellite campus, or
+    None (#2219).
+
+    Read only when stage 5b's lookup names the institution
+    (`enrichment_names_the_institution`) and gives a US city and a US state,
+    and the city is not the default's (nor an alias of it,
+    `_DEFAULT_CITY_ALIASES`). Then, in order:
+
+    1. The source states 5b's city as its own segment
+       (`_location_stated_in_source`), in any US state: stage 5b's location,
+       untracked.
+    2. The state is the default's, the source states no place
+       (`_states_no_place`), and the institution names the campus 5b
+       resolved (`_names_a_campus_of_its_own`): stage 5b's location,
+       tracked, so the faculty sees it as an addition.
+
+    Anything else is None: a lookup can resolve a known institution
+    to the wrong campus, and a CV that states the default's own city, or a
+    lookup whose name shares nothing with the institution but the known
+    name, is that case. The stage-4 `location` field is not read: it can
+    hold the institution itself ("<Institution>, New York"), which is no city.
+    """
+    enrichment = entry.get('institution_enrichment')
+    if not isinstance(enrichment, Mapping) or not enrichment_names_the_institution(entry):
+        return None
+    city, state = enrichment.get('city'), enrichment.get('state')
+    if not (isinstance(city, str) and isinstance(state, str)
+            and enrichment.get('country_code') == _US_COUNTRY_CODE):
+        return None
+    default_city, _, default_state = (p.strip() for p in default_location.partition(','))
+    city, state = city.strip(), _us_state(state)
+    if not state or _is_the_default_city(city, default_city):
+        return None
+    if _location_stated_in_source(entry, city):
+        return _enriched_or_extracted_location(entry)
+    if (state == default_state and _states_no_place(entry, default_city)
+            and _names_a_campus_of_its_own(entry, enrichment.get('official_name'))):
+        return _enriched_or_extracted_location(entry)
+    return None
+
+
+def _default_city_names(default_city: str) -> tuple[str, ...]:
+    """The default's city and its aliases ("New York City" for "New York")."""
+    return (default_city, *_DEFAULT_CITY_ALIASES.get(default_city.casefold(), ()))
+
+
+def _is_the_default_city(city: str, default_city: str) -> bool:
+    """True when `city` is one of `_default_city_names`, in any case."""
+    return city.casefold() in {name.casefold() for name in _default_city_names(default_city)}
+
+
+def _states_no_place(entry: dict, default_city: str) -> bool:
+    """True when the source CV writes neither the default's city (or an
+    alias) nor a US state as its own segment: "<Campus>, New York, NY",
+    "<Campus>, NYC" and "<Campus>\n<Town>, NY" all state a place, so a
+    city stage 5b alone resolved does not replace it (#2219)."""
+    fields = entry.get('extracted_fields') or {}
+    source = f"{fields.get('institution') or ''}\n{entry.get('text') or ''}"
+    return not (_location_stated_in_source(entry, *_default_city_names(default_city))
+                or any(_us_state(part) for part in re.split(r'[,\n|]', source)))
+
+
+def _city_the_institution_states(entry: dict) -> tuple[str, bool] | None:
+    """("<City>, <ST>", False) when the raw institution field ends ",
+    <City>, <US state>": the CV's own words, untracked (#2219). The key that
+    chose the default can come from another appointment merged into the
+    entry text, and stage 5b can be absent or place the campus in the
+    borough around its town, so the tail is read with or without 5b and in
+    any US state. None unless the city is one to three capitalised words
+    that are not a state ("New York", the default's own city) and carry no
+    generic institution word ("Department", "Hospital", "City") or known
+    institution's name."""
+    fields = entry.get('extracted_fields') or {}
+    institution = fields.get('institution')
+    found = _INSTITUTION_CITY_TAIL_RE.search(institution) if isinstance(institution, str) else None
+    state = _us_state(found.group(2)) if found else ''
+    if not state:
+        return None
+    city = found.group(1)
+    words = set(re.findall(r'[a-z]+', city.casefold()))
+    if (_us_state(city) or words & _GENERIC_INSTITUTION_WORDS
+            or any(key in city.casefold() for key in _KNOWN_INSTITUTION_LOCATIONS)):
+        return None
+    return (f"{city}, {state}", False)
+
+
+def _names_a_campus_of_its_own(entry: dict, official_name: object) -> bool:
+    """True when the raw institution field carries a word of stage 5b's
+    `official_name` that no known institution or default city has ("Quexley"
+    of "Weill Cornell Quexley Campus"), or an all-capitals initialism of the
+    official name starting at such a word ("QC") (#2219). A lookup that
+    shares only the known name with the institution says nothing about which
+    campus it is."""
+    fields = entry.get('extracted_fields') or {}
+    raw = fields.get('institution')
+    if not (isinstance(official_name, str) and isinstance(raw, str)):
+        return False
+    campus = _distinctive_words(official_name) - _KNOWN_INSTITUTION_WORDS
+    if campus & _distinctive_words(raw):
+        return True
+    words = re.findall(r'[a-z]+', _fold(official_name).lower())
+    tails = [' '.join(words[i:]) for i, word in enumerate(words) if word in campus]
+    return any(_is_acronym_of(token, tail)
+               for token in re.findall(r"[A-Z][A-Z.]+", raw)
+               if token.casefold() not in _KNOWN_INSTITUTION_LOCATIONS
+               for tail in tails)
+
+
+def _enriched_or_extracted_location(entry: dict) -> tuple[str, bool]:
+    """`_get_institution_location`'s answer when no known-institution default
+    applies: stage 5b's location, else the stage-4 `location` field."""
     # Check for institution enrichment data (from Stage 5b)
     enrichment = entry.get('institution_enrichment') or {}
     if not isinstance(enrichment, Mapping):
@@ -273,6 +427,8 @@ def _get_institution_location(entry: dict) -> tuple[str, bool]:
         enrichment = {}  # a lookup of some other place: its city is not this one's
     if enrichment:
         city = enrichment.get('city', '')
+        if isinstance(city, str):
+            city = city.strip()  # " <City> " printed its spaces (#2219)
         state = enrichment.get('state', '')
         country_code = enrichment.get('country_code', '')
 
