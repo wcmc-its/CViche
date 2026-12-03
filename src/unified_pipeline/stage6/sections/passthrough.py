@@ -59,7 +59,9 @@ row included, so `_fill_percent_effort` parses every candidate row itself
 rather than trusting its taxonomy code; see the function's own docstring for
 the parse/match rules and the header-row and `Total | 100% |` traps a coarser
 filter fell into. A table whose text has no pipe at all is read from its
-stage-4 records instead (#2192, `_percent_effort_rows`).
+stage-4 records instead (#2192); one whose piped rows stage 2 joined into
+one tab-separated line is split back into those rows (#2218), both in
+`_percent_effort_rows`.
 
 None of the three has a taxonomy code of its own that `generate()`'s
 RENDER_ROUTED_CODES dispatch can key on, so each writer here reports back
@@ -292,6 +294,10 @@ _PERCENT_EFFORT_MAX_ROW_CELLS = 3
 # is read from its stage-4 records instead (#2192, `_percent_effort_rows`).
 _PERCENT_EFFORT_CELL_SEPARATOR = '|'
 
+# The separator stage 2 can join a flattened source table's rows with
+# (#2192, #2218), where a newline would have given one row per line.
+_PERCENT_EFFORT_ROW_TAB = '\t'
+
 # Where stage 4 keeps an entry's 2+ records (`stage4.schemas.STAGE4_RECORDS_KEY`).
 # Spelled out, not imported: nothing under `stage6/` may import `stage4`
 # (`test_stage6_normalization_import_direction.py`), nor a section its peer
@@ -350,22 +356,64 @@ def _percent_effort_record_cell(value: object) -> str:
     return '' if value is None else str(value)
 
 
+def _reads_as_percent_effort_header_row(text: str) -> bool:
+    """Whether the one source row `text` is the table's own column-header
+    row (`_is_percent_effort_header_row`), from its own parse."""
+    parsed = _parse_percent_effort_row(text)
+    return parsed is not None and _is_percent_effort_header_row(
+        _map_percent_effort_activity(parsed.activity), parsed.percent, text)
+
+
+def _tab_joined_table_rows(lines: list[str]) -> list[str] | None:
+    """The source rows of one whole piped table stage 2 flattened into a
+    single line, read from that line's own text (#2218), or None when
+    `lines` is not that shape. Stage 2 joined the table's rows with tabs, so
+    the text parser reads the line as one row: its first cell maps to no
+    template activity, and a later '100%' cell stops it being the header.
+
+    One positive shape: exactly one line, which is not the header row read
+    whole; every tab segment is either a piped row or a bare template
+    activity label (the template prints the label already); and the first
+    piped segment is the table's own column-header row. A line with no tab
+    is its own only segment, so it can never be both. The piped segments
+    are returned, each then placed under every guard a source row meets.
+    Any doubt returns None, which keeps the text path: a segment of other
+    text, an empty segment, no header first.
+    """
+    if len(lines) != 1 or _reads_as_percent_effort_header_row(lines[0]):
+        return None
+    segments = [segment.strip() for segment in lines[0].split(_PERCENT_EFFORT_ROW_TAB)]
+    if any(_PERCENT_EFFORT_CELL_SEPARATOR not in segment and _map_percent_effort_activity(segment) is None
+           for segment in segments):
+        return None
+    rows = [segment for segment in segments if _PERCENT_EFFORT_CELL_SEPARATOR in segment]
+    if not rows or not _reads_as_percent_effort_header_row(rows[0]):
+        return None
+    return rows
+
+
 def _percent_effort_rows(entry: dict) -> list[str]:
     """The source rows `entry` holds, each one pipe-joined line.
 
     Its text's own lines (`_percent_effort_lines`) when the text has a cell
-    separator. A text with none is one table stage 2 joined by spaces and
-    tabs (#2192: rows tab-joined, the column-header row first), where no
-    row the parser reads exists -- every line parses as one cell, which
-    is never written and never consumed. Its rows are then the records stage
-    4 already split it into, each joined back into the row shape the text
-    path reads, so a record meets every guard a source row meets.
+    separator, or the tab segments of a piped table flattened into one line
+    (`_tab_joined_table_rows`, #2218). A text with none is one table stage 2
+    joined by spaces and tabs (#2192: rows tab-joined, the column-header
+    row first), where no row the parser reads exists -- every line parses
+    as one cell, which is never written and never consumed. Its rows are
+    then the records stage 4 already split it into, each joined back into
+    the row shape the text path reads, so a record meets every guard a
+    source row meets.
     """
     text = entry.get('text', '')
+    lines = _percent_effort_lines(text)
+    tab_joined_rows = _tab_joined_table_rows(lines)
+    if tab_joined_rows is not None:
+        return tab_joined_rows
     records = (entry.get('extracted_fields') or {}).get(_STAGE4_RECORDS_KEY)
     if (_PERCENT_EFFORT_CELL_SEPARATOR in text or not isinstance(records, list)
             or not all(isinstance(record, dict) for record in records)):
-        return _percent_effort_lines(text)
+        return lines
     return [f' {_PERCENT_EFFORT_CELL_SEPARATOR} '.join(
                 _percent_effort_record_cell(record.get(key)) for key in _PERCENT_EFFORT_RECORD_FIELDS)
             for record in records]
@@ -970,7 +1018,8 @@ class PassthroughSection:
         Selects candidates by hierarchy OR `taxonomy_code == 'J'` (dedup can
         leave only a mis-hierarchied copy, #260/9TUVGW; see the module
         docstring). A multi-line candidate is split into its rows
-        (`_percent_effort_rows`: its text's lines, or its stage-4 records
+        (`_percent_effort_rows`: its text's lines, the tab segments of one
+        piped table flattened into a line, #2218, or its stage-4 records
         when the text has no cell separator, #2192), each placed on its own
         (`_place_percent_effort_row`), and the entry is consumed only when
         every row is. A blank form row (`_is_blank_percent_effort_row`) is
@@ -983,10 +1032,11 @@ class PassthroughSection:
         known template row are both required to write.
 
         A second candidate for an already-written activity is consumed
-        WITHOUT a second write only when its (percent, involves_trainees)
-        match what's already written (a true duplicate, e.g. 9TUVGW's
-        T-coded/J-coded `Total | 100% |` copies); otherwise it's a conflict,
-        left unwritten AND unconsumed, and logged.
+        WITHOUT a second write only when its percent matches what's already
+        written and its involves_trainees does too or is blank (a duplicate,
+        e.g. 9TUVGW's T-coded/J-coded `Total | 100% |` copies, or #2218's
+        second copy of the table with every Yes/No blank); otherwise it's a
+        conflict, left unwritten AND unconsumed, and logged.
 
         Returns the entries written, a true duplicate, or the header row
         (#260, #294) -- anything else stays Appendix-bound.
@@ -1051,8 +1101,8 @@ class PassthroughSection:
 
         prior = written.get(activity)
         if prior is not None:
-            if (parsed.percent, parsed.involves_trainees) == (prior.percent, prior.involves_trainees):
-                return True  # a true duplicate copy of what's already written
+            if parsed.percent == prior.percent and parsed.involves_trainees in (None, prior.involves_trainees):
+                return True  # a duplicate: it holds nothing the written row lacks (#2218)
             logger.warning(
                 "Percent Effort: %s already written as %r; conflicting "
                 "entry %r not written", activity, prior, parsed)

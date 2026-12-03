@@ -43,7 +43,10 @@ from unified_pipeline.stage6.sections import passthrough  # noqa: E402
 from unified_pipeline.stage6.sections.passthrough import (
     PassthroughSection,  # noqa: E402
 )
-from unified_pipeline.stage_6_word_template import WCMTemplateGenerator  # noqa: E402
+from unified_pipeline.stage_6_word_template import (  # noqa: E402
+    TEMPLATE_PATH,
+    WCMTemplateGenerator,
+)
 
 _HIERARCHY = ["J. PERCENT EFFORT AND INSTITUTIONAL RESPONSIBILITIES"]
 _APPENDIX_HEADER = "T. APPENDIX"
@@ -660,6 +663,152 @@ def test_pipe_free_text_without_extracted_fields_falls_back_to_the_text():
 
     assert passthrough._percent_effort_rows(no_key) == ["Teaching 10 Yes"]
     assert passthrough._percent_effort_rows(none) == ["Teaching 10 Yes"]
+
+
+# #2218: one piped table flattened into one line -- rows tab-joined, each
+# data row after a bare copy of its label, led by a header row whose
+# '100%' total cell parses as a percent.
+_TAB_JOINED_PIPED_TABLE = (
+    "SHARE NOW | Pct share | Has learners? (Yes/No)\tTEACHING\tTEACHING | 35 | Yes"
+    "\tCLINICAL\tCLINICAL | 45 | No\tADMINISTRATIVE\tADMINISTRATIVE | 10 | No"
+    "\tRESEARCH\tRESEARCH | 10 | Yes\tTOTAL\tTOTAL | 100% |")
+_TAB_JOINED_PIPED_RECORDS = [
+    _j_record("TEACHING", 35, True), _j_record("CLINICAL", 45, False),
+    _j_record("ADMINISTRATIVE", 10, False), _j_record("RESEARCH", 10, True),
+    _j_record("TOTAL", 100, None)]
+
+
+def test_tab_joined_piped_table_fills_from_its_own_text(tmp_path):
+    """#2218: the piped one-line table maps to no activity and is not the
+    header row (its '100%' cell), so read whole it writes nothing. Its tab
+    segments are its rows: every row fills with the text's own values and
+    the entry leaves the Appendix."""
+    entry = _j_table_entry(_TAB_JOINED_PIPED_TABLE, _TAB_JOINED_PIPED_RECORDS, 1)
+    doc = _render(tmp_path, [_OWNER_ENTRY, entry])
+    rows = _j_rows_by_label(doc)
+
+    assert rows["Teaching"] == ["Teaching", "35%", "Yes"]
+    assert rows["Clinical"] == ["Clinical", "45%", "No"]
+    assert rows["Administrative"] == ["Administrative", "10%", "No"]
+    assert rows["Research"] == ["Research", "10%", "Yes"]
+    assert rows["Total"] == ["Total", "100%", ""]
+    assert "SHARE NOW" not in _appendix_text(doc)
+
+
+def test_tab_joined_piped_table_ignores_records_that_disagree_with_its_text(tmp_path):
+    """The rows come from the text, never the records: records that leave a
+    text row out, or hold another percent or Yes/No, change nothing that is
+    written -- the CV's values as written fill the table."""
+    records = [_j_record("TEACHING", 53, False), _j_record("CLINICAL", 45, False)]
+    doc = _render(tmp_path, [_OWNER_ENTRY, _j_table_entry(_TAB_JOINED_PIPED_TABLE, records, 1)])
+    rows = _j_rows_by_label(doc)
+
+    assert rows["Teaching"] == ["Teaching", "35%", "Yes"]
+    assert rows["Research"] == ["Research", "10%", "Yes"]
+    assert "SHARE NOW" not in _appendix_text(doc)
+
+
+def test_tab_joined_piped_table_refuses_out_of_range_and_non_number_rows(tmp_path):
+    """Each tab segment meets every guard a source row meets: a percent over
+    100, a word, an FTE fraction or a negative is not written, and the
+    entry stays in the Appendix whole."""
+    text = (_TAB_JOINED_PIPED_TABLE.replace("TEACHING | 35", "TEACHING | 150")
+            .replace("CLINICAL | 45", "CLINICAL | half")
+            .replace("ADMINISTRATIVE | 10", "ADMINISTRATIVE | 0.6")
+            .replace("RESEARCH | 10", "RESEARCH | -5"))
+    doc = _render(tmp_path, [_OWNER_ENTRY, _j_table_entry(text, _TAB_JOINED_PIPED_RECORDS, 1)])
+    rows = _j_rows_by_label(doc)
+
+    for label in ("Teaching", "Clinical", "Administrative", "Research"):
+        assert rows[label] == [label, "", ""], label
+    assert "SHARE NOW" in _appendix_text(doc)
+
+
+def test_tab_joined_line_without_its_header_first_writes_nothing(tmp_path):
+    """The shape is led by the column-header row. A tab-joined line whose
+    first row is an unmapped data row keeps origin/dev's text path, which
+    reads the line as one unread row: nothing written, the entry stays in
+    the Appendix whole, its unmapped row included."""
+    text = "Other duties | 5% | No\tTEACHING | 30 | Yes"
+    doc = _render(tmp_path, [_OWNER_ENTRY, _j_table_entry(text, [_j_record("TEACHING", 30, True)], 1)])
+    rows = _j_rows_by_label(doc)
+
+    assert rows["Teaching"] == ["Teaching", "", ""]
+    assert "Other duties" in _appendix_text(doc)
+
+
+def test_second_tab_joined_table_with_blank_yes_no_is_a_duplicate(tmp_path):
+    """#2218: a second copy of the table (an anticipated-effort table, say)
+    with the same percents and every Yes/No cell blank holds nothing the
+    written rows lack: it is consumed with no second write."""
+    blank_yes_no = [_j_record(r["activity"], r["percent_effort"], None) for r in _TAB_JOINED_PIPED_RECORDS]
+    second_text = (_TAB_JOINED_PIPED_TABLE.replace("SHARE NOW", "SHARE PLANNED")
+                   .replace(" | Yes", " |").replace(" | No", " |"))
+    doc = _render(tmp_path, [_OWNER_ENTRY,
+                             _j_table_entry(_TAB_JOINED_PIPED_TABLE, _TAB_JOINED_PIPED_RECORDS, 1),
+                             _j_table_entry(second_text, blank_yes_no, 2)])
+    rows = _j_rows_by_label(doc)
+
+    assert rows["Teaching"] == ["Teaching", "35%", "Yes"]
+    assert rows["Clinical"] == ["Clinical", "45%", "No"]
+    assert "SHARE NOW" not in _appendix_text(doc)
+    assert "SHARE PLANNED" not in _appendix_text(doc)
+
+
+def test_blank_yes_no_copy_is_a_duplicate_but_a_new_yes_no_still_conflicts():
+    """A row with the written percent and a blank Yes/No is a duplicate,
+    consumed with no second write. A row adding a Yes/No the written row
+    lacks, or with another percent, is still a conflict: not written, not
+    consumed. Driven on the J fill directly, so stage 6's own dedup cannot
+    drop a copy first."""
+    generator = _StubGenerator(Document(str(TEMPLATE_PATH)))
+    entries = [_j_entry("Teaching | 10% | Yes", 1), _j_entry("Teaching | 10% |", 2),
+               _j_entry("Research | 30% |", 3), _j_entry("Research | 30% | No", 4),
+               _j_entry("Clinical | 40% | No", 5), _j_entry("Clinical | 45% |", 6)]
+    consumed = generator._fill_percent_effort(entries)
+    rows = _j_rows_by_label(generator.doc)
+
+    assert [entry["element_idx_start"] for entry in consumed] == [1, 2, 3, 5]
+    assert rows["Teaching"] == ["Teaching", "10%", "Yes"]
+    assert rows["Research"] == ["Research", "30%", ""]
+    assert rows["Clinical"] == ["Clinical", "40%", "No"]
+
+
+def test_piped_text_near_the_tab_joined_shape_is_read_from_its_text_lines():
+    """Only the one shape is split on its tabs. Each near miss keeps
+    origin/dev's text lines: no tab; a line that maps to an activity; the
+    header row itself; two lines; an empty first cell; a tab segment of
+    other text; an empty tab segment; no header row first; the header row
+    after a data row; a header row read whole (no percent anywhere); a
+    first row that names Yes/No but maps to an activity."""
+    records = [_j_record("Teaching", 40, False)]
+    near_misses = [
+        "SHARE NOW | Pct share | Has learners? (Yes/No) TEACHING | 35 | Yes TOTAL | 100% |",
+        "TEACHING | 35 | Yes\tCLINICAL | 45 | No",
+        "Share now | Percent effort % | Has learners? (Yes/No)\tplanned",
+        "SHARE NOW | Pct share | Has learners? (Yes/No)\tTOTAL | 100% |\nOther duties | 5% | No",
+        "| Pct share | Has learners? (Yes/No)\tTEACHING | 35 | Yes\tTOTAL | 100% |",
+        "SHARE NOW | Pct share | Has learners? (Yes/No)\tsee note\tTEACHING | 35 | Yes\tTOTAL | 100% |",
+        "SHARE NOW | Pct share | Has learners? (Yes/No)\t\tTEACHING | 35 | Yes\tTOTAL | 100% |",
+        "Other duties | 5% | No\tTEACHING | 30 | Yes",
+        "Other duties | 5% | No\tSHARE NOW | Pct share | Has learners? (Yes/No)\tTEACHING | 30 | Yes",
+        "SHARE NOW | Pct share | Has learners? (Yes/No)\tTEACHING | some | Yes",
+        "TEACHING | | Has learners? (Yes/No)\tTEACHING | 35 | Yes\tTOTAL | 100% |",
+    ]
+    for text in near_misses:
+        entry = _j_table_entry(text, records, 1)
+        assert passthrough._tab_joined_table_rows(passthrough._percent_effort_lines(text)) is None, text
+        assert passthrough._percent_effort_rows(entry) == passthrough._percent_effort_lines(text), text
+    # Bare labels only, no piped row: not the shape (a pipe-free text keeps #2192's records path).
+    assert passthrough._tab_joined_table_rows(["TEACHING\tCLINICAL"]) is None
+
+
+def test_pipe_free_text_without_a_tab_is_still_read_from_its_records():
+    """#2192's records path is unchanged for a pipe-free text: a tab is
+    required only of the piped shape #2218 adds."""
+    entry = _j_table_entry("Teaching 40 No", [_j_record("Teaching", 40, False)], 1)
+
+    assert passthrough._percent_effort_rows(entry) == ["Teaching | 40 | No"]
 
 
 class _StubGenerator(PassthroughSection):
