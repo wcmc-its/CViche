@@ -42,6 +42,7 @@ from .dedup import (
     _is_subsequence,
     _is_word_run,
     _ordered_words,
+    _other_school,
     _part_numbers,
     _rank_qualifiers,
     _singular,
@@ -262,7 +263,9 @@ def _same_paper(first: dict, second: dict) -> dict | None:
 
 def _same_honor(first: dict, second: dict) -> dict | None:
     """The shorter-named copy when one award name is a run of the other's
-    words, both name the same year, and no rank word or part number differs."""
+    words, both name the same year, no rank word or part number differs, and
+    neither granting body is the other with another school added
+    (`dedup._other_school`)."""
     (short, dropped), (long, kept) = sorted(
         ((_ordered_words(_field(e, 'award_name')), e) for e in (first, second)),
         key=lambda pair: len(pair[0]))
@@ -277,6 +280,9 @@ def _same_honor(first: dict, second: dict) -> dict | None:
     if _part_numbers(_field(dropped, 'award_name')) != _part_numbers(_field(kept, 'award_name')):
         return None
     if not _compatible(_field(dropped, 'granting_body'), _field(kept, 'granting_body')):
+        return None
+    if _other_school(HONOR_CODE, dropped.get('extracted_fields') or {},
+                     kept.get('extracted_fields') or {}):
         return None
     return dropped
 

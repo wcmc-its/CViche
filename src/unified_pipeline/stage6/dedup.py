@@ -706,7 +706,8 @@ def _record_would_be_lost(dropped_entry: dict, kept_entry: dict,
     nothing: two identical copies must not each vouch for the other's drop.
     One more shape needs no such check: the fields say it is another record
     (`_distinct_record_label`: another institution, venue, society, rank or
-    book, a companion title, a grant's title alone, a bare place; or
+    book, a companion title, a grant's title alone, a bare place, another
+    granting school; or
     `_bare_occasion_apart`; or `_narrower_committee`, a committee name the
     kept one qualifies). Doubt drops, as it did before.
     """
@@ -825,6 +826,44 @@ def _other_award_name(code: str | None, dropped_fields: dict, kept_fields: dict)
     key = _AWARD_NAME_FIELD_BY_CODE.get(code or '')
     dropped, kept = dropped_fields.get(key), kept_fields.get(key)
     return isinstance(dropped, str) and isinstance(kept, str) and _names_apart(dropped, kept, code)
+
+
+# #666 (WHBCRO 73.5): one award of one year from two schools of one university,
+# an MD/PhD student honored by both: "Gizmo Prize | Graduate School of Widgets,
+# Acme School of Medicine | 2030" beside "Gizmo Prize | Acme School of Medicine |
+# 2030". The shorter body's words end the longer's, so token containment reads
+# the row as a copy whose body was cut short. When the shorter body names a
+# school itself and the longer one sets another "<School> of <Field>" in front
+# of it, the two bodies are two schools. Every other shape still merges: a body
+# naming no school ("Acme University") may be the longer one cut short, and a
+# parent written after the body ("Acme School of Medicine, Gizmo College") or in
+# front of it ("Gizmo College, Acme School of Medicine") names the same school.
+# ponytail: one shape, "school of" or "college of" in front. Another school
+# written "<Name> Business School", or a faculty, institute or department in
+# front, still merges; a real pair of that shape widens the pattern, with a test.
+_GRANTING_BODY_FIELD_BY_CODE = MappingProxyType({'H': 'granting_body'})
+_SCHOOL_NOUNS = frozenset({'school', 'college'})
+_SCHOOL_OF_PATTERN = re.compile(r'\b(?:school|college)\s+of\b')
+
+
+def _school_added(short: str, long: str) -> bool:
+    """True when `short` names a school, its words end `long`'s, and `long`
+    names one more "<School> of" than `short`: another school set in front."""
+    short_words, long_words = _ordered_words(short), _ordered_words(long)
+    return (bool(_SCHOOL_NOUNS & set(short_words)) and len(long_words) > len(short_words)
+            and long_words[-len(short_words):] == short_words
+            and len(_SCHOOL_OF_PATTERN.findall(long.lower()))
+            > len(_SCHOOL_OF_PATTERN.findall(short.lower())))
+
+
+def _other_school(code: str | None, dropped_fields: dict, kept_fields: dict) -> str | None:
+    """The dropped record's granting body when one body is the other with
+    another school added (`_school_added`)."""
+    key = _GRANTING_BODY_FIELD_BY_CODE.get(code or '')
+    dropped, kept = dropped_fields.get(key), kept_fields.get(key)
+    if not (isinstance(dropped, str) and isinstance(kept, str)):
+        return None
+    return dropped if _school_added(dropped, kept) or _school_added(kept, dropped) else None
 
 
 # A word that makes a title another rank, or a name another award or body:
@@ -1121,7 +1160,8 @@ def _distinct_record_label(code: str | None, dropped_fields: dict,
             or _different_book(code, dropped_fields, kept_fields)
             or _companion_title(code, dropped_fields, kept_fields)
             or _title_only_fragment(code, dropped_fields, kept_fields)
-            or _place_only_event(code, dropped_fields, kept_fields))
+            or _place_only_event(code, dropped_fields, kept_fields)
+            or _other_school(code, dropped_fields, kept_fields))
 
 
 def _word_run_pattern(text: str) -> str | None:
