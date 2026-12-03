@@ -980,19 +980,33 @@ def _title_word_variants(words: set[str], other_words: set[str],
     return variants, covered
 
 
-def titles_each_add_a_word(a: str, b: str) -> bool:
-    """Whether each title has a word the other lacks: one says something the
-    other does not, both ways, so neither is the other shortened or with a
-    subtitle added. A plural s, a spelling variant, a word with a prefix or
-    suffix added, a compound written whole or hyphenated, an acronym for
-    words the other spells out, "vs" for "versus" and a Greek letter for its
-    name are not a word the other lacks (`_title_word_variants`)."""
+def _words_each_title_adds(a: str, b: str) -> tuple[set[str], set[str]]:
+    """The words of each title the other lacks. A plural s, a spelling
+    variant, a word with a prefix or suffix added, a compound written whole
+    or hyphenated, an acronym for words the other spells out, "vs" for
+    "versus" and a Greek letter for its name are not a word the other lacks
+    (`_title_word_variants`)."""
     a, b = _spelled_out(a), _spelled_out(b)
     words_a, words_b = _singular_title_words(a), _singular_title_words(b)
     extra_a, extra_b = words_a - words_b, words_b - words_a
     variants_a, covered_b = _title_word_variants(extra_a, extra_b, b)
     variants_b, covered_a = _title_word_variants(extra_b, extra_a, a)
-    return bool(extra_a - variants_a - covered_a) and bool(extra_b - variants_b - covered_b)
+    return extra_a - variants_a - covered_a, extra_b - variants_b - covered_b
+
+
+def titles_each_add_a_word(a: str, b: str) -> bool:
+    """Whether each title has a word the other lacks (`_words_each_title_adds`):
+    one says something the other does not, both ways, so neither is the
+    other shortened or with a subtitle added."""
+    adds_a, adds_b = _words_each_title_adds(a, b)
+    return bool(adds_a) and bool(adds_b)
+
+
+def title_only_adds_words(title: str, longer: str) -> bool:
+    """Whether `longer` is `title` with words added and none dropped
+    (`_words_each_title_adds`): it holds the whole of `title` and says more."""
+    adds, adds_longer = _words_each_title_adds(title, longer)
+    return not adds and bool(adds_longer)
 
 
 # A title-search hit can be the article whose pages hold the CV's item rather
@@ -1102,6 +1116,56 @@ def record_in_another_journal(fields: dict, record: dict) -> bool:
     return (cv_page is not None and record_page is not None and cv_page != record_page
             and not any(_same_title(source_title, title or '')
                         for title in (record.get('title'), record.get('vernacular_title'))))
+
+
+def cv_first_page_outside_record(cv_pages: str | None, record_pages: str | None) -> bool:
+    """Whether the CV's first page (`_first_page`) is in none of the record's
+    page ranges, prefixes ignored. Pages unknown on either side contradict
+    nothing."""
+    cv_page, record_ranges = _first_page(cv_pages), page_ranges(record_pages)
+    return (cv_page is not None and bool(record_ranges)
+            and not any(low <= cv_page <= high for _, low, high in record_ranges))
+
+
+def record_lacks_the_owner(fields: dict, record: dict) -> bool:
+    """Whether the record names authors and none of them is the CV's owner as
+    stage 4 found them in the CV's byline (`target_name`): no author is the
+    owner by `_same_author` or has one of the owner's name words for a
+    surname (`_names_the_owner`), which finds a particle or two-part surname
+    PubMed writes otherwise ("Tessel JAv" for "van Tessel JA"). An owner or an
+    author list unknown says nothing."""
+    owner, authors = fields.get('target_name'), record.get('authors') or []
+    owner_words = _owner_name_words(owner)
+    return bool(owner and authors) and not any(
+        _same_author(author, owner) or _names_the_owner(author, owner_words) for author in authors)
+
+
+# A title-search hit can be another author's short item on the CV's paper,
+# printed just before it in the same journal, volume and issue under the
+# paper's title with words added (WWXJYR e458, #2217: a CV's guideline
+# matched a one-page editorial on it by other authors, one of them a co-author
+# in the CV's byline, the owner not among them). It shares an
+# author, so `shares_an_author` passes it, and its title holds the CV's, so
+# the overlap floor does too. Over 5,178 title-search hits stored for 142 runs
+# (2026-12-03) that pass every other guard on the stored values, each of the
+# three tests below alone would refuse many, the CV's own paper among them: a
+# first page outside the record's 203 (page typos, online page numbers), a
+# title with words added 421 (a subtitle the CV dropped), an owner missing
+# from the record's authors 91 (a consortium byline, another spelling). Any
+# two together still refuse 3, 9 or 12 hits that are the CV's own paper. All
+# three together refuse this hit and no other, so the rule is all three, not
+# pages alone or a longer title with the owner missing (212 hits).
+def record_is_another_item_on_the_paper(fields: dict, record: dict) -> bool:
+    """Whether the record is another author's item on the CV's paper: the
+    CV's first page is outside the record's pages
+    (`cv_first_page_outside_record`), every title of the record is the CV's
+    with words added (`title_only_adds_words`), and the owner is none of the
+    record's authors (`record_lacks_the_owner`)."""
+    titles = [title for title in (record.get('title'), record.get('vernacular_title')) if title]
+    source_title = cv_title(fields)
+    return (cv_first_page_outside_record(fields.get('pages'), record.get('pages'))
+            and bool(titles) and all(title_only_adds_words(source_title, title) for title in titles)
+            and record_lacks_the_owner(fields, record))
 
 
 def cv_names_a_correction(entry: dict) -> bool:
@@ -1823,8 +1887,9 @@ class PubMedEnricher:
         clears MIN_TITLE_SEARCH_OVERLAP, it shares an author with the CV, its
         year is plausible for the CV's, the CV's year and volume do not
         make it another paper (#2153), it is not the article whose
-        pages hold the CV's item (#2168), and the CV's journal, volume and
-        pages do not put it in another journal (#2191). `_accept_record`'s
+        pages hold the CV's item (#2168), the CV's journal, volume and
+        pages do not put it in another journal (#2191), and it is not another
+        author's item on the CV's paper (#2217). `_accept_record`'s
         reply check (#1438) cannot refuse such a hit: a record sharing a CV
         author is never taken for the item a reply answers."""
         fields = entry.get('extracted_fields') or {}
@@ -1833,7 +1898,8 @@ class PubMedEnricher:
                 and plausible_publication_year(fields.get('year'), record['year'])
                 and not record_names_another_paper(fields, record)
                 and not record_holds_another_item(fields, record)
-                and not record_in_another_journal(fields, record))
+                and not record_in_another_journal(fields, record)
+                and not record_is_another_item_on_the_paper(fields, record))
 
     def _search_pmids_by_title(self, title: str) -> list[str]:
         params = {
