@@ -503,6 +503,41 @@ class TestDatesOverlapOrMatch:
         b = _entry("2015", "2016")
         assert _dates_overlap_or_match(a, b) is False
 
+    # -- #666: consecutive year-precision spans meet at one boundary year ----
+    #
+    # One rank held to the year the next began ("<y1>-<y2>", "<y2>-present")
+    # is two records. Read at year precision the shared year is the handover,
+    # so the pair is not an overlap. The positive shape is narrow: both
+    # touching boundaries stated without a month, the earlier span starting
+    # before that year and the later one running past it.
+
+    @pytest.mark.parametrize("earlier, later", [
+        (("2001", "2016"), ("2016", "present")),
+        (("2001", "2016"), ("2016", "2024")),
+        (("2001-03-01", "2016"), ("2016", "2024-06-01")),   # months only on the far ends
+        (("2001", "Spring 2016"), ("Fall 2016", "present")),  # a season states no month
+    ])
+    def test_consecutive_spans_sharing_a_boundary_year_are_disjoint(self, earlier, later):
+        assert _dates_overlap_or_match(_entry(*earlier), _entry(*later)) is False
+        assert _dates_overlap_or_match(_entry(*later), _entry(*earlier)) is False
+
+    @pytest.mark.parametrize("a, b", [
+        (("2001", "2016"), ("2001", "2016")),        # the same span written twice
+        (("2001", "2016"), ("2010", "present")),     # a real overlap
+        (("2001", "2016"), ("2016", "2016")),        # the later span is that year alone
+        (("2016", "2016"), ("2016", "present")),     # the earlier span is that year alone
+        (("2001", "2016"), ("2001", "present")),     # same start, not consecutive
+        (("2001", "2016-06"), ("2016", "present")),  # a month on the earlier end
+        (("2001", "2016"), ("2016-09", "present")),  # a month on the later start
+        (("2001", "present"), ("2016", "present")),  # the earlier span never ends
+        (("2001", "2016"), ("2016", "TBD")),         # an unreadable later end
+        (("2001", "2016"), ("2016", "")),            # one year alone: the record restated
+        (("2001", "2016"), ("2016", None)),
+    ])
+    def test_near_miss_boundary_shapes_still_overlap(self, a, b):
+        assert _dates_overlap_or_match(_entry(*a), _entry(*b)) is True
+        assert _dates_overlap_or_match(_entry(*b), _entry(*a)) is True
+
 
 # --- #666 (EBYSBC): a record dated by one `date` field spans that date --------
 
