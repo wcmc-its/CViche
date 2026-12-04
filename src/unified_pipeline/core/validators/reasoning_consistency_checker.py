@@ -54,6 +54,23 @@ CODE_MENTION_PATTERNS = [
     # r'\bnot\s+(an?\s+)?([A-Z]\d?[A-Z]?)\b',  # Skip exclusions for now
 ]
 
+# A mention the reasoning rules out is not a suggestion: "nothing to classify
+# as M2D", "too incomplete to classify as S1", "not a reason to classify as T",
+# "should be S7 only if ...". Checked within the mention's own clause.
+# 20 of 35 corpus overrides were negations like these.
+_NEGATION_BEFORE = re.compile(
+    r"\b(no|not|nothing|insufficient|too|cannot|can't|without|lacks?|rather\s+than)\b",
+    re.IGNORECASE)
+_CONDITION_AFTER = re.compile(r'^\s*(only\s+if|if|unless)\b', re.IGNORECASE)
+
+
+def _is_ruled_out(reasoning: str, start: int, end: int) -> bool:
+    """True when the mention at [start, end) is negated or conditional."""
+    clause_start = max(reasoning.rfind(c, 0, start) for c in '.;') + 1
+    return bool(_NEGATION_BEFORE.search(reasoning[clause_start:start])
+                or _CONDITION_AFTER.match(reasoning[end:]))
+
+
 # Valid taxonomy codes (to filter false positives)
 VALID_CODES = {
     'A', 'B', 'B1', 'B2', 'C', 'C1', 'C2', 'C3',
@@ -79,28 +96,29 @@ def extract_codes_from_reasoning(reasoning: str) -> list[tuple[str, str]]:
     """
     Extract taxonomy codes mentioned in reasoning text.
 
-    Returns list of (code, context) tuples.
+    Returns (code, context) tuples in text order; negated or conditional
+    mentions are dropped.
     """
     if not reasoning:
         return []
 
-    found_codes = []
+    found = []
 
     for pattern in CODE_MENTION_PATTERNS:
-        matches = re.finditer(pattern, reasoning, re.IGNORECASE)
-        for match in matches:
-            # Extract the code from the match groups
-            groups = match.groups()
-            for g in groups:
-                if g and g.upper() in VALID_CODES:
-                    code = g.upper()
-                    # Get surrounding context
+        for match in re.finditer(pattern, reasoning, re.IGNORECASE):
+            if _is_ruled_out(reasoning, match.start(), match.end()):
+                continue
+            for g in match.groups():
+                # Case-sensitive: the article "a" is not code A (5 of 35
+                # corpus overrides).
+                if g and g in VALID_CODES:
                     start = max(0, match.start() - 20)
                     end = min(len(reasoning), match.end() + 20)
-                    context = reasoning[start:end]
-                    found_codes.append((code, context))
+                    found.append((match.start(), g, reasoning[start:end]))
                     break
 
+    # Text order, so the last item is the reasoning's conclusion.
+    found_codes = [(code, context) for _, code, context in sorted(found)]
     return found_codes
 
 
@@ -140,8 +158,9 @@ def check_reasoning_consistency(entry: dict) -> ConsistencyResult:
             evidence='No codes found in reasoning'
         )
 
-    # Check for conflicts
-    for code, context in mentioned_codes:
+    # Only the last mention counts: reasoning that weighs codes ends on the
+    # one it picks ("should be B1 ... but ...; classify as B2").
+    for code, context in mentioned_codes[-1:]:
         # Skip if the mentioned code matches the assigned code
         if code == current_code:
             continue
