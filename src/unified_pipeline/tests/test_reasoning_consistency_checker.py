@@ -38,3 +38,32 @@ def test_reasoning_pointing_at_c3_corrects_a_mismatched_sibling():
     }]
     corrected, _ = apply_reasoning_corrections(entries)
     assert corrected[0]["taxonomy_code"] == "C3"
+
+
+def _code_after(code: str, reasoning: str) -> str:
+    entries = [{"text": "x", "taxonomy_code": code, "classification_reasoning": reasoning}]
+    return apply_reasoning_corrections(entries)[0][0]["taxonomy_code"]
+
+
+def test_negated_mention_does_not_override():
+    # Corpus: 20 of 35 overrides moved N/A placeholders out of T this way.
+    assert _code_after("T", "[T-validation confirmed] N/A placeholder with no patent content to classify as M2D") == "T"
+    assert _code_after("T", "Too incomplete to classify as S1 or S2.") == "T"
+    assert _code_after("S4", "This fits S4. The fragmentary nature is not a reason to classify as T.") == "S4"
+
+
+def test_article_a_is_not_code_a():
+    assert _code_after("C", "Training position; classify as a clinical fellowship.") == "C"
+
+
+def test_conditional_mention_does_not_override():
+    assert _code_after("T", "Should be S7 only if these are submitted manuscripts; as written, a planning note.") == "T"
+
+
+def test_last_mention_is_the_conclusion():
+    assert _code_after("B2", "Formal degree should be B1, but listed under professional development; classify as B2 given context") == "B2"
+
+
+def test_plain_suggestion_still_overrides():
+    assert _code_after("S1", "Original research letter, but actually a case report → S6") == "S6"
+    assert _code_after("S2", "[T-validation confirmed] Only a journal URL. T is appropriate for incomplete entries.") == "T"
