@@ -374,3 +374,278 @@ def test_a_non_us_city_and_country_the_source_states_is_no_enrichment():
 ])
 def test_a_city_only_location_without_a_foreign_country_stays_the_city(country, country_code):
     assert _get_institution_location(_city_only(country, country_code)) == ("Wrenford", True)
+
+
+# --- a known institution's default against the city the CV states (#2219) ---
+
+_DEFAULT = ("New York, NY", False)
+
+
+def _campus(text, institution="Weill Cornell Quexley Campus", city="Crab Hollow",
+            cleaned_name="Weill Cornell Quexley Campus", location=None, enriched_fields=None):
+    entry = {"text": text, "extracted_fields": {"institution": institution}}
+    if city is not None:
+        entry["institution_enrichment"] = {"cleaned_name": cleaned_name, "city": city,
+                                           "state": "New York", "country": "United States",
+                                           "country_code": "US"}
+    if location is not None:
+        entry["extracted_fields"]["location"] = location
+    if enriched_fields is not None:
+        entry["enriched_fields"] = enriched_fields
+    return entry
+
+
+@pytest.mark.parametrize("text,institution", [
+    # The city on its own line, the way a table cell splits it.
+    ("Staff Clinician | Weill Cornell Quexley Campus\nCrab Hollow, NY | 1999-2003",
+     "Weill Cornell Quexley Campus"),
+    # The city as the institution field's comma tail.
+    ("Staff Clinician | Weill Cornell Quexley Campus, Crab Hollow, NY | 1999-2003",
+     "Weill Cornell Quexley Campus, Crab Hollow, NY"),
+])
+def test_a_campus_the_cv_places_in_another_city_keeps_that_city(text, institution):
+    """A known institution's satellite campus the CV places in another city
+    printed the main campus's "New York, NY", untracked, as if the CV said it."""
+    assert _get_institution_location(_campus(text, institution)) == ("Crab Hollow, NY", False)
+
+
+@pytest.mark.parametrize("entry", [
+    # Stage 5b resolved a city the CV never writes (an abbreviated campus name).
+    _campus("Staff Clinician | WCQC | 1999-2003", institution="Weill Cornell QC"),
+    # The city only inside a longer name, never as its own segment.
+    _campus("Staff Clinician | Weill Cornell Crab Hollow Hospital | 1999-2003",
+            institution="Weill Cornell Crab Hollow Hospital"),
+    # The CV states the default's city; stage 5b disagrees with it.
+    _campus("Staff Clinician | Weill Cornell Quexley Campus, New York, NY | 1999",
+            institution="Weill Cornell Quexley Campus, New York, NY"),
+    # The extracted location the CV does not state, with no stage-5b lookup.
+    _campus("Staff Clinician | Weill Cornell Quexley Campus | 1999",
+            city=None, location="Crab Hollow, NY"),
+    # A lookup of another institution, whose location 5b copied into the
+    # fields: rejected, so there is no stated city left to keep.
+    {"text": "Staff Clinician | Weill Cornell Quexley Campus\nCrab Hollow, NY | 1999",
+     "extracted_fields": {"institution": "Weill Cornell Quexley Campus",
+                          "location": "Crab Hollow, NY"},
+     "enriched_fields": ["city", "state", "country", "location"],
+     "institution_enrichment": {"official_name": "Pellworth Zyndrel Institute", "city": "Crab Hollow",
+                                "state": "New York", "country_code": "US"}},
+    # No stage-5b lookup: the stage-4 field is not read, even when the CV
+    # states it, because it can hold the institution itself.
+    _campus("Staff Clinician | Weill Cornell Quexley Campus | Crab Hollow, NY", city=None,
+            location="Crab Hollow, NY"),
+    _campus("Staff Clinician | Weill Cornell Quexley Campus, New York | 1999", city=None,
+            location="Weill Cornell Quexley Campus, New York"),
+    # A non-US lookup the CV states: outside the one shape the rule reads.
+    {"text": "Staff Clinician | Weill Cornell Quexley Campus, Crab Hollow, United Kingdom",
+     "extracted_fields": {"institution": "Weill Cornell Quexley Campus"},
+     "institution_enrichment": {"cleaned_name": "Weill Cornell Quexley Campus",
+                                "city": "Crab Hollow", "state": "Pellworth",
+                                "country": "United Kingdom", "country_code": "GB"}},
+    # A lookup with no state, or no city.
+    _campus("Staff Clinician | Weill Cornell Quexley Campus, Crab Hollow, NY | 1999")
+    | {"institution_enrichment": {"cleaned_name": "Weill Cornell Quexley Campus",
+                                  "city": "Crab Hollow", "state": "", "country_code": "US"}},
+    _campus("Staff Clinician | Weill Cornell Quexley Campus, Crab Hollow, NY | 1999")
+    | {"institution_enrichment": {"cleaned_name": "Weill Cornell Quexley Campus",
+                                  "city": None, "state": "New York", "country_code": "US"}},
+    # A malformed lookup whose city is not text (stage 5b is an LLM output).
+    _campus("Staff Clinician | Weill Cornell Quexley Campus, Crab Hollow, NY | 1999")
+    | {"institution_enrichment": {"cleaned_name": "Weill Cornell Quexley Campus",
+                                  "city": ["Crab Hollow"], "state": "New York",
+                                  "country_code": "US"}},
+    # The lookup's city is the default's own, which the CV writes without
+    # the state: still the default, untracked.
+    _campus("Staff Clinician | Weill Cornell Quexley Campus, New York | 1999", city="New York"),
+], ids=["city-never-written", "city-inside-a-name", "cv-states-the-default",
+        "field-not-stated", "lookup-of-another-place", "field-stated-no-lookup",
+        "institution-in-the-field", "non-us-lookup", "lookup-no-state", "lookup-no-city",
+        "lookup-city-not-text", "lookup-is-the-default-city"])
+def test_a_known_institution_keeps_its_default_without_a_stated_other_city(entry):
+    assert _get_institution_location(entry) == _DEFAULT
+
+
+def _lookup(city="Crab Hollow", state="New York", official_name=None, cleaned_name=None):
+    enrichment = {"city": city, "state": state, "country": "United States", "country_code": "US"}
+    if official_name is not None:
+        enrichment["official_name"] = official_name
+    if cleaned_name is not None:
+        enrichment["cleaned_name"] = cleaned_name
+    return enrichment
+
+
+def _known(text, institution, **lookup):
+    return {"text": text, "extracted_fields": {"institution": institution},
+            "institution_enrichment": _lookup(**lookup)}
+
+
+@pytest.mark.parametrize("institution", [
+    "Weill Cornell Quexley Campus, Crab Hollow, NY",
+    "Department of Surgery, Weill Cornell Quexley Campus, Crab Hollow, New York",
+])
+def test_a_campus_the_cv_places_in_a_town_5b_puts_in_its_borough_keeps_the_town(institution):
+    """The CV states the campus's town as the institution's tail; stage 5b
+    placed it in the borough around it. Neither is the default's, and the
+    town is what the CV says."""
+    entry = _known(f"Staff Clinician\t{institution}", institution,
+                   city="Brixley", cleaned_name="Weill Cornell Quexley Campus")
+    assert _get_institution_location(entry) == ("Crab Hollow, NY", False)
+
+
+@pytest.mark.parametrize("institution", [
+    # One of the campus's own words.
+    "Weill Cornell Quexley Campus Teaching Colloquium",
+    # Its initialism, from the first word no known institution has.
+    "Weill Cornell QC Teaching Colloquium",
+])
+def test_a_campus_only_stage_5b_places_in_another_city_gets_that_city_tracked(institution):
+    """The CV names the campus but no place; stage 5b resolved it to another
+    city of the default's state. That city is shown as an addition, not the
+    main campus's city as if the CV said it."""
+    entry = _known(f"Lecturer | {institution} | 2011-2014", institution,
+                   official_name="Weill Cornell Quexley Campus")
+    assert _get_institution_location(entry) == ("Crab Hollow, NY", True)
+
+
+def test_a_padded_5b_city_the_cv_states_prints_without_its_spaces():
+    entry = _campus("Staff Clinician | Weill Cornell Quexley Campus\nCrab Hollow, NY | 1999")
+    entry["institution_enrichment"]["city"] = " Crab Hollow "
+    assert _get_institution_location(entry) == ("Crab Hollow, NY", False)
+
+
+_QUEXLEY = "Weill Cornell Quexley Campus"
+
+
+@pytest.mark.parametrize("entry", [
+    # Stage 5b's city is the default's, in another case, padded, or an alias,
+    # including one the CV states as its own segment.
+    _campus(f"Staff Clinician | {_QUEXLEY} | 1999", city="new york"),
+    _campus(f"Staff Clinician | {_QUEXLEY}\nnew york, NY | 1999", city="new york"),
+    _campus(f"Staff Clinician | {_QUEXLEY}\nNew York, NY | 1999", city=" New York "),
+    _campus(f"Staff Clinician | {_QUEXLEY}\nNew York City, NY | 1999", city="New York City"),
+    _campus(f"Staff Clinician | {_QUEXLEY}, NYC | 1999", city="NYC"),
+    _known(f"Lecturer | {_QUEXLEY} Teaching Colloquium | 2011",
+           f"{_QUEXLEY} Teaching Colloquium", city="new york ", official_name=_QUEXLEY),
+    # A lookup with no country code, or a state that is not text.
+    _campus(f"Staff Clinician | {_QUEXLEY}\nCrab Hollow, NY | 1999")
+    | {"institution_enrichment": _lookup(cleaned_name=_QUEXLEY) | {"country_code": None}},
+    _campus(f"Staff Clinician | {_QUEXLEY}\nCrab Hollow, NY | 1999")
+    | {"institution_enrichment": _lookup(state=["New York"], cleaned_name=_QUEXLEY)},
+    # A city only stage 5b resolved, in another state.
+    _known(f"Lecturer | {_QUEXLEY} Teaching Colloquium | 2011", f"{_QUEXLEY} Teaching Colloquium",
+           state="New Jersey", official_name=_QUEXLEY),
+    # The institution's tail: the default's own city, a lowercase or
+    # four-word "town", a generic word, a known name, a state alone.
+    _known(f"{_QUEXLEY}, New York, NY", f"{_QUEXLEY}, New York, NY", city="Brixley",
+           cleaned_name=_QUEXLEY),
+    _known(f"{_QUEXLEY}, Vermont, NY", f"{_QUEXLEY}, Vermont, NY", city="Brixley",
+           cleaned_name=_QUEXLEY),
+    _known(f"{_QUEXLEY}, pellmore, NY", f"{_QUEXLEY}, pellmore, NY", city="Brixley",
+           cleaned_name=_QUEXLEY),
+    _known(f"{_QUEXLEY}, Crab hollow, NY", f"{_QUEXLEY}, Crab hollow, NY", city="Brixley",
+           cleaned_name=_QUEXLEY),
+    _known(f"{_QUEXLEY}, Upper East Pellmore Side, NY", f"{_QUEXLEY}, Upper East Pellmore Side, NY",
+           city="Brixley", cleaned_name=_QUEXLEY),
+    _known(f"{_QUEXLEY}, Pellmore Hospital, NY", f"{_QUEXLEY}, Pellmore Hospital, NY",
+           city="Brixley", cleaned_name=_QUEXLEY),
+    _known("Pellmore Clinic, Weill Cornell, NY", "Pellmore Clinic, Weill Cornell, NY",
+           city="Brixley", cleaned_name="Pellmore Clinic"),
+    _known(f"{_QUEXLEY}, New York", f"{_QUEXLEY}, New York", city="Brixley", cleaned_name=_QUEXLEY),
+    # A city only stage 5b resolved, when the CV states a place: the
+    # default's city, an alias, a town of its own, or the state alone.
+    _known(f"Lecturer | {_QUEXLEY} Teaching Colloquium\nNew York, NY", f"{_QUEXLEY} Teaching Colloquium",
+           official_name=_QUEXLEY),
+    _known(f"Lecturer | {_QUEXLEY} Teaching Colloquium, NYC", f"{_QUEXLEY} Teaching Colloquium",
+           official_name=_QUEXLEY),
+    _known(f"Lecturer | {_QUEXLEY} Teaching Colloquium\nPellmore, NY", f"{_QUEXLEY} Teaching Colloquium",
+           official_name=_QUEXLEY),
+    _known(f"Lecturer | {_QUEXLEY} Teaching Colloquium | New York", f"{_QUEXLEY} Teaching Colloquium",
+           official_name=_QUEXLEY),
+    # ... or a state only as a "|" or newline segment, with no comma.
+    _known(f"Lecturer | {_QUEXLEY} Teaching Colloquium | NJ", f"{_QUEXLEY} Teaching Colloquium",
+           official_name=_QUEXLEY),
+    _known(f"Lecturer | {_QUEXLEY} Teaching Colloquium\nNJ", f"{_QUEXLEY} Teaching Colloquium",
+           official_name=_QUEXLEY),
+    # A city only stage 5b resolved, whose name shares nothing with the
+    # institution but the known name, or an initialism that is a known key.
+    _known("Lecturer | Weill Cornell Teaching Colloquium", "Weill Cornell Teaching Colloquium",
+           official_name=_QUEXLEY),
+    _known("Lecturer | NYP Teaching Colloquium", "NYP Teaching Colloquium",
+           official_name="NewYork-Presbyterian Nolby Yelvane Pavilion",
+           cleaned_name="NYP Teaching Colloquium"),
+    _known("Lecturer | WC Teaching Colloquium", "Weill Cornell WC Teaching Colloquium",
+           official_name=_QUEXLEY),
+    # A city only stage 5b resolved, with no official name to compare.
+    _known(f"Lecturer | {_QUEXLEY} Teaching Colloquium", f"{_QUEXLEY} Teaching Colloquium",
+           cleaned_name=f"{_QUEXLEY} Teaching Colloquium"),
+], ids=["5b-default-lowercase", "5b-default-lowercase-stated", "5b-default-padded",
+        "5b-alias-stated", "5b-alias-abbreviation", "5b-only-default-padded",
+        "lookup-no-country-code", "lookup-state-not-text", "5b-only-other-state",
+        "tail-default-city", "tail-state-name", "tail-lowercase",
+        "tail-lowercase-second-word", "tail-four-words", "tail-generic-word", "tail-known-name", "tail-state-alone",
+        "5b-only-cv-states-default", "5b-only-cv-states-alias", "5b-only-cv-states-a-town",
+        "5b-only-cv-states-the-state", "5b-only-state-pipe-segment",
+        "5b-only-state-newline-segment", "5b-only-known-words-only", "5b-only-initialism-is-a-key",
+        "5b-only-initialism-of-the-known-name", "5b-only-no-official-name"])
+def test_a_known_institution_keeps_its_default_on_every_near_miss(entry):
+    assert _get_institution_location(entry) == _DEFAULT
+
+
+# Another appointment, merged into the entry's text, carries the known key.
+_MERGED_TEXT = "Lecturer\nWeill Cornell Medical College,\nNew York, NY\n{}\n2015 to present"
+
+
+@pytest.mark.parametrize("institution,enrichment,expected", [
+    # No stage-5b lookup.
+    ("Pellmore Clinic, Crab Hollow, OR", None, ("Crab Hollow, OR", False)),
+    ("Pellmore Clinic, Crab Hollow, Oregon", None, ("Crab Hollow, OR", False)),
+    # A lookup that agrees on a town in another state than the default's.
+    (f"{_QUEXLEY}, Pellmore, NJ", _lookup(city="Pellmore", state="New Jersey",
+                                         cleaned_name=_QUEXLEY), ("Pellmore, NJ", False)),
+    # A lookup in another state than the town the CV states.
+    (f"{_QUEXLEY}, Pellmore, NJ", _lookup(city="Brixley", cleaned_name=_QUEXLEY),
+     ("Pellmore, NJ", False)),
+])
+def test_a_town_the_institution_states_in_any_state_is_kept_without_5b(institution, enrichment,
+                                                                        expected):
+    """The institution field ends with a town, but the known key comes from
+    another appointment in the entry text, or stage 5b is absent or places
+    the campus elsewhere: the CV's town, not the main campus's city."""
+    entry = {"text": _MERGED_TEXT.format(institution), "extracted_fields": {"institution": institution}}
+    if enrichment is not None:
+        entry["institution_enrichment"] = enrichment
+    assert _get_institution_location(entry) == expected
+
+
+@pytest.mark.parametrize("institution", [
+    "Pellmore Clinic, Crab hollow, OR",
+    "Pellmore Clinic, crab Hollow, OR",
+    "Pellmore Clinic, Upper East Crab Hollow, OR",
+    "Pellmore Clinic, Crab Hollow Hospital, OR",
+    "Pellmore Clinic, Weill Cornell, NY",
+    "Pellmore Clinic, Vermont, NY",
+    "Pellmore Clinic, New York, NY",
+    "Pellmore Clinic, Crab Hollow, Ruritania",
+    "Pellmore Clinic, Crab Hollow",
+    "Pellmore Clinic, OR",
+], ids=["lowercase-second-word", "lowercase-first-word", "four-words", "generic-word",
+        "known-name", "state-name", "default-city", "not-a-us-state", "no-state", "state-alone"])
+def test_a_known_institution_without_5b_keeps_its_default_on_every_tail_near_miss(institution):
+    entry = {"text": _MERGED_TEXT.format(institution), "extracted_fields": {"institution": institution}}
+    assert _get_institution_location(entry) == _DEFAULT
+
+
+def test_the_town_the_institution_states_wins_over_a_5b_city_stated_elsewhere():
+    """Stage 5b's city is stated too, but by another appointment in the
+    text; the institution field's own town is this entry's."""
+    institution = f"{_QUEXLEY}, Crab Hollow, NY"
+    entry = _known(f"Staff Clinician | {institution}\nVisiting Lecturer | Brixley, NY", institution,
+                   city="Brixley", cleaned_name=_QUEXLEY)
+    assert _get_institution_location(entry) == ("Crab Hollow, NY", False)
+
+
+def test_a_5b_city_in_another_state_the_cv_states_is_kept():
+    """Stage 5b names the campus and places it in another state, and the CV
+    states that city on its own line: the CV's city, untracked."""
+    entry = _campus(f"Staff Clinician | {_QUEXLEY}\nCrab Hollow, NJ | 1999")
+    entry["institution_enrichment"] = _lookup(state="New Jersey", cleaned_name=_QUEXLEY)
+    assert _get_institution_location(entry) == ("Crab Hollow, NJ", False)
