@@ -235,7 +235,7 @@ HOME_ONLY_IMPORTS = {
                                       "_occasions_apart", "_teaching_parts_apart",
                                       "_unlabelled_beside_class_award",
                                       "_lone_numbers", "_numbers_apart", "_trailing_number_apart", "_other_talk_title",
-                                      "_start_months_apart"),
+                                      "_start_months_apart", "_other_school"),
     "unified_pipeline.stage6.render_check": ("record_chunks", "record_pieces",
                                              "record_siblings", "record_twins",
                                              "short_tab_part_words",

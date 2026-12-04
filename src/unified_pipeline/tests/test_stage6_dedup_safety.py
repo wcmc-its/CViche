@@ -54,6 +54,7 @@ from unified_pipeline.stage6.dedup import (  # noqa: E402
     _one_slip_apart,
     _other_award_name,
     _other_journal_same_row,
+    _other_school,
     _other_series_member,
     _other_talk_title,
     _paired_only_by_shape_a,
@@ -3840,6 +3841,62 @@ def test_an_award_name_apart_needs_both_names():
     kept = _award_row("Jane Roe Scholar")
     assert not _other_award_name("H", {"award_name": None}, kept["extracted_fields"])
     assert not _other_award_name("H", {"award_name": "Gizmo Scholar"}, {"award_name": ["x"]})
+
+
+# #666 (WHBCRO 73.5): one award of one year from two schools of one university.
+
+def _school_award(body: str | None, code: str = "H") -> dict:
+    return _entry(code, f"Gizmo Prize | {body} | 2030", award_name="Gizmo Prize",
+                  granting_body=body, date="2030")
+
+
+def _other_school_for(code, dropped, kept):
+    return _other_school(code, dropped["extracted_fields"], kept["extracted_fields"])
+
+
+def test_an_award_from_another_school_of_the_university_is_kept():
+    dropped = _school_award("Acme School of Medicine")
+    kept = _school_award("Graduate School of Widgets, Acme School of Medicine")
+    assert _kept_both("H", dropped, kept)
+    assert _other_school_for("H", dropped, kept) == "Acme School of Medicine"
+    assert _other_school_for("H", kept, dropped)  # either side may be the longer body
+    # A college of the university in front reads the same way.
+    assert _kept_both("H", _school_award("Acme Medical College"),
+                      _school_award("Acme College of Widgets, Acme Medical College"))
+
+
+@pytest.mark.parametrize("code, body, kept_body", [
+    ("H", "Acme School of Medicine", "Acme School of Medicine"),             # one body
+    ("H", "Acme University", "School of Medicine, Acme University"),          # no school of its own
+    ("H", "Acme School of Medicine", "Department of Widgets, Acme School of Medicine"),  # adds no school
+    ("H", "Acme School of Medicine", "Acme Graduate School of Medicine"),     # not a word run
+    ("H", "Acme School for Medicine", "Acme School of Medicine"),             # same words, "of" once more
+    ("H", "Acme School of Medicine", "Gadget School of Medicine"),            # no run either way
+    ("H", "Acme School of Medicine", "Widget College, School of Medicine at Acme"),  # reordered, no run
+    # The parent named after the body: the same school, however it is named.
+    ("H", "Acme School of Medicine", "Acme School of Medicine, Widget College"),
+    ("H", "Quenby School of Medicine", "Quenby School of Medicine at Gizmo College"),
+    ("H", "Quenby School of Medicine", "Quenby School of Medicine, Gizmo University College"),
+    ("H", "Acme School of Medicine", "Acme School of Medicine (Gizmo College)"),
+    ("H", "Acme High School", "Acme High School, Gizmo County School District"),
+    ("H", "Acme School of Medicine", "Acme School of Medicine, Graduate School of Widgets"),
+    # The parent named in front: a college with no "of <field>" is not another school.
+    ("H", "Acme School of Medicine", "Gizmo College, Acme School of Medicine"),
+    ("H", "Acme School of Medicine", "Gizmo College Acme School of Medicine"),
+    ("H", "Quenby Law School", "Quenby Business School and Quenby Law School"),  # no "school of"
+    ("D2", "Acme School of Medicine", "Graduate School of Widgets, Acme School of Medicine"),
+])
+def test_a_granting_body_that_adds_no_other_school_still_drops(code, body, kept_body):
+    dropped, kept = _school_award(body, code), _school_award(kept_body, code)
+    assert _other_school_for(code, dropped, kept) is None
+    if code == "H" and body in kept_body:
+        assert not _kept_both(code, dropped, kept)
+
+
+def test_another_school_needs_both_granting_bodies():
+    kept = _school_award("Graduate School of Widgets, Acme School of Medicine")
+    assert _other_school_for("H", _school_award(None), kept) is None
+    assert _other_school("H", {"granting_body": "Acme School of Medicine"}, {"granting_body": ["x"]}) is None
 
 
 # #666 (SPIHVQ, LTTYWI 64 and 65): one talk given on two days shares its title,

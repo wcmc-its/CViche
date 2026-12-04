@@ -215,6 +215,25 @@ def test_an_award_from_another_granting_body_stays() -> None:
     assert _indexes(grouped) == [5, 9]
 
 
+@pytest.mark.parametrize("body, kept_body, kept", [
+    # #666 (WHBCRO 73.5): another school of the university grants it too.
+    ("Quenby School of Medicine", "Graduate School of Widgets, Quenby School of Medicine", [5, 9]),
+    # The near misses: a body naming no school may be the longer one cut short,
+    # and a parent college or a school district after the body names the same school.
+    ("Quenby University", "School of Medicine, Quenby University", [5]),
+    ("Quenby School of Management", "Quenby School of Management, Gizmo College", [5]),
+    ("Acme High School", "Acme High School, Gizmo County School District", [5]),
+    ("Quenby School of Medicine", "Gizmo College, Quenby School of Medicine", [5]),
+])
+def test_an_award_from_another_school_stays(body: str, kept_body: str, kept: list[int]) -> None:
+    long = _honor(5, "Distinguished Widget Service Award for Teaching", "2031")
+    short = _honor(9, "Distinguished Widget Service Award", "2031")
+    long["extracted_fields"]["granting_body"] = kept_body
+    short["extracted_fields"]["granting_body"] = body
+    grouped, _, _ = _run([long, short])
+    assert _indexes(grouped) == kept
+
+
 # Training and leadership under a university and its affiliated hospital (EQGGRB-07).
 
 def _training(idx: int, specialty: str, institution: str, start: str = "2031",
