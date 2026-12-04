@@ -3381,3 +3381,150 @@ def test_crossref_record_pubmed_does_not_index_in_another_journal_is_not_kept(
 def test_journal_names_agree(name, other, agree):
     assert stage5.journal_names_agree(name, other) is agree
     assert stage5.journal_names_agree(other, name) is agree
+
+
+# ---- #2217: a title-search hit that is another author's item on the CV's
+# paper. The WWXJYR e458 shape, synthetic: a one-page item printed just before
+# the CV's paper, under the paper's title with words added, by other authors
+# who share one co-author with the CV's byline but not the owner.
+GUIDE_TITLE = 'Heron banding protocol for northern coastal colonies'
+ITEM_TITLE = f'A welcome step: {GUIDE_TITLE}'
+ITEM_AUTHORS = ('Lopez K', 'Okafor T')
+
+
+def _owned_entry(title=GUIDE_TITLE, pages='101-109', owner='Garcia M'):
+    entry = _article_entry(10, title=title, volume='12', pages=pages)
+    entry['extracted_fields'].update(authors='Garcia M, Lopez K, Park J', target_name=owner)
+    return entry
+
+
+def _item_record(title=ITEM_TITLE, pages='100', authors=ITEM_AUTHORS, vernacular=None):
+    return _article(PAPER_PMID, title, authors=authors, volume='12', pages=pages, vernacular=vernacular)
+
+
+@pytest.mark.parametrize('entry, record', [
+    (_owned_entry(), _item_record()),
+    (_owned_entry(), _item_record(pages='95-96')),
+    (_owned_entry(pages='101'), _item_record(pages='e100')),
+    (_owned_entry(owner='Maria Garcia'), _item_record()),
+    (_owned_entry(), _item_record(title=f'{GUIDE_TITLE}: a commentary')),
+], ids=['one-page-item-before-the-paper', 'item-on-other-pages', 'single-cv-page-and-prefixed-record-page',
+        'owner-written-given-name-first', 'words-added-at-the-end'])
+def test_title_hit_that_is_another_authors_item_on_the_cv_paper_is_refused(
+        tmp_path, monkeypatch, entry, record):
+    assert title_word_overlap(GUIDE_TITLE, [ITEM_TITLE]) >= stage5.MIN_TITLE_SEARCH_OVERLAP
+    cited = dict(entry['extracted_fields'])
+    [result], _, enricher = _run_entries(tmp_path, monkeypatch, [entry], [
+        _hits(PAPER_PMID), _article_set(record)])
+    assert result['enrichment_status'] == 'no_identifier'  # the CV's citation, as written
+    assert 'enrichment_data' not in result
+    assert result['extracted_fields'] == cited
+    assert enricher.stats['enriched'] == 0
+
+
+@pytest.mark.parametrize('entry, record', [
+    # The CV's own paper under a longer published title and a page typo: the
+    # owner is one of the record's authors, in PubMed's form or the CV's.
+    (_owned_entry(), _item_record(authors=('Garcia M', 'Lopez K'))),
+    (_owned_entry(owner='Maria Garcia'), _item_record(authors=('Lopez K', 'Garcia MA'))),
+    # The pages agree: the first page is the record's, inside its range, or
+    # the same range written another way.
+    (_owned_entry(), _item_record(pages='101-9')),
+    (_owned_entry(pages='104'), _item_record(pages='101-109')),
+    (_owned_entry(pages='e101-e109'), _item_record(pages='101-9')),
+    (_owned_entry(pages='101–109'), _item_record(pages='101-9')),
+    # Pages, the owner or the record's authors unknown.
+    (_owned_entry(pages=None), _item_record()),
+    (_owned_entry(), _item_record(pages=None)),
+    (_owned_entry(owner=None), _item_record()),
+    # The record's title is the CV's re-punctuated, or the CV's with a word
+    # dropped, or its vernacular title is the CV's.
+    (_owned_entry(), _item_record(title='Heron-banding protocol, for northern coastal colonies.')),
+    (_owned_entry(title=f'{GUIDE_TITLE} today'), _item_record(title=GUIDE_TITLE)),
+    (_owned_entry(), _item_record(vernacular=GUIDE_TITLE)),
+    # The owner's particle or two-part surname, written by PubMed with the
+    # particle or the first part after the initials.
+    (_owned_entry(owner='van Tessel JA'), _item_record(authors=('Tessel JAv', 'Lopez K'))),
+    (_owned_entry(owner='Quillon Arbez CI'), _item_record(authors=('Arbez CIM', 'Lopez K'))),
+], ids=['owner-among-authors', 'owner-given-name-first-and-longer-initials', 'cv-first-page-is-the-records',
+        'cv-page-inside-the-range', 'cv-prefixed-pages', 'en-dash-range', 'no-cv-pages', 'no-record-pages',
+        'no-owner', 'same-title-re-punctuated', 'cv-title-adds-a-word', 'vernacular-title-is-the-cv-title',
+        'owner-particle-surname-after-the-initials', 'owner-two-part-surname-indexed-by-the-second'])
+def test_title_hit_is_kept_unless_pages_title_and_owner_all_say_another_authors_item(
+        tmp_path, monkeypatch, entry, record):
+    [result], _, _ = _run_entries(tmp_path, monkeypatch, [entry], [_hits(PAPER_PMID), _article_set(record)])
+    assert (result['enrichment_status'], result['enrichment_source']) == ('enriched', 'title_search')
+
+
+def test_pubmed_record_of_crossrefs_doi_that_is_another_authors_item_is_refused(tmp_path, monkeypatch):
+    enricher, _, _ = _make(monkeypatch, [_hits(), _hits(PAPER_PMID), _article_set(_item_record())],
+                           crossref=[_crossref_items(_crossref_hit(title=ITEM_TITLE))])
+    path = tmp_path / 's4.json'
+    path.write_text(json.dumps({'document_uid': 'x', 'entries': [_owned_entry()]}))
+    [result] = enricher.enrich_stage4_output(str(path))['entries']
+    assert result['enrichment_status'] == 'no_identifier'
+    assert 'enrichment_data' not in result
+
+
+@pytest.mark.parametrize('title, longer, only_adds', [
+    (GUIDE_TITLE, ITEM_TITLE, True),
+    (GUIDE_TITLE, f'{GUIDE_TITLE}: a commentary', True),
+    (GUIDE_TITLE, GUIDE_TITLE, False),
+    (GUIDE_TITLE, 'Heron-banding protocols for northern coastal colonies.', False),
+    (f'{GUIDE_TITLE} today', GUIDE_TITLE, False),
+    (GUIDE_TITLE, 'A welcome step: Heron tracking protocol for northern coastal colonies', False),
+    ('Tumour banding of herons', 'Tumor banding of herons in spring', True),
+], ids=['words-added-in-front', 'words-added-at-the-end', 'same-title', 'plural-and-hyphen-only',
+        'title-drops-a-word', 'each-adds-a-word', 'spelling-variant-and-words-added'])
+def test_title_only_adds_words(title, longer, only_adds):
+    assert stage5.title_only_adds_words(title, longer) is only_adds
+
+
+@pytest.mark.parametrize('cv_pages, record_pages, outside', [
+    ('101-109', '100', True),
+    ('101-109', '95-96; 98', True),
+    ('101-109', '101-9', False),
+    ('105', '101-109', False),
+    ('109', '101-109', False),
+    ('100', '100', False),
+    ('e101', '101-9', False),
+    ('101-109', '90-91, 100-110', False),
+    (None, '100', False),
+    ('101-109', None, False),
+    ('in press', '100', False),
+], ids=['single-page-before', 'several-ranges-elsewhere', 'same-first-page', 'inside-the-range',
+        'last-page-of-the-range', 'the-single-page', 'prefix-ignored', 'inside-a-later-range', 'no-cv-pages',
+        'no-record-pages', 'cv-pages-without-a-number'])
+def test_cv_first_page_outside_record(cv_pages, record_pages, outside):
+    assert stage5.cv_first_page_outside_record(cv_pages, record_pages) is outside
+
+
+@pytest.mark.parametrize('owner, authors, lacks', [
+    ('Garcia M', ['Lopez K', 'Nguyen T'], True),
+    ('Garcia M', ['Lopez K', 'Garcia MA'], False),
+    ('Maria Garcia', ['Garcia M'], False),
+    ('Garcia M', [], False),
+    (None, ['Lopez K'], False),
+    ('', ['Lopez K'], False),
+    ('van Tessel JA', ['Lopez K', 'Tessel JAv'], False),
+    ('Quillon Arbez CI', ['Arbez CIM'], False),
+    ('van der Tessel JA', ['Vandertessel JA'], False),
+], ids=['owner-absent', 'owner-with-longer-initials', 'owner-given-name-first', 'no-record-authors',
+        'no-owner', 'empty-owner', 'owner-particle-surname-after-the-initials',
+        'owner-two-part-surname-indexed-by-the-second', 'owner-compound-surname-written-whole'])
+def test_record_lacks_the_owner(owner, authors, lacks):
+    assert stage5.record_lacks_the_owner({'target_name': owner}, {'authors': authors}) is lacks
+
+
+_CHAPTER_FIELDS = {'chapter_title': GUIDE_TITLE, 'pages': '101-109', 'target_name': 'Garcia M'}
+
+
+@pytest.mark.parametrize('fields, record, another', [
+    (_owned_entry()['extracted_fields'], {'title': ITEM_TITLE, 'pages': '100', 'authors': list(ITEM_AUTHORS)}, True),
+    (_owned_entry()['extracted_fields'],
+     {'title': '', 'vernacular_title': None, 'pages': '100', 'authors': list(ITEM_AUTHORS)}, False),
+    (_CHAPTER_FIELDS, {'title': ITEM_TITLE, 'pages': '100', 'authors': list(ITEM_AUTHORS)}, True),
+    (_CHAPTER_FIELDS, {'title': GUIDE_TITLE, 'pages': '100', 'authors': list(ITEM_AUTHORS)}, False),
+], ids=['item-on-the-paper', 'record-without-a-title', 'item-on-a-chapter', 'chapter-under-its-own-title'])
+def test_record_is_another_item_on_the_paper(fields, record, another):
+    assert stage5.record_is_another_item_on_the_paper(fields, record) is another
