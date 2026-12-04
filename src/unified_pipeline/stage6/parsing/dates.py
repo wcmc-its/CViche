@@ -297,6 +297,27 @@ def _ends_strictly_before(end: tuple[int, int | None] | object, start: tuple[int
             and end_month < start_month)
 
 
+def _meet_at_boundary_year(earlier: tuple[tuple[int, int | None], tuple[int, int | None] | object],
+                           later: tuple[tuple[int, int | None], tuple[int, int | None] | object]) -> bool:
+    """True when two parsed (start, end) ranges are consecutive spans that
+    share only their boundary year: `earlier` ends in year Y and `later`
+    starts in Y, both stated without a month, `earlier` starts before Y and
+    `later` runs past it (#666: one rank held to the year the next one
+    began). Read at year precision, one year shared that way is where one
+    span hands over to the next, not an overlap. Any other shape -- a month
+    on either boundary, or a span that is that year alone -- is not this.
+    `later`'s end must be a stated one: the caller passes no range whose
+    end is blank.
+    """
+    (earlier_start, earlier_end), (later_start, later_end) = earlier, later
+    if (earlier_end is _OPEN_ENDED or earlier_end[1] is not None
+            or later_start[1] is not None):
+        return False
+    year = earlier_end[0]
+    return (later_start[0] == year and earlier_start[0] < year
+            and (later_end is _OPEN_ENDED or later_end[0] > year))
+
+
 def range_is_reversed(start_date: str, end_date: str) -> bool:
     """True only when the stated data PROVES `end_date` precedes `start_date`.
 
@@ -332,6 +353,9 @@ def _dates_overlap_or_match(entry_a: dict, entry_b: dict) -> bool:
     entry stays with the content gates behind this one (`_drop_is_safe`). An
     entry whose OWN end is stated before its own start (#716) is malformed
     extraction, not a real range, and is treated the same conservative way.
+    Two spans that only share their boundary year, both stated to the year
+    (`_meet_at_boundary_year`: "<y1>-<y2>" then "<y2>-present"), are
+    consecutive, not overlapping (#666).
     """
     start_a, end_a = _get_entry_date_range(entry_a)
     start_b, end_b = _get_entry_date_range(entry_b)
@@ -356,6 +380,14 @@ def _dates_overlap_or_match(entry_a: dict, entry_b: dict) -> bool:
     if (_ends_strictly_before(end_a_b, start_a_b)
             or _ends_strictly_before(end_b_b, start_b_b)):
         return True
+    # A blank end reads as open-ended above, but a record dated by one year
+    # alone ("<y2>  <row>" beside "<y1>-<y2>  <row>") is the same record
+    # restated, not a span running on from that year: both ends must be stated.
+    ends_stated = all(str(end or '').strip() for end in (end_a, end_b))
+    range_a, range_b = (start_a_b, end_a_b), (start_b_b, end_b_b)
+    if ends_stated and (_meet_at_boundary_year(range_a, range_b)
+                        or _meet_at_boundary_year(range_b, range_a)):
+        return False
     return not (_ends_strictly_before(end_a_b, start_b_b)
                 or _ends_strictly_before(end_b_b, start_a_b))
 

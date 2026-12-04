@@ -317,6 +317,44 @@ def test_date_aware_dedup_keeps_distinct_career_progression():
     assert result == [resident, chief]
 
 
+def _rank_row(title, start, end):
+    return {"text": f"{title}\tUntethered Services University\tGotham, Westland, "
+                    f"{start}-{'' if end == 'present' else end}",
+            "extracted_fields": {"title": title, "start_date": start, "end_date": end}}
+
+
+def test_date_aware_dedup_keeps_consecutive_ranks_sharing_a_boundary_year():
+    # #666: two ranks whose titles are one word SET in another order (jaccard
+    # passes, the different-title veto needs 4 title words), the first held
+    # to the year the second began. Both are records; the later one used to
+    # print only as a tracked deletion.
+    earlier = _rank_row("Clinical Professor of Whimsy", "2001", "2016")
+    later = _rank_row("Professor of Clinical Whimsy", "2016", "present")
+    decisions = []
+    result = deduplicate_entries([earlier, later], require_date_overlap=True,
+                                 decisions=decisions, code="D1")
+    assert result == [earlier, later]
+    assert decisions == []
+
+
+def test_date_aware_dedup_still_merges_the_same_rank_written_twice():
+    # Control: the same rank with the same span still pairs and keeps one copy.
+    first = _rank_row("Professor of Clinical Whimsy", "2001", "2016")
+    second = dict(first, text=first["text"] + " (joint)")
+    result = deduplicate_entries([first, second], require_date_overlap=True, code="D1")
+    assert result == [second]
+
+
+def test_date_aware_dedup_still_merges_a_one_year_restatement_of_a_span():
+    # Control: a row dated by its last year alone (no end stated) beside the
+    # span it restates is one record, not a span running on from that year.
+    span = _rank_row("Clinical Professor of Whimsy", "2001", "2016")
+    restated = dict(_rank_row("Professor of Clinical Whimsy", "2016", ""),
+                    text="2016\tProfessor of Clinical Whimsy\tUntethered Services University")
+    result = deduplicate_entries([span, restated], require_date_overlap=True, code="D1")
+    assert result == [span]
+
+
 # ------------------------------------------------ #666: dates and dedup
 
 def test_distinct_fused_terms_different_dates_kept():
