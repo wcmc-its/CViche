@@ -301,6 +301,7 @@ from unified_pipeline.stage6.sections.appendix import (
     _owner_signature_tokens,
     build_appendix_diversion_warnings,
     dated_clause_candidates,
+    is_appendix_furniture,
     is_page_furniture,
     is_t_validation_recoded_m1,
     labelled_email,
@@ -2045,19 +2046,58 @@ _CELL_SPLIT_RE = re.compile(r'\t|\n| \| ')
 _LABEL_MAX_WORDS = 4
 
 
+def _is_label_shape(cell: str) -> bool:
+    return cell.endswith(':') and len(_words(cell)) <= _LABEL_MAX_WORDS and not re.search(r'\d', cell)
+
+
 def _is_label(cell: str, kept_words: str) -> bool:
-    words = _words(cell)
-    return (cell.endswith(':') and len(words) <= _LABEL_MAX_WORDS and not re.search(r'\d', cell)
-            and f" {' '.join(words)} " in kept_words)
+    return _is_label_shape(cell) and f" {' '.join(_words(cell))} " in kept_words
+
+
+def _cells(text: str | None) -> list[str]:
+    return [cell.strip() for cell in _CELL_SPLIT_RE.split(text or '') if cell.strip()]
 
 
 def _label_fragment(dropped: Mapping[str, Any], kept: Mapping[str, Any]) -> bool:
     """True when every cell of `dropped` is a field label (`_is_label`) that
     the kept entry's text also holds (#2174): "Number:" or "Project
     Title:\tRole:" split off a grant's table, with no value word."""
-    cells = [cell.strip() for cell in _CELL_SPLIT_RE.split(dropped.get('text') or '') if cell.strip()]
+    cells = _cells(dropped.get('text'))
     kept_words = f" {' '.join(_words(kept.get('text')))} "
     return bool(cells) and all(_is_label(cell, kept_words) for cell in cells)
+
+
+def _bare_labels(text: str | None) -> bool:
+    """True when every cell of *text* has #2174's label shape
+    (`_is_label_shape`): "Previous:", "Posters:", with no value word."""
+    cells = _cells(text)
+    return bool(cells) and all(_is_label_shape(cell) for cell in cells)
+
+
+# #2237: a word this short ("of", "MD", a page number) proves nothing either
+# way, so the absence check reads only longer words.
+UNRENDERED_WORD_MIN_CHARS = 3
+# #2237: an entry is absent from the page when fewer than this share of its
+# words appear anywhere on it. Unit A's measure: over 454 farm runs it splits
+# the receipts' 940 lost entries into 180 absent and 760 whose words the page
+# prints (written by a section whose receipts are incomplete, or reworded by
+# enrichment), and only the absent ones are copied.
+UNRENDERED_PRINTED_SHARE = 0.8
+# #2237: the section label `generate` dispatches M1 under.
+_RESEARCH_SUMMARY_SECTION = 'research_summary'
+# #2237: the reviewer comment on an entry copied into the Appendix because its
+# section rendered no row for it.
+UNRENDERED_ENTRY_COMMENT = ("Recovered: this entry from the source CV was classified {code}, but its "
+                            "section rendered no row for it. Copied here verbatim; move it to its "
+                            "section or delete it.")
+
+
+def _provably_unrendered(text: str | None, printed: set[str]) -> bool:
+    """True when fewer than `UNRENDERED_PRINTED_SHARE` of *text*'s words of
+    `UNRENDERED_WORD_MIN_CHARS` or more are in *printed*, the words on the
+    page (#2237). Text with no such word is never provably absent."""
+    words = [word for word in _words(text) if len(word) >= UNRENDERED_WORD_MIN_CHARS]
+    return sum(word in printed for word in words) < UNRENDERED_PRINTED_SHARE * len(words)
 
 
 def _printed_by(dropped: Mapping[str, Any], elements: Sequence[Any]) -> bool:
@@ -2923,7 +2963,7 @@ class WCMTemplateGenerator(AdministrativeActivitiesSection, AppendixSection,
         # then recover unrendered records (#221, after reconsider so its
         # inserts count as rendered) -- both bullet leftover content into the
         # Appendix and report back each bullet's code and text (#531-R2 F1, #1221).
-        recovered_appendix_lines = self._recover_appendix_lines(written_appendix_entries, pre_dedup_entries_by_code, cv_owner)
+        recovered_appendix_lines = self._recover_appendix_lines(written_appendix_entries, pre_dedup_entries_by_code, cv_owner, given_by_section)
         self._finish_document(template_snapshot)
 
         # Determine output path
@@ -4789,14 +4829,75 @@ Now analyze the text above:"""
 
     def _recover_appendix_lines(self, written: list[UnmappedEntry],
                                 pre_dedup_entries_by_code: dict[str, list[dict]],
-                                cv_owner: Mapping[str, object] | None) -> list[RecoveredLine]:
-        """The reconsider pass, then the unrendered-record recovery, each
-        bulleting leftovers into the Appendix; returns those bullets. The
-        Appendix note box then states the total, *written* numbered lines included."""
+                                cv_owner: Mapping[str, object] | None,
+                                given_by_section: Mapping[str, Sequence[dict]] | None = None,
+                                ) -> list[RecoveredLine]:
+        """The reconsider pass, the unrendered-record recovery, then the
+        entries no section rendered (#2237), each bulleting leftovers into the
+        Appendix; returns those bullets. The Appendix note box then states the
+        total, *written* numbered lines included."""
         recovered = list(self._reconsider_appendix_entries() or [])
         recovered += self._recover_unrendered_records(pre_dedup_entries_by_code, cv_owner) or []
+        recovered += self._route_unrendered_entries(given_by_section or {}, cv_owner)
         self._set_appendix_note_count(len(written) + len(recovered))
         return recovered
+
+    def _route_unrendered_entries(self, given_by_section: Mapping[str, Sequence[dict]],
+                                  cv_owner: Mapping[str, object] | None) -> list[RecoveredLine]:
+        """Copy into the Appendix, verbatim and with a reviewer comment, each
+        entry a section was given and the receipts call lost (#2237): no live
+        row renders it and none was set aside. Runs last, so every other
+        writer has had its say. Two guards:
+
+        - The page must provably lack it (`_provably_unrendered`). Only the
+          `LINTED_SECTIONS` receipts are complete; another section's writer
+          can render an entry without a receipt, and its words then vouch.
+        - It must not be furniture: the Appendix's own filter
+          (`is_appendix_furniture`) or #2174's bare-label shape keeps it out.
+
+        Each copy is receipted, so its section counts it `elsewhere`, and is
+        returned for the Appendix-diversion warning (recovered unrendered).
+        Off with `recover_unrendered_records`, like the #221 safety net. M1
+        is not read: `_m1_appendix_entries` decides which M1 entries reach
+        the Appendix, and a generated summary stands in for the rest."""
+        if not self.recover_unrendered_records:
+            return []
+        lost = [entry for section, entries in self._row_receipts.lost_entries(given_by_section).items()
+                if section != _RESEARCH_SUMMARY_SECTION for entry in entries]
+        if not lost:
+            return []
+        printed = set(_words(' '.join(self._rendered_output_lines(
+            exclude_instruction_box=True, include_tracked_insertions=True))))
+        owner_tokens = _owner_signature_tokens(cv_owner)
+        routed: dict[tuple[str, ...], list[dict]] = {}  # one copy per wording
+        for entry in lost:
+            text = entry.get('text')
+            if (_provably_unrendered(text, printed) and not _bare_labels(text)
+                    and not is_appendix_furniture(entry, owner_tokens)):
+                routed.setdefault(tuple(_words(text)), []).append(entry)
+        if not routed:
+            return []
+        if self._find_header_paragraph("T. APPENDIX") is None:
+            self._write_appendix_header(len(routed))
+        lines = []
+        for first, *copies in routed.values():
+            code = str(first.get('taxonomy_code') or '?')
+            text = self._sanitize_run_text(_clean_inline_tabs(first['text']))
+            para = self._write_appendix_bullet(text)
+            self._add_word_comment(para, UNRENDERED_ENTRY_COMMENT.format(code=code),
+                                   author="Classification")
+            for entry in (first, *copies):
+                self._row_receipts.wrote(para._p, entry)
+            lines.append(RecoveredLine(code, text))
+        return lines
+
+    def _write_appendix_bullet(self, text: str) -> Paragraph:
+        """One "• text" line at the end of the document, in the Appendix."""
+        para = self.doc.add_paragraph()
+        _set_font(para.add_run(text))
+        self._apply_list_bullet(para, level=0)
+        self._after_appendix_note(para)
+        return para
 
     def _add_remaining_to_appendix(self, remaining: list[tuple[str, str, float]],
                                    origins: Sequence[str] = ()) -> list[RecoveredLine]:
@@ -4841,11 +4942,7 @@ Now analyze the text above:"""
         # faculty-facing text (#213).
         for line in lines:
             segment_text, original_code = line.text, line.code
-            entry_para = self.doc.add_paragraph()
-            run = entry_para.add_run(segment_text)
-            _set_font(run)
-            self._apply_list_bullet(entry_para, level=0)
-            self._after_appendix_note(entry_para)
+            entry_para = self._write_appendix_bullet(segment_text)
             if segment_text == PII_REDACTED_NOTICE:
                 # The A-820 addendum: ONE sidebar comment on the notice
                 # saying what the policy removed -- categories, counts and

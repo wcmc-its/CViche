@@ -1553,6 +1553,18 @@ def _appendix_drop_reason(
     return reclassified_structural_reason(text, reasoning, owner_tokens)
 
 
+def is_appendix_furniture(entry: Mapping[str, object],
+                          owner_tokens: OwnerTokens = _NO_OWNER_TOKENS) -> bool:
+    """True when the Appendix's own filter (`_appendix_drop_reason`) keeps
+    *entry* out under its own code: an empty section's note, a column-header
+    row, a header 3b's T-validation named structural. Stage 6 asks before it
+    copies an entry no section rendered into the Appendix (#2237)."""
+    text = str(entry.get("text") or "")
+    code, reasoning = entry.get("taxonomy_code"), entry.get("classification_reasoning")
+    return _appendix_drop_reason(text, _clean_inline_tabs(text), str(code) if code else None,
+                                 str(reasoning) if reasoning else None, owner_tokens) is not None
+
+
 def _canonical_range(text: str) -> str:
     """*text* lower-cased, each dash or "to" (and the space around it) one
     "-", the remaining space single: two spellings of one range compare equal."""
