@@ -2,13 +2,16 @@
 """
 Stage 4.5: Research Summary Generation
 
-Generates a biosketch-style research summary statement (M1) by:
-1. Scoring any existing M1 content for biosketch quality (0-1)
-2. If score >= 0.8, use existing content
-3. Otherwise, synthesize a new summary from high-value CV sections
+Writes the research summary statement (M1):
+1. A CV with M1 (research activities) entries keeps its own text: every M1
+   entry, verbatim, in CV order (generation_method "existing_content"). No LLM
+   call is made, and nothing is paraphrased or cut (Paul, 2026-12-04).
+2. Only a CV with no M1 text gets a biosketch-style summary synthesized from its
+   high-value sections (generation_method "llm_generated", or one of the empty
+   methods below).
 
 Input: Stage 4 field extraction output (*_fields.json) or Stage 5 enriched output
-Output: Same JSON with M1 entry replaced by generated research summary
+Output: a standalone research-summary JSON; upstream data is not modified
 """
 
 import argparse
@@ -34,7 +37,6 @@ from unified_pipeline.llm_client import call_llm
 from unified_pipeline.llm_provenance import (
     FALLBACK_SERVED_KEY,
     STAGE4_5_CALL_FAILURES_KEY,
-    STAGE4_5_CALL_M1_SCORE,
     STAGE4_5_CALL_SUMMARY,
     STAGE4_5_FALLBACK_CALLS_KEY,
 )
@@ -678,76 +680,6 @@ def call_failure(call: str, exc: Exception) -> CallFailure:
                        message=str(exc)[:CALL_FAILURE_MESSAGE_CHARS])
 
 
-def score_existing_m1(m1_content: str) -> tuple[float, str, dict]:
-    """
-    Score existing M1 content for biosketch summary quality.
-
-    Returns (score, reasoning, usage) where score is 0-1.
-    """
-    prompt = f"""Score the following research content for its quality as a biosketch-style research summary statement.
-
-A HIGH-QUALITY biosketch summary (score 0.8-1.0):
-- Is a cohesive narrative paragraph (not bullet points)
-- Describes research themes, methods, and impact
-- Mentions funding sources and key contributions
-- Is suitable for an NIH biosketch personal statement
-- Example: "Dr. Smith's research program focuses on understanding the molecular mechanisms of cancer metastasis. Using advanced imaging and computational approaches, her lab has identified novel biomarkers for early detection. Her work, funded by NCI R01 grants, has resulted in 3 patents and informed clinical guidelines for screening."
-
-A MEDIUM-QUALITY summary (score 0.4-0.7):
-- Has some narrative but incomplete
-- May be bullet points with good content
-- Missing key elements (funding, impact, methods)
-- Example: "Research interests include: cancer biology, biomarker discovery, clinical translation"
-
-A LOW-QUALITY summary (score 0.0-0.3):
-- Just keywords or topics
-- No narrative structure
-- Missing context and depth
-- Example: "Cancer. Genomics. Public health."
-
-CONTENT TO SCORE:
-\"\"\"
-{m1_content}
-\"\"\"
-
-Respond with JSON only:
-{{"score": <float 0-1>, "reasoning": "<brief explanation>"}}"""
-
-    messages = [{"role": "user", "content": prompt}]
-
-    llm_result = call_llm(
-        stage="stage_4_5",
-        messages=messages,
-        temperature=0.1
-    )
-
-    result_text = llm_result["content"].strip()
-
-    usage = {
-        'prompt_tokens': llm_result["prompt_tokens"],
-        'completion_tokens': llm_result["completion_tokens"],
-        'total_tokens': llm_result["total_tokens"],
-        'cache_read_tokens': llm_result.get("cache_read_tokens", 0),
-        'cache_write_tokens': llm_result.get("cache_write_tokens", 0),
-        'cost': llm_result.get("cost", 0.0),
-        'fallback_model': llm_result.get(FALLBACK_SERVED_KEY),
-    }
-
-    # Parse JSON response
-    try:
-        # Handle markdown code blocks
-        if '```' in result_text:
-            result_text = re.search(r'```(?:json)?\s*(.*?)\s*```', result_text, re.DOTALL).group(1)
-        result = json.loads(result_text)
-        return float(result.get('score', 0)), result.get('reasoning', ''), usage
-    except (json.JSONDecodeError, AttributeError):
-        # Fallback: try to extract score
-        score_match = re.search(r'"score"\s*:\s*([\d.]+)', result_text)
-        if score_match:
-            return float(score_match.group(1)), "Score extracted from response", usage
-        return 0.0, "Failed to parse response", usage
-
-
 # Generation-prompt requirements (#946 item 6), named so tests pin them. Kept next to
 # generate_research_summary rather than the recency constants above: these are prompt
 # content, not recency logic, and NEUTRAL_REFERENCE_REQUIREMENT has nothing to do with dates.
@@ -887,6 +819,8 @@ Generate only the research summary paragraph (150-200 words max), no additional 
 
 
 # generation_method values the generator writes into the stage-4.5 output (#1224).
+# The CV's own M1 entries, joined verbatim: stage 6 renders the M1 entries themselves.
+GENERATION_METHOD_EXISTING_CONTENT = "existing_content"
 GENERATION_METHOD_LLM = "llm_generated"
 GENERATION_METHOD_SKIPPED_EMPTY_CONTEXT = "skipped_empty_context"
 GENERATION_METHOD_REFUSED = "refused_by_model"
@@ -900,10 +834,6 @@ GENERATION_METHOD_NON_PROSE = "non_prose_reply"
 # The keys a JSON-wrapped reply has carried its summary under (#1582: ECXGAT's
 # reply was {"research_summary": "..."} though the prompt asks for plain prose).
 JSON_REPLY_SUMMARY_KEYS = ("research_summary", "summary")
-
-# score_reasoning when the M1 relevance call failed: the M1 text is treated as
-# unscored (score 0.0), so a summary is generated from the CV instead (#1174).
-M1_UNSCORED_REASONING = "unscored: the M1 relevance call failed"
 
 # The summary is written in the first person (#1539), so a reply opening with "I" is normal
 # ("I study", "I lead", "I have", "My research"). Only an opening that declines -- "I do not /
@@ -960,18 +890,6 @@ def _failed_call_usage(exc: Exception) -> dict:
     """The usage of a call that raised: what its attempts were billed, when the
     error carries it (BedrockEmptyResponseError, BedrockToolCallDidNotFireError)."""
     return {'cost': getattr(exc, "cost", 0.0)}
-
-
-def score_m1_or_unscored(m1_content: str) -> tuple[float, str, dict, CallFailure | None]:
-    """score_existing_m1, or, when its call fails, (0.0, M1_UNSCORED_REASONING,
-    {}, the failure): unscored M1 text is regenerated exactly as a low score is."""
-    try:
-        return (*score_existing_m1(m1_content), None)
-    except LLM_CALL_ERRORS as e:
-        logger.warning("Stage 4.5 M1 relevance call failed (%s); treating M1 as unscored",
-                       type(e).__name__, exc_info=True)
-        return (0.0, M1_UNSCORED_REASONING, _failed_call_usage(e),
-                call_failure(STAGE4_5_CALL_M1_SCORE, e))
 
 
 def generate_summary_or_empty(context: str) -> tuple[str, str, dict, CallFailure | None]:
@@ -1045,24 +963,6 @@ def _fallback_calls(call: str, usage: dict) -> list[dict]:
     return [{"call": call, "model": model}] if model else []
 
 
-def _original_m1_record(m1_entries: list[dict], combined_text: str, m1_score: float,
-                        score_reasoning: str) -> dict:
-    """The existing M1 content a generated summary replaced, for traceability."""
-    return {
-        "entries": [
-            {
-                "text": e.get('text', ''),
-                "element_idx_start": e.get('element_idx_start'),
-                "element_idx_end": e.get('element_idx_end'),
-            }
-            for e in m1_entries
-        ],
-        "total_entries": len(m1_entries),
-        "combined_text": combined_text,
-        "reason_not_used": f"Score {m1_score:.2f} below threshold 0.8 - {score_reasoning}"
-    }
-
-
 def run_stage_4_5(input_path: str, output_path: str | None = None, verbose: bool = True) -> str:
     """
     Run Stage 4.5: Research Summary Generation.
@@ -1110,45 +1010,21 @@ def run_stage_4_5(input_path: str, output_path: str | None = None, verbose: bool
         print(f"Total entries: {len(data.get('entries', []))}")
         print(f"Taxonomy codes: {sorted(entries_by_code.keys())}")
 
-    # Step 1: Check and score existing M1 content
-    m1_entries = entries_by_code.get('M1', [])
-    existing_m1_content = '\n'.join([e.get('text', '') for e in m1_entries])
-
-    use_existing = False
-    m1_score = 0.0
-    score_reasoning = ""
+    # The CV's own M1 text, when it has any, IS the research summary (Paul, 2026-12-04).
+    m1_entries = entries_by_code.get(RESEARCH_ACTIVITIES_CODE, [])
+    existing_m1_content = '\n'.join(e.get('text', '') for e in m1_entries)
     totals = CallTotals()
+    context_entries_used = 0
+    top_codes_used: list[str] = []
 
     if existing_m1_content.strip():
         if verbose:
-            print(f"\nScoring existing M1 content ({len(m1_entries)} entries)...")
-
-        # A failed call leaves the M1 text unscored, so it is regenerated like a low score (#1174).
-        m1_score, score_reasoning, score_usage, score_failure = score_m1_or_unscored(existing_m1_content)
-        totals.add(STAGE4_5_CALL_M1_SCORE, score_usage, score_failure)
-
-        if verbose:
-            print(f"  Score: {m1_score:.2f}")
-            print(f"  Reasoning: {score_reasoning}")
-
-        if m1_score >= 0.8:
-            use_existing = True
-            if verbose:
-                print(f"  -> Using existing M1 content (score >= 0.8)")
-    else:
-        if verbose:
-            print("\nNo existing M1 content found.")
-
-    # Step 2: Generate summary if needed
-    context_entries_used = []
-    top_codes_used = []
-
-    if use_existing:
+            print(f"\nUsing the CV's own M1 text verbatim ({len(m1_entries)} entries); no LLM call.")
         research_summary = existing_m1_content
-        generation_method = "existing_content"
+        generation_method = GENERATION_METHOD_EXISTING_CONTENT
     else:
         if verbose:
-            print(f"\nGenerating research summary from CV context...")
+            print("\nNo existing M1 content found. Generating research summary from CV context...")
 
         # Gather weighted context
         weighted_entries = gather_context_entries(entries_by_code, as_of, cv_owner_name=cv_owner_name)
@@ -1188,13 +1064,6 @@ def run_stage_4_5(input_path: str, output_path: str | None = None, verbose: bool
     # Build standalone output (not modifying upstream data)
     word_count = len(research_summary.split())
 
-    # Capture original M1 content for traceability
-    original_m1_content = None
-    if m1_entries and generation_method == GENERATION_METHOD_LLM:
-        # We generated new content, so track what was replaced
-        original_m1_content = _original_m1_record(
-            m1_entries, existing_m1_content, m1_score, score_reasoning)
-
     output_data = {
         "document_uid": document_uid,
         "stage": "4.5",
@@ -1205,15 +1074,12 @@ def run_stage_4_5(input_path: str, output_path: str | None = None, verbose: bool
             "word_count": word_count,
             "char_count": len(research_summary),
             "generation_method": generation_method,
-            "m1_score": m1_score,
-            "score_reasoning": score_reasoning,
             "generation_timestamp": datetime.now().isoformat(),
         },
         "context_used": {
-            "entry_count": context_entries_used if isinstance(context_entries_used, int) else len(context_entries_used),
+            "entry_count": context_entries_used,
             "top_codes": top_codes_used,
         },
-        "original_m1_content": original_m1_content,
         "input_file": str(input_file),
         **totals.artifact_fields(),
     }
@@ -1232,7 +1098,6 @@ def run_stage_4_5(input_path: str, output_path: str | None = None, verbose: bool
         print(f"Stage 4.5 Complete")
         print(f"{'='*60}")
         print(f"  Method: {generation_method}")
-        print(f"  M1 Score: {m1_score:.2f}")
         print(f"  Word count: {word_count}")
         print(f"  Summary length: {len(research_summary)} chars")
         print(f"\nSaved to: {output_path}")

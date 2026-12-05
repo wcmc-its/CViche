@@ -3,8 +3,8 @@
 Covers the pure scoring/selection layer (score_entry_seniority,
 prioritize_entries, gather_context_entries, is_valid_entry,
 format_entry_for_context, build_context_string) and the LLM-driven layer
-(score_existing_m1, generate_research_summary, and run_stage_4_5's M1
-keep-vs-regenerate decision).
+(generate_research_summary, and run_stage_4_5's M1-verbatim vs generate
+decision).
 
 Self-contained: ``call_llm`` is stubbed at the module attribute
 (``unified_pipeline.stage_4_5_research_summary.call_llm``) in every test
@@ -85,10 +85,6 @@ _NOT_CURRENT = EntryRecency(is_current=False, latest_year=None, score=0.0)
 # The date most tests judge recency and end dates at: the first day of 2026, so
 # no end date in 2026 has passed yet, as when the tests compared years only.
 AS_OF_2026 = date(2026, 1, 1)
-
-# The scoring call is the only prompt that says this (stage_4_5 score_existing_m1).
-_SCORE_PROMPT_MARKER = "CONTENT TO SCORE"
-
 
 # --- score_entry_seniority ----------------------------------------------------
 
@@ -1086,72 +1082,6 @@ def test_build_context_string_tag_follows_recency_computed_at_a_year_other_than_
                        "\n[GRANT-M2A] R21 | Status: completed | Period: until 2035 | Role: not stated | Agency: not stated")
 
 
-# --- score_existing_m1 (call_llm stubbed) -----------------------------------------
-
-def test_score_existing_m1_parses_valid_json_response(monkeypatch):
-    def fake_call_llm(**_kwargs):
-        return {
-            "content": json.dumps({"score": 0.85, "reasoning": "Great narrative"}),
-            "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15,
-            "cache_read_tokens": 1, "cache_write_tokens": 2, "cost": 0.01,
-        }
-    monkeypatch.setattr(stage_4_5, "call_llm", fake_call_llm)
-
-    score, reasoning, usage = stage_4_5.score_existing_m1("some content")
-
-    assert score == 0.85
-    assert reasoning == "Great narrative"
-    assert usage["cost"] == 0.01
-    assert usage["cache_read_tokens"] == 1
-
-
-def test_score_existing_m1_strips_markdown_code_fence(monkeypatch):
-    fenced = "```json\n" + json.dumps({"score": 0.55, "reasoning": "ok"}) + "\n```"
-
-    def fake_call_llm(**_kwargs):
-        return {
-            "content": fenced,
-            "prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2, "cost": 0.0,
-        }
-    monkeypatch.setattr(stage_4_5, "call_llm", fake_call_llm)
-
-    score, reasoning, _usage = stage_4_5.score_existing_m1("content")
-
-    assert score == 0.55
-    assert reasoning == "ok"
-
-
-def test_score_existing_m1_regex_fallback_when_not_valid_json(monkeypatch):
-    """Content that is not parseable JSON at all (no fences either) but
-    still contains a "score": <n> substring must be recovered via the
-    regex fallback, with a reasoning string distinct from the JSON path's."""
-    def fake_call_llm(**_kwargs):
-        return {
-            "content": 'Sure, here you go "score": 0.42 based on the content.',
-            "prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2, "cost": 0.0,
-        }
-    monkeypatch.setattr(stage_4_5, "call_llm", fake_call_llm)
-
-    score, reasoning, _usage = stage_4_5.score_existing_m1("content")
-
-    assert score == 0.42
-    assert reasoning == "Score extracted from response"
-
-
-def test_score_existing_m1_returns_zero_when_totally_unparseable(monkeypatch):
-    def fake_call_llm(**_kwargs):
-        return {
-            "content": "no json and no score field anywhere in this text",
-            "prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2, "cost": 0.0,
-        }
-    monkeypatch.setattr(stage_4_5, "call_llm", fake_call_llm)
-
-    score, reasoning, _usage = stage_4_5.score_existing_m1("content")
-
-    assert score == 0.0
-    assert reasoning == "Failed to parse response"
-
-
 # --- generate_research_summary (call_llm stubbed) ---------------------------------
 
 def test_generate_research_summary_returns_stripped_text_and_usage(monkeypatch):
@@ -1511,110 +1441,57 @@ def _write_fields_json(tmp_path, document_uid, entries, cv_owner=None):
     return path
 
 
-def test_run_stage_4_5_keeps_high_scoring_existing_m1(monkeypatch, tmp_path):
-    """M1 score >= 0.8 -> the existing text is used verbatim, no generation
-    call happens, and original_m1_content stays None (only the regenerate
-    branch populates it)."""
-    def fake_call_llm(*, messages, **_kwargs):
-        if _SCORE_PROMPT_MARKER in messages[0]["content"]:
-            return {
-                "content": json.dumps({"score": 0.9, "reasoning": "cohesive narrative"}),
-                "prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7, "cost": 0.001,
-            }
-        raise AssertionError("generation must not be attempted when M1 is kept")
-    monkeypatch.setattr(stage_4_5, "call_llm", fake_call_llm)
+def _no_call_llm(**_kwargs):
+    raise AssertionError("stage 4.5 must not call the LLM for a CV with M1 text")
 
-    existing_text = "Existing high quality narrative about cancer research funded by NIH."
+
+def test_run_stage_4_5_uses_every_m1_entry_verbatim_and_calls_no_llm(monkeypatch, tmp_path):
+    """Paul, 2026-12-04: a CV with M1 entries keeps its own text -- all of them,
+    in CV order, joined unchanged -- and no LLM call is made, however short or
+    keyword-like the text (the old 0.8 quality score replaced 169 of 185 farm runs'
+    M1 text with a paraphrase)."""
+    monkeypatch.setattr(stage_4_5, "call_llm", _no_call_llm)
+    m1_texts = ["Cancer. Genomics.", "2004-2007: Research Associate, Widget Institute",
+                "  My group studies widget wear under load.\n\tSecond line kept as is.  "]
     inp = _write_fields_json(
         tmp_path, "TEST01",
-        [{"taxonomy_code": "M1", "text": existing_text, "extracted_fields": {}}],
+        [{"taxonomy_code": "M1", "text": m1_texts[0], "extracted_fields": {}},
+         {"taxonomy_code": "M2A", "text": "Grant", "extracted_fields": {"title": "R01 Study", "agency": "NIH"}},
+         {"taxonomy_code": "M1", "text": m1_texts[1], "extracted_fields": {}},
+         {"taxonomy_code": "M1", "text": m1_texts[2], "extracted_fields": {}}],
         cv_owner={"first_name": "Jane", "last_name": "Doe"},
     )
-    outp = tmp_path / "out.json"
 
-    result_path = run_stage_4_5(str(inp), str(outp), verbose=True)
+    out = json.loads(Path(run_stage_4_5(str(inp), str(tmp_path / "out.json"), verbose=True)).read_text(encoding="utf-8"))
 
-    out = json.loads(Path(result_path).read_text(encoding="utf-8"))
-    assert out["research_summary"]["generation_method"] == "existing_content"
-    assert out["research_summary"]["text"] == existing_text
-    assert out["research_summary"]["m1_score"] == 0.9
-    assert out["original_m1_content"] is None
+    summary = out["research_summary"]
+    assert summary["generation_method"] == stage_4_5.GENERATION_METHOD_EXISTING_CONTENT == "existing_content"
+    assert summary["text"] == "\n".join(m1_texts)
     assert out["context_used"] == {"entry_count": 0, "top_codes": []}
+    assert (out["total_cost"], out["total_tokens"]) == (0.0, 0)
+    assert not {"m1_score", "score_reasoning"} & summary.keys()
+    assert "original_m1_content" not in out
 
 
-def test_run_stage_4_5_regenerates_low_scoring_m1(monkeypatch, tmp_path):
-    """M1 score below 0.8 -> falls through to context gathering + LLM
-    generation; the output text must be the GENERATED text (not the
-    existing M1 text -- that would mean the fallback/keep route leaked
-    through), and original_m1_content must record the low score as the
-    reason it was replaced."""
-    def fake_call_llm(*, messages, **_kwargs):
-        if _SCORE_PROMPT_MARKER in messages[0]["content"]:
-            return {
-                "content": json.dumps({"score": 0.3, "reasoning": "too keyword-y"}),
-                "prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7, "cost": 0.001,
-            }
-        return {
-            "content": "Newly generated narrative summary.",
-            "prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30, "cost": 0.005,
-        }
-    monkeypatch.setattr(stage_4_5, "call_llm", fake_call_llm)
-
-    inp = _write_fields_json(
-        tmp_path, "TEST02",
-        [
-            {"taxonomy_code": "M1", "text": "Cancer. Genomics.", "extracted_fields": {}},
-            {"taxonomy_code": "S1", "text": "A paper",
-             "extracted_fields": {"authors": "Doe J, Smith A", "title": "A Paper",
-                                   "journal": "Nature", "year": "2020", "target_name": "Jane Doe"}},
-            {"taxonomy_code": "M2A", "text": "Grant text",
-             "extracted_fields": {"title": "R01 Study", "pi_role": "PI", "agency": "NIH", "year": "2022"}},
-        ],
-        cv_owner={"first_name": "Jane", "last_name": "Doe"},
-    )
-    outp = tmp_path / "out.json"
-
-    result_path = run_stage_4_5(str(inp), str(outp), verbose=True)
-
-    out = json.loads(Path(result_path).read_text(encoding="utf-8"))
-    assert out["research_summary"]["generation_method"] == "llm_generated"
-    assert out["research_summary"]["text"] == "Newly generated narrative summary."
-    assert out["research_summary"]["m1_score"] == 0.3
-    assert out["original_m1_content"]["combined_text"] == "Cancer. Genomics."
-    assert out["original_m1_content"]["reason_not_used"] == (
-        "Score 0.30 below threshold 0.8 - too keyword-y"
-    )
-    # Context gathering actually ran across all three taxonomy codes.
-    assert set(out["context_used"]["top_codes"]) == {"M1", "S1", "M2A"}
-
-
-def test_run_stage_4_5_skips_scoring_when_no_existing_m1(monkeypatch, tmp_path):
-    """No M1 entries at all -> existing_m1_content is empty, so
-    score_existing_m1 must never be invoked (a call carrying the scoring prompt
-    would fail the assertion below); generation proceeds directly."""
-    def fake_call_llm(*, messages, **_kwargs):
-        if _SCORE_PROMPT_MARKER in messages[0]["content"]:
-            raise AssertionError("scoring must not run when there is no existing M1 content")
-        return {
-            "content": "Generated from context only.",
-            "prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30, "cost": 0.005,
-        }
-    monkeypatch.setattr(stage_4_5, "call_llm", fake_call_llm)
+def test_run_stage_4_5_generates_only_when_no_m1_entry_has_text(monkeypatch, tmp_path):
+    """M1 entries with blank text are no research statement: the summary is
+    generated from the rest of the CV, as for a CV with no M1 entry."""
+    monkeypatch.setattr(stage_4_5, "call_llm", lambda **_kw: {
+        "content": "Generated from context only.",
+        "prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30, "cost": 0.005})
 
     inp = _write_fields_json(
         tmp_path, "TEST03",
-        [{"taxonomy_code": "S1", "text": "A paper",
+        [{"taxonomy_code": "M1", "text": "  ", "extracted_fields": {}},
+         {"taxonomy_code": "S1", "text": "A paper",
           "extracted_fields": {"authors": "Doe J", "title": "A Paper", "journal": "Nature", "year": "2020"}}],
     )
-    outp = tmp_path / "out.json"
 
-    result_path = run_stage_4_5(str(inp), str(outp), verbose=False)
+    out = json.loads(Path(run_stage_4_5(str(inp), str(tmp_path / "out.json"), verbose=False)).read_text(encoding="utf-8"))
 
-    out = json.loads(Path(result_path).read_text(encoding="utf-8"))
-    assert out["research_summary"]["generation_method"] == "llm_generated"
+    assert out["research_summary"]["generation_method"] == stage_4_5.GENERATION_METHOD_LLM
     assert out["research_summary"]["text"] == "Generated from context only."
-    assert out["research_summary"]["m1_score"] == 0.0
-    assert out["original_m1_content"] is None
+    assert out["total_cost"] == 0.005
 
 
 def test_run_stage_4_5_derives_owner_name_from_document_uid(monkeypatch, tmp_path):
@@ -1636,8 +1513,6 @@ def test_run_stage_4_5_derives_owner_name_from_document_uid(monkeypatch, tmp_pat
     monkeypatch.setattr(stage_4_5, "gather_context_entries", spy_gather)
 
     def fake_call_llm(*, messages, **_kwargs):
-        if _SCORE_PROMPT_MARKER in messages[0]["content"]:
-            raise AssertionError("no M1 content -- scoring must not run")
         captured["prompt"] = messages[0]["content"]
         return {
             "content": "Summary text.",
@@ -1689,8 +1564,6 @@ def test_run_stage_4_5_resolves_as_of_once_from_wall_clock(monkeypatch, tmp_path
     captured = {}
 
     def fake_call_llm(*, messages, **_kwargs):
-        if _SCORE_PROMPT_MARKER in messages[0]["content"]:
-            raise AssertionError("no M1 content -- scoring must not run")
         captured["prompt"] = messages[0]["content"]
         return {"content": "Summary.", "prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
     monkeypatch.setattr(stage_4_5, "call_llm", fake_call_llm)
@@ -1741,8 +1614,6 @@ def test_run_stage_4_5_generation_prompt_carries_no_owner_name(monkeypatch, tmp_
     captured = {}
 
     def fake_call_llm(*, messages, **_kwargs):
-        if _SCORE_PROMPT_MARKER in messages[0]["content"]:
-            raise AssertionError("no M1 content -- scoring must not run")
         captured["prompt"] = messages[0]["content"]
         return {"content": "I study widgets.", "prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
     monkeypatch.setattr(stage_4_5, "call_llm", fake_call_llm)
@@ -1761,7 +1632,7 @@ def test_run_stage_4_5_generation_prompt_carries_no_owner_name(monkeypatch, tmp_
 
 
 def test_run_stage_4_5_calls_send_no_call_site_max_tokens(monkeypatch, tmp_path):
-    """Neither the scoring nor the generation call caps its output: a tight cap
+    """The generation call does not cap its output: a tight cap
     cut the summary off mid-sentence (Sonnet 4.6 once, Sonnet 5 on 9 of 13
     calls, 2026-09-29), and the Bedrock client's 16K floor already bounds a
     runaway."""
@@ -1769,21 +1640,18 @@ def test_run_stage_4_5_calls_send_no_call_site_max_tokens(monkeypatch, tmp_path)
 
     def fake_call_llm(*, messages, **kwargs):
         seen.append(kwargs)
-        if _SCORE_PROMPT_MARKER in messages[0]["content"]:
-            return {"content": json.dumps({"score": 0.3, "reasoning": "r"}),
-                    "prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2, "cost": 0.0}
         return {"content": "Generated.", "prompt_tokens": 1, "completion_tokens": 1,
                 "total_tokens": 2, "cost": 0.0}
     monkeypatch.setattr(stage_4_5, "call_llm", fake_call_llm)
 
     inp = _write_fields_json(
         tmp_path, "TEST07",
-        [{"taxonomy_code": "M1", "text": "Cancer. Genomics.", "extracted_fields": {}}],
+        [{"taxonomy_code": "M2A", "text": "Grant", "extracted_fields": {"title": "R01 Study", "agency": "NIH"}}],
         cv_owner={"first_name": "Jane", "last_name": "Doe"},
     )
     run_stage_4_5(str(inp), str(tmp_path / "out.json"), verbose=False)
 
-    assert len(seen) == 2
+    assert len(seen) == 1
     assert all("max_tokens" not in kw for kw in seen)
 
 
@@ -1837,7 +1705,6 @@ def test_run_stage_4_5_blank_context_from_blank_valid_entries_also_skips(monkeyp
 
 def test_run_stage_4_5_withholds_a_refusal_reply_and_still_counts_its_cost(monkeypatch, tmp_path):
     def fake_call_llm(*, messages, **_kwargs):
-        assert _SCORE_PROMPT_MARKER not in messages[0]["content"]   # no M1, so no scoring call
         return {"content": "I'm unable to write this summary from the context given.",
                 "prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30, "cost": 0.005}
     monkeypatch.setattr(stage_4_5, "call_llm", fake_call_llm)
@@ -1866,37 +1733,28 @@ def test_stage_6_renders_nothing_for_the_skipped_summary_run_stage_4_5_writes(mo
     assert gen.stats["entries_inserted"] == 0
 
 
-def test_run_stage_4_5_records_each_call_the_fallback_served(monkeypatch, tmp_path):
-    """#1174: both calls (the M1 relevance score and the generation) are
-    served by the fallback here; the artifact lists them, by call name."""
-    from unified_pipeline.llm_provenance import (
-        FALLBACK_SERVED_KEY,
-        STAGE4_5_FALLBACK_CALLS_KEY,
-    )
+def test_run_stage_4_5_records_the_call_the_fallback_served(monkeypatch, tmp_path):
+    """#1174: the generation call is served by the fallback here; the artifact
+    lists it, by call name."""
+    from unified_pipeline.llm_provenance import FALLBACK_SERVED_KEY
 
     def fake_call_llm(*, messages, **_kwargs):
-        reply = {"content": '{"score": 0.1, "reasoning": "weak"}'
-                 if _SCORE_PROMPT_MARKER in messages[0]["content"]
-                 else "A synthetic research summary paragraph.",
+        reply = {"content": "A synthetic research summary paragraph.",
                  "prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2, "cost": 0.0,
                  FALLBACK_SERVED_KEY: "example.fallback-model-1"}
         return reply
     monkeypatch.setattr(stage_4_5, "call_llm", fake_call_llm)
     inp = _write_fields_json(tmp_path, "TEST12", [
-        {"taxonomy_code": "M1", "text": "Keywords only"},
         {"taxonomy_code": "M2A", "text": "Grant",
          "extracted_fields": {"title": "R01 Study", "agency": "NIH"}}])
 
     out = json.loads(Path(run_stage_4_5(str(inp), str(tmp_path / "out.json"), verbose=False)).read_text(encoding="utf-8"))
 
     assert out[STAGE4_5_FALLBACK_CALLS_KEY] == [
-        {"call": "m1_relevance_score", "model": "example.fallback-model-1"},
         {"call": "summary_generation", "model": "example.fallback-model-1"}]
 
 
 def test_run_stage_4_5_writes_no_fallback_record_when_none_was_served(monkeypatch, tmp_path):
-    from unified_pipeline.llm_provenance import STAGE4_5_FALLBACK_CALLS_KEY
-
     monkeypatch.setattr(stage_4_5, "call_llm", lambda **_kw: {
         "content": "A synthetic research summary paragraph.",
         "prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2, "cost": 0.0})
@@ -1912,8 +1770,7 @@ def test_run_stage_4_5_writes_no_fallback_record_when_none_was_served(monkeypatc
 # --- #1174: a failed call never fails the stage ---------------------------------
 
 _SUMMARY_TEXT = "A synthetic research summary paragraph about widget dynamics and their regulation."
-_M1_AND_GRANT = [
-    {"taxonomy_code": "M1", "text": "Keywords only. Widgets.", "extracted_fields": {}},
+_GRANT_ONLY = [
     {"taxonomy_code": "M2A", "text": "Grant", "extracted_fields": {"title": "R01 Study", "agency": "NIH"}}]
 
 
@@ -1921,73 +1778,37 @@ def _access_denied() -> ClientError:
     return ClientError({"Error": {"Code": "AccessDeniedException", "Message": "denied"}}, "Converse")
 
 
-def _stub_calls(monkeypatch, *, score=None, generation=None):
-    """call_llm by prompt: `score`/`generation` is the reply string, or the
-    exception call_llm raises once the client's retries and fallback are spent.
-    A call with no plan fails the test."""
-    def fake_call_llm(*, messages, **_kwargs):
-        outcome = score if _SCORE_PROMPT_MARKER in messages[0]["content"] else generation
-        assert outcome is not None, "unexpected stage-4.5 call"
-        if isinstance(outcome, BaseException):
-            raise outcome
-        return {"content": outcome, **_REPLY_USAGE}
+def _stub_generation(monkeypatch, generation):
+    """call_llm for the generation call: `generation` is the reply string, or the
+    exception call_llm raises once the client's retries and fallback are spent."""
+    def fake_call_llm(**_kwargs):
+        if isinstance(generation, BaseException):
+            raise generation
+        return {"content": generation, **_REPLY_USAGE}
     monkeypatch.setattr(stage_4_5, "call_llm", fake_call_llm)
 
 
-def _run(tmp_path, entries=_M1_AND_GRANT):
+def _run(tmp_path, entries=_GRANT_ONLY):
     inp = _write_fields_json(tmp_path, "TEST20", entries, cv_owner={"first_name": "Jane", "last_name": "Doe"})
     return json.loads(Path(run_stage_4_5(str(inp), str(tmp_path / "out.json"), verbose=True)).read_text(encoding="utf-8"))
 
 
-def test_score_call_failing_on_every_model_still_generates_the_summary(monkeypatch, tmp_path):
-    """The QFQLNF failure: the M1 relevance call is content-filtered on every
-    model the client tries. The M1 text is treated as unscored and the summary
-    is generated, exactly as for a low score; the failure is recorded, not
-    swallowed."""
-    _stub_calls(monkeypatch, score=BedrockContentFilteredError("filtered"), generation=_SUMMARY_TEXT)
-
-    out = _run(tmp_path)
-
-    summary = out["research_summary"]
-    assert (summary["text"], summary["generation_method"]) == (_SUMMARY_TEXT, stage_4_5.GENERATION_METHOD_LLM)
-    assert (summary["m1_score"], summary["score_reasoning"]) == (0.0, stage_4_5.M1_UNSCORED_REASONING)
-    assert out["original_m1_content"]["total_entries"] == 1
-    assert out[STAGE4_5_CALL_FAILURES_KEY] == [
-        {"call": "m1_relevance_score", "exception_type": "BedrockContentFilteredError",
-         "stop_reason": "content_filtered", "message": "filtered"}]
-    assert STAGE4_5_FALLBACK_CALLS_KEY not in out
-
-
 def test_generation_call_failing_on_every_model_writes_an_empty_summary(monkeypatch, tmp_path):
     """The failed call's billed attempts stay in the stage's cost."""
-    _stub_calls(monkeypatch, score='{"score": 0.1, "reasoning": "keywords"}',
-                generation=BedrockEmptyResponseError("no text", stop_reason="content_filtered", cost=0.002))
+    _stub_generation(monkeypatch, BedrockEmptyResponseError("no text", stop_reason="content_filtered", cost=0.002))
 
     out = _run(tmp_path)
 
     summary = out["research_summary"]
     assert (summary["text"], summary["generation_method"]) == ("", stage_4_5.GENERATION_METHOD_LLM_CALL_FAILED)
-    assert summary["m1_score"] == 0.1
-    assert out["original_m1_content"] is None   # nothing replaced the M1 text
     assert out[STAGE4_5_CALL_FAILURES_KEY] == [
         {"call": "summary_generation", "exception_type": "BedrockEmptyResponseError",
          "stop_reason": "content_filtered", "message": "no text"}]
-    assert out["total_cost"] == pytest.approx(0.003 + 0.002)   # the score call + the failed call
-
-
-def test_both_calls_failing_records_both_and_keeps_the_m1_text_out(monkeypatch, tmp_path):
-    _stub_calls(monkeypatch, score=_access_denied(), generation=_access_denied())
-
-    out = _run(tmp_path)
-
-    assert out["research_summary"]["generation_method"] == stage_4_5.GENERATION_METHOD_LLM_CALL_FAILED
-    assert [(f["call"], f["exception_type"], f["stop_reason"]) for f in out[STAGE4_5_CALL_FAILURES_KEY]] == [
-        ("m1_relevance_score", "ClientError", None), ("summary_generation", "ClientError", None)]
-    assert out["total_cost"] == 0.0
+    assert out["total_cost"] == pytest.approx(0.002)
 
 
 def test_a_successful_run_writes_no_failure_record(monkeypatch, tmp_path):
-    _stub_calls(monkeypatch, score='{"score": 0.1, "reasoning": "keywords"}', generation=_SUMMARY_TEXT)
+    _stub_generation(monkeypatch, _SUMMARY_TEXT)
 
     assert STAGE4_5_CALL_FAILURES_KEY not in _run(tmp_path)
 
@@ -1995,8 +1816,8 @@ def test_a_successful_run_writes_no_failure_record(monkeypatch, tmp_path):
 def test_stage_6_renders_nothing_for_a_failed_generation_call(monkeypatch, tmp_path):
     from unified_pipeline.stage_6_word_template import WCMTemplateGenerator
 
-    _stub_calls(monkeypatch, generation=_access_denied())
-    out = _run(tmp_path, entries=_M1_AND_GRANT[1:])
+    _stub_generation(monkeypatch, _access_denied())
+    out = _run(tmp_path)
 
     gen = WCMTemplateGenerator(verbose=False)
     assert gen._fill_research_summary(out) is False
@@ -2004,15 +1825,7 @@ def test_stage_6_renders_nothing_for_a_failed_generation_call(monkeypatch, tmp_p
 
 def test_a_provider_outage_still_propagates(monkeypatch, tmp_path):
     """#810: an outage is the driver's call, as in every other stage."""
-    _stub_calls(monkeypatch, generation=LLMOutageError("down", seconds_waited=900.0))
-
-    with pytest.raises(LLMOutageError):
-        _run(tmp_path, entries=_M1_AND_GRANT[1:])
-
-
-def test_a_provider_outage_on_the_score_call_still_propagates(monkeypatch, tmp_path):
-    """#810: an outage on the M1 relevance call is not treated as unscored."""
-    _stub_calls(monkeypatch, score=LLMOutageError("down", seconds_waited=900.0), generation="unused")
+    _stub_generation(monkeypatch, LLMOutageError("down", seconds_waited=900.0))
 
     with pytest.raises(LLMOutageError):
         _run(tmp_path)
@@ -2036,20 +1849,10 @@ def test_the_parametrized_errors_cover_every_caught_type():
 
 
 @pytest.mark.parametrize("error", _ONE_ERROR_PER_CAUGHT_TYPE, ids=lambda e: type(e).__name__)
-def test_every_caught_error_on_the_score_call_still_generates_the_summary(monkeypatch, tmp_path, error):
-    _stub_calls(monkeypatch, score=error, generation=_SUMMARY_TEXT)
+def test_every_caught_error_on_the_generation_call_writes_an_empty_summary(monkeypatch, tmp_path, error):
+    _stub_generation(monkeypatch, error)
 
     out = _run(tmp_path)
-
-    assert out["research_summary"]["text"] == _SUMMARY_TEXT
-    assert [f["exception_type"] for f in out[STAGE4_5_CALL_FAILURES_KEY]] == [type(error).__name__]
-
-
-@pytest.mark.parametrize("error", _ONE_ERROR_PER_CAUGHT_TYPE, ids=lambda e: type(e).__name__)
-def test_every_caught_error_on_the_generation_call_writes_an_empty_summary(monkeypatch, tmp_path, error):
-    _stub_calls(monkeypatch, generation=error)
-
-    out = _run(tmp_path, entries=_M1_AND_GRANT[1:])
 
     summary = out["research_summary"]
     assert (summary["text"], summary["generation_method"]) == ("", stage_4_5.GENERATION_METHOD_LLM_CALL_FAILED)
@@ -2058,21 +1861,17 @@ def test_every_caught_error_on_the_generation_call_writes_an_empty_summary(monke
 
 def test_a_failure_message_is_cut_to_the_artifact_limit(monkeypatch, tmp_path):
     long_message = "x" * (stage_4_5.CALL_FAILURE_MESSAGE_CHARS + 50)
-    _stub_calls(monkeypatch, generation=BedrockContentFilteredError(long_message))
+    _stub_generation(monkeypatch, BedrockContentFilteredError(long_message))
 
-    out = _run(tmp_path, entries=_M1_AND_GRANT[1:])
+    out = _run(tmp_path)
 
     assert out[STAGE4_5_CALL_FAILURES_KEY][0]["message"] == long_message[:stage_4_5.CALL_FAILURE_MESSAGE_CHARS]
 
 
-def test_the_artifact_sums_cache_tokens_over_both_calls(monkeypatch, tmp_path):
-    def fake_call_llm(*, messages, **_kwargs):
-        is_score = _SCORE_PROMPT_MARKER in messages[0]["content"]
-        return {"content": '{"score": 0.1, "reasoning": "keywords"}' if is_score else _SUMMARY_TEXT,
-                **_REPLY_USAGE,
-                "cache_read_tokens": 3 if is_score else 5, "cache_write_tokens": 11 if is_score else 13}
-    monkeypatch.setattr(stage_4_5, "call_llm", fake_call_llm)
+def test_the_artifact_records_the_generation_calls_cache_tokens(monkeypatch, tmp_path):
+    monkeypatch.setattr(stage_4_5, "call_llm", lambda **_kw: {
+        "content": _SUMMARY_TEXT, **_REPLY_USAGE, "cache_read_tokens": 5, "cache_write_tokens": 13})
 
     out = _run(tmp_path)
 
-    assert (out["cache_read_tokens"], out["cache_write_tokens"]) == (3 + 5, 11 + 13)
+    assert (out["cache_read_tokens"], out["cache_write_tokens"]) == (5, 13)

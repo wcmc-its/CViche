@@ -110,8 +110,8 @@ STEP_REGISTRY: tuple[StepDefinition, ...] = (
         number=7,
         stage_id='4.5',
         name="Research Summary",
-        description="Generates biosketch-style M1 research summary statement. Analyzes CV content to produce "
-                    "a narrative summarizing research activities and contributions. Uses existing M1 content if quality score >= 0.8.",
+        description="Writes the M1 research summary statement. A CV with its own research activities (M1) "
+                    "keeps them verbatim, with no LLM call; a CV without them gets a narrative generated from its content.",
         uses_llm=True,
         weight=8.0,  # Single LLM call for summary
         estimated_seconds=40

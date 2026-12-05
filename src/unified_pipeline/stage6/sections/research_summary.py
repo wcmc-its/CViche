@@ -1,23 +1,28 @@
 """Section M1: the research summary (#398).
 
-One paragraph, placed under the RESEARCH ACTIVITIES heading. Stage 4.5 either
-synthesizes a biosketch-style summary from the CV, or -- when the CV already
-has a research statement that scores well enough -- passes the owner's own M1
-text through verbatim (`generation_method == "existing_content"`). A generated
-summary is written as a tracked insertion attributed to "LLM Research Summary",
-so nothing generated is ever indistinguishable from the author's own words. The
-verbatim case is written as plain text: labelling the owner's prose as
-machine-written invites a reviewer to delete it (#1939).
+Placed under the RESEARCH ACTIVITIES heading. A CV with its own M1 entries
+keeps them: stage 4.5 makes no LLM call and marks the artifact
+`generation_method == "existing_content"`, and this writer renders every M1
+entry stage 6 was given, verbatim, one paragraph each, in CV order (Paul,
+2026-12-04). It renders the entries rather than the artifact's joined text so
+the owner's words pass through stage 6's PII deny pass like every other entry,
+and so each entry gets its own row receipt (#534). Only a CV with no M1 text
+gets a synthesized summary: one paragraph, written as a tracked insertion
+attributed to "LLM Research Summary", so nothing generated is ever
+indistinguishable from the author's own words. The verbatim case is written as
+plain text: labelling the owner's prose as machine-written invites a reviewer to
+delete it (#1939).
 
-The paragraph cannot be appended: `add_paragraph` puts it at the end of the
+A paragraph cannot be appended: `add_paragraph` puts it at the end of the
 document, so it is created there and then moved into the body element list
-immediately after the heading, with a blank paragraph inserted first to keep the
-spacing the template uses elsewhere. If the heading is not in the body list --
-it can be inside a table or a content control -- the writer returns rather than
-guessing a position.
+after the heading, with a blank paragraph inserted first to keep the spacing the
+template uses elsewhere. If the heading is not in the body list -- it can be
+inside a table or a content control -- the writer returns rather than guessing a
+position.
 
-The RETURN VALUE is load-bearing. Under a 50-character floor, or with no
-stage-4.5 output at all, the section renders nothing; before #317 the M1 entries
+The RETURN VALUE is load-bearing. Under a 50-character floor (over the whole
+text it would write), or with no stage-4.5 output at all, the section renders
+nothing; before #317 the M1 entries
 that would have fed a summary were dropped on that path, so C0ZGFW lost its
 research content entirely. `generate` now uses the False return to route those
 entries to the appendix instead. `tests/test_m1_appendix_fallback.py` pins each
@@ -30,6 +35,7 @@ catches is a stub -- an empty string, a header echo, a refusal -- not a short
 but real summary.
 """
 import logging
+from collections.abc import Mapping, Sequence
 
 try:
     from docx.shared import Pt
@@ -46,23 +52,41 @@ logger = logging.getLogger(__name__)
 # Also read by stage_6_word_template.py's Appendix routing (`_summary_paraphrases_m1`).
 _SUMMARY_METHOD_VERBATIM_M1 = "existing_content"
 
+# Under this many characters the text is a stub (an empty string, a header
+# echo, a refusal), not a summary, and the section renders nothing.
+SUMMARY_MIN_CHARS = 50
+
+# The tracked-change author of a generated summary (#1939).
+GENERATED_SUMMARY_AUTHOR = "LLM Research Summary"
+
+
+def summary_paragraphs(summary_info: Mapping[str, object],
+                       m1_entries: Sequence[Mapping[str, object]]) -> list[tuple[str, Mapping[str, object] | None]]:
+    """The (text, source entry) paragraphs the section writes: for a verbatim
+    summary, each M1 entry with text, in the order given; otherwise the one
+    generated summary, with no source entry."""
+    if summary_info.get('generation_method') == _SUMMARY_METHOD_VERBATIM_M1:
+        return [(text, entry) for entry in m1_entries
+                if (text := str(entry.get('text') or '').strip())]
+    return [(str(summary_info.get('text') or '').strip(), None)]
+
 
 class ResearchSummarySection:
     """Section M1 writers, mixed into `WCMTemplateGenerator`."""
 
-    def _fill_research_summary(self, research_summary_data: dict | None) -> bool:
-        """Fill Research Summary section from Stage 4.5 output.
-
-        Inserts a RESEARCH SUMMARY section before RESEARCH SUPPORT with
-        the biosketch-style research summary paragraph.
+    def _fill_research_summary(self, research_summary_data: dict | None,
+                               m1_entries: Sequence[Mapping[str, object]] = ()) -> bool:
+        """Fill the Research Activities section from Stage 4.5 output.
 
         Args:
             research_summary_data: Stage 4.5 standalone output containing:
                 - research_summary.text: The generated summary
-                - research_summary.generation_method: "llm_generated" or "existing_content";
+                - research_summary.generation_method: "existing_content" (the CV has M1
+                  text: *m1_entries* render verbatim) or "llm_generated";
                   "skipped_empty_context" and "refused_by_model" carry empty text (#1224),
                   and so do "llm_call_failed" (#1174) and "non_prose_reply" (#1582)
                 - research_summary.word_count: Word count of summary
+            m1_entries: the M1 entries stage 6 was given, after its PII pass and dedup.
 
         Returns:
             True if a summary paragraph was rendered, False otherwise. Callers use
@@ -74,19 +98,16 @@ class ResearchSummarySection:
                 logger.warning("Skipping Research Summary section (no Stage 4.5 output)")
             return False
 
-        # Extract summary from Stage 4.5 structure
         summary_info = research_summary_data.get('research_summary', {})
-        summary_text = summary_info.get('text', '')
-
-        if not summary_text or len(summary_text.strip()) < 50:
+        paragraphs = summary_paragraphs(summary_info, m1_entries)
+        if len('\n'.join(text for text, _entry in paragraphs)) < SUMMARY_MIN_CHARS:
             if self.verbose:
                 logger.warning("Skipping Research Summary section (no substantive content)")
             return False
 
-        word_count = summary_info.get('word_count', len(summary_text.split()))
         generation_method = summary_info.get('generation_method', 'unknown')
-
         if self.verbose:
+            word_count = summary_info.get('word_count', len(summary_info.get('text', '').split()))
             logger.info("Filling Research Summary (%s words, %s)...", word_count, generation_method)
 
         # Find RESEARCH ACTIVITIES section (M1) to insert under. The finder
@@ -97,13 +118,9 @@ class ResearchSummarySection:
                 logger.warning("  Warning: Could not find 'RESEARCH ACTIVITIES' section")
             return False
 
-        # Get the paragraph element to insert after
-        activities_para = self.doc.paragraphs[activities_idx]
         body = self.doc.element.body
-        body_elements = list(body)
-
         try:
-            insert_idx = body_elements.index(activities_para._element) + 1  # Insert AFTER header
+            insert_idx = list(body).index(self.doc.paragraphs[activities_idx]._element) + 1  # AFTER header
         except ValueError:
             return False
 
@@ -111,20 +128,23 @@ class ResearchSummarySection:
         blank_para = self.doc.add_paragraph()
         blank_para.paragraph_format.space_after = Pt(6)
         body.insert(insert_idx, blank_para._element)
-        insert_idx += 1
 
-        # Create summary paragraph (no new header - goes under existing RESEARCH ACTIVITIES).
-        # The owner's own M1 text is written as plain text; a generated summary is a
-        # tracked insertion, since it is not from the original CV.
-        summary_para = self.doc.add_paragraph()
-        if generation_method == _SUMMARY_METHOD_VERBATIM_M1:
-            self._add_plain_run(summary_para, summary_text.strip())
-        else:
-            self._add_track_change_insertion(summary_para, summary_text.strip(), author="LLM Research Summary")
-        summary_para.paragraph_format.space_after = Pt(12)
-
-        # Move to correct position (after blank line)
-        body.insert(insert_idx, summary_para._element)
-
-        self.stats['entries_inserted'] += 1
+        # No new header: the paragraphs go under the existing RESEARCH ACTIVITIES, in order.
+        for offset, (text, entry) in enumerate(paragraphs, start=1):
+            self._write_summary_paragraph(text, entry, insert_idx + offset)
         return True
+
+    def _write_summary_paragraph(self, text: str, entry: Mapping[str, object] | None, body_idx: int) -> None:
+        """Write one summary paragraph at *body_idx* of the body element list.
+        The owner's own M1 text (*entry* given) is plain text with that entry's
+        row receipt; a generated summary is a tracked insertion, since it is not
+        from the original CV."""
+        para = self.doc.add_paragraph()
+        if entry is not None:
+            self._add_plain_run(para, text)
+            self._row_receipts.wrote(para._p, entry)
+        else:
+            self._add_track_change_insertion(para, text, author=GENERATED_SUMMARY_AUTHOR)
+        para.paragraph_format.space_after = Pt(12)
+        self.doc.element.body.insert(body_idx, para._element)
+        self.stats['entries_inserted'] += 1
