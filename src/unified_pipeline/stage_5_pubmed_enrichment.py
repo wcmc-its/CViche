@@ -34,7 +34,7 @@ from collections.abc import Callable
 from datetime import datetime
 from functools import partial
 from http import HTTPStatus
-from itertools import combinations
+from itertools import combinations, pairwise
 from pathlib import Path
 from typing import Any, NamedTuple, TypeVar
 
@@ -199,6 +199,14 @@ SUPPLEMENT_RECORD_STATUS = 'resolved_to_meeting_supplement'
 # author and year and are kept. YIXQFB e3028 gives 2024 for a 2025 record and
 # is refused. The CV's own fields render. Not a *_failed status.
 NO_CV_TITLE_STATUS = 'no_cv_title_to_check'
+# Two neighbouring entries whose CV gives each the other's identifier, so each
+# accepted the other's paper (#2235). Both records are released and both
+# entries render as the CV gives them (owner decision, 2026-12-05). Unit A
+# (454 runs, 2026-12-05): XYXIQJ e502/e504 (DOI) and YIXQFB e2836/e2837
+# (PMID), the farm's only two such pairs. Each record cleared
+# MIN_TITLE_WORD_OVERLAP against its own entry (0.83, 0.55) on words the two
+# sibling titles share. Not a *_failed status: the CV's citation is printed.
+SWAPPED_RECORD_STATUS = 'swapped_with_neighbour'
 # The stats counter each refusal of a record for what it is adds to, so the
 # bare-PMCID retry can take back the one it overrides.
 REFUSAL_COUNTERS = {
@@ -1266,6 +1274,15 @@ def _cv_fields(accepted: _Acceptance) -> dict:
     return accepted.before.get('extracted_fields') or {}
 
 
+def record_is_the_neighbours(accepted: _Acceptance, neighbour: _Acceptance) -> bool:
+    """Whether an accepted record is the neighbouring entry's paper and not
+    its own entry's: its title is the neighbour's CV title (`_same_title`,
+    against the longer title) and not its own entry's (#2235)."""
+    record_title = accepted.pubmed_title or ''
+    return (_same_title(record_title, cv_title(_cv_fields(neighbour)))
+            and not _same_title(record_title, cv_title(_cv_fields(accepted))))
+
+
 def _match_strength(accepted: _Acceptance) -> tuple[float, bool, bool, bool]:
     """How strongly an accepted record names its entry's paper, compared
     between entries holding the same PMID: title overlap first; then a
@@ -1324,6 +1341,7 @@ class PubMedEnricher:
             'erratum_records_rejected': 0,
             'supplement_records_rejected': 0,
             'untitled_entries_rejected': 0,
+            'swapped_records_released': 0,
             'api_errors': 0,
             'title_searches': 0,
             'crossref_searches': 0,
@@ -1477,6 +1495,9 @@ class PubMedEnricher:
         # 4c. One PMID accepted for two entries: only the paper it names keeps it.
         # Before step 5, whose duplicate check reads the PMIDs entries hold.
         self._release_weaker_shared_pmids()
+
+        # 4d. Two neighbours that took each other's paper: both go back to the CV.
+        self._release_mutual_swaps(pub_entries)
 
         # 5. "In press" entries: title search, then record what PubMed shows
         self._resolve_in_press(pub_entries)
@@ -2573,6 +2594,39 @@ class PubMedEnricher:
         self._reject_record(entry, accepted.source, accepted.pmid, accepted.pubmed_title,
                             accepted.overlap,
                             shared_pmid_with=keeper.entry.get('element_idx_start'))
+
+    def _release_mutual_swaps(self, pub_entries: list[dict]) -> None:
+        """Two neighbouring publication entries that each hold the other's
+        paper (`record_is_the_neighbours` both ways) are both put back as the
+        CV gives them, with status `SWAPPED_RECORD_STATUS` and the released
+        record kept under `enrichment_rejected` (#2235). Only both directions
+        together say the CV swapped the identifiers: a one-way hit is left to
+        the title check (Unit A: HVLDGS, MQZMMA, PZQJKL). Runs after
+        `_release_weaker_shared_pmids`, so only records still held count."""
+        held = {id(accepted.entry): accepted for accepted in self._acceptances
+                if accepted.entry.get('enrichment_status') == 'enriched'}
+        neighbours = [(held[id(a)], held[id(b)]) for a, b in pairwise(pub_entries)
+                      if id(a) in held and id(b) in held]
+        swaps = [(a, b) for a, b in neighbours
+                 if record_is_the_neighbours(a, b) and record_is_the_neighbours(b, a)]
+        for a, b in swaps:
+            for accepted, neighbour in ((a, b), (b, a)):
+                if accepted.entry.get('enrichment_status') == 'enriched':
+                    self._release_swapped(accepted, neighbour)
+
+    def _release_swapped(self, accepted: _Acceptance, neighbour: _Acceptance) -> None:
+        entry = accepted.entry
+        entry.clear()
+        entry.update(accepted.before)
+        self.stats['enriched'] -= 1
+        self.stats['swapped_records_released'] += 1
+        entry['enrichment_status'] = SWAPPED_RECORD_STATUS
+        entry['enrichment_rejected'] = {
+            'source': accepted.source,
+            'pubmed_pmid': accepted.pmid,
+            'pubmed_title': accepted.pubmed_title,
+            'swapped_with': neighbour.entry.get('element_idx_start'),
+        }
 
     def _merge_pubmed_data(self, entry: dict, pubmed_record: dict):
         """

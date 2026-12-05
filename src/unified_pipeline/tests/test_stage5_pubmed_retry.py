@@ -39,6 +39,9 @@ if str(_SRC) not in sys.path:
 
 import unified_pipeline.stage_5_pubmed_enrichment as stage5  # noqa: E402
 from unified_pipeline.core.credentials import CREDENTIALS  # noqa: E402
+from unified_pipeline.doctor.lints.enrichment import (
+    lint_enrichment_failures,  # noqa: E402
+)
 from unified_pipeline.stage_5_pubmed_enrichment import (  # noqa: E402
     MIN_TITLE_WORD_OVERLAP,
     PubMedEnricher,
@@ -1677,6 +1680,121 @@ def test_equal_weak_matches_of_one_citation_both_keep_a_shared_pmid():
     enricher._release_weaker_shared_pmids()
     assert [e['enrichment_status'] for e in entries] == ['enriched', 'enriched']
     assert enricher.stats['enriched'] == 2
+
+
+# #2235: two sibling papers whose CV gives each the other's DOI (XYXIQJ
+# e502/e504, YIXQFB e2836/e2837). Each record shares 7 of 9 words with its own
+# CV title (0.78, over MIN_TITLE_WORD_OVERLAP, under _same_title) and is the
+# neighbour's title exactly.
+SIBLING_ONE = 'Heron nesting density in coastal marshes part one: survey design'
+SIBLING_TWO = 'Heron nesting density in coastal marshes part two: survey results'
+SIBLING_ONE_PMID, SIBLING_TWO_PMID = '23456781', '23456782'
+
+
+def _sibling_found(pmid, title):
+    return [_hits(pmid), _article_set(_article(pmid, title))]
+
+
+def test_neighbours_given_each_others_doi_both_render_as_the_cv_gives_them(tmp_path, monkeypatch):
+    entries = [_paper_entry(SIBLING_ONE, 10, doi='10.1000/two'),
+               _paper_entry(SIBLING_TWO, 11, doi='10.1000/one')]
+    responses = (_sibling_found(SIBLING_TWO_PMID, SIBLING_TWO)
+                 + _sibling_found(SIBLING_ONE_PMID, SIBLING_ONE))
+    results, _, enricher = _run_entries(tmp_path, monkeypatch, entries, responses)
+    first, second = results
+    assert [r['enrichment_status'] for r in results] == [stage5.SWAPPED_RECORD_STATUS] * 2
+    # A released swap is a deliberate outcome, not a failed lookup: the doctor's
+    # enrichment_failures lint must not count it.
+    assert lint_enrichment_failures({'entries': results}) == []
+    assert first['enrichment_rejected'] == {
+        'source': 'doi_search', 'pubmed_pmid': SIBLING_TWO_PMID, 'pubmed_title': SIBLING_TWO,
+        'swapped_with': 11}
+    assert second['enrichment_rejected']['swapped_with'] == 10
+    assert second['enrichment_rejected']['pubmed_pmid'] == SIBLING_ONE_PMID
+    # Back on its own CV fields: nothing PubMed merged in survives.
+    for result, title, doi, idx in ((first, SIBLING_ONE, '10.1000/two', 10),
+                                    (second, SIBLING_TWO, '10.1000/one', 11)):
+        assert result['extracted_fields'] == _paper_entry(title, idx, doi=doi)['extracted_fields']
+        assert not {'enrichment_data', 'enrichment_source', 'enriched_fields'} & result.keys()
+    assert (enricher.stats['enriched'], enricher.stats['swapped_records_released']) == (0, 2)
+
+
+def test_one_way_neighbour_title_hit_is_left_to_the_title_check(tmp_path, monkeypatch):
+    # Positive control (HVLDGS, MQZMMA, PZQJKL): the first entry holds its
+    # neighbour's paper, but the neighbour holds its own. No swap.
+    entries = [_paper_entry(SIBLING_ONE, 10, doi='10.1000/two'),
+               _paper_entry(SIBLING_TWO, 11, doi='10.1000/three')]
+    responses = (_sibling_found(SIBLING_TWO_PMID, SIBLING_TWO)
+                 + _sibling_found('23456783', SIBLING_TWO))
+    results, _, enricher = _run_entries(tmp_path, monkeypatch, entries, responses)
+    assert [r['enrichment_status'] for r in results] == ['enriched', 'enriched']
+    assert enricher.stats['swapped_records_released'] == 0
+
+
+def test_neighbour_holding_my_paper_while_i_hold_a_third_is_not_a_swap(tmp_path, monkeypatch):
+    # The second entry holds the first's paper, but the first holds a third
+    # sibling (7 of 9 words with each title): only one direction is a swap.
+    third = 'Heron nesting density in coastal marshes part three: survey methods'
+    entries = [_paper_entry(SIBLING_ONE, 10, doi='10.1000/three'),
+               _paper_entry(SIBLING_TWO, 11, doi='10.1000/one')]
+    responses = (_sibling_found('23456783', third)
+                 + _sibling_found(SIBLING_ONE_PMID, SIBLING_ONE))
+    results, _, _ = _run_entries(tmp_path, monkeypatch, entries, responses)
+    assert [r['enrichment_status'] for r in results] == ['enriched', 'enriched']
+
+
+def test_swapped_identifiers_two_entries_apart_are_not_neighbours(tmp_path, monkeypatch):
+    # The rule pairs consecutive publications only: an entry between them
+    # (here one with no identifier) keeps the pair apart.
+    between = {'element_idx_start': 11, 'taxonomy_code': 'S1', 'text': 'Garcia M. Other.',
+               'extracted_fields': {'title': 'Egret foraging in tidal flats', 'authors': 'Garcia M'}}
+    entries = [_paper_entry(SIBLING_ONE, 10, doi='10.1000/two'), between,
+               _paper_entry(SIBLING_TWO, 12, doi='10.1000/one')]
+    responses = (_sibling_found(SIBLING_TWO_PMID, SIBLING_TWO)
+                 + _sibling_found(SIBLING_ONE_PMID, SIBLING_ONE))
+    monkeypatch.setattr(PubMedEnricher, '_enrich_articles_by_title', lambda self, entries: None)
+    results, _, _ = _run_entries(tmp_path, monkeypatch, entries, responses)
+    assert [results[i]['enrichment_status'] for i in (0, 2)] == ['enriched', 'enriched']
+
+
+def test_one_paper_listed_twice_under_two_identifiers_is_not_a_swap(tmp_path, monkeypatch):
+    # Each record is the neighbour's title, but also its own entry's.
+    entries = [_paper_entry(SIBLING_ONE, 10, doi='10.1000/one'),
+               _paper_entry(SIBLING_ONE, 11, doi='10.1000/one-again')]
+    responses = (_sibling_found(SIBLING_ONE_PMID, SIBLING_ONE)
+                 + _sibling_found('23456783', SIBLING_ONE))
+    results, _, _ = _run_entries(tmp_path, monkeypatch, entries, responses)
+    assert [r['enrichment_status'] for r in results] == ['enriched', 'enriched']
+
+
+def test_entry_middle_of_two_swaps_is_released_once(tmp_path, monkeypatch):
+    # The first and last entries list one paper with one DOI (a shared PMID
+    # both keep as one citation), and the middle entry swaps with each.
+    entries = [_paper_entry(SIBLING_ONE, 10, doi='10.1000/two'),
+               _paper_entry(SIBLING_TWO, 11, doi='10.1000/one'),
+               _paper_entry(SIBLING_ONE, 12, doi='10.1000/two')]
+    responses = (_sibling_found(SIBLING_TWO_PMID, SIBLING_TWO)
+                 + _sibling_found(SIBLING_ONE_PMID, SIBLING_ONE)
+                 + _sibling_found(SIBLING_TWO_PMID, SIBLING_TWO))
+    results, _, enricher = _run_entries(tmp_path, monkeypatch, entries, responses)
+    assert [r['enrichment_status'] for r in results] == [stage5.SWAPPED_RECORD_STATUS] * 3
+    assert (enricher.stats['enriched'], enricher.stats['swapped_records_released']) == (0, 3)
+
+
+def test_a_record_already_released_for_a_shared_pmid_is_not_a_swap(tmp_path, monkeypatch):
+    # The second entry's record is the third entry's paper too, and the third
+    # names it better: the shared-PMID pass releases the second entry first,
+    # so the first and second no longer both hold a record.
+    entries = [_paper_entry(SIBLING_ONE, 10, doi='10.1000/two'),
+               _paper_entry(SIBLING_TWO, 11, doi='10.1000/one'),
+               _paper_entry(SIBLING_ONE, 12, doi='10.1000/one')]
+    responses = (_sibling_found(SIBLING_TWO_PMID, SIBLING_TWO)
+                 + _sibling_found(SIBLING_ONE_PMID, SIBLING_ONE)
+                 + _sibling_found(SIBLING_ONE_PMID, SIBLING_ONE))
+    results, _, enricher = _run_entries(tmp_path, monkeypatch, entries, responses)
+    assert [r['enrichment_status'] for r in results] == ['enriched', 'title_check_failed', 'enriched']
+    assert results[1]['enrichment_rejected']['shared_pmid_with'] == 12
+    assert enricher.stats['swapped_records_released'] == 0
 
 
 # ------------- #1598: every article without an identifier is searched by title
