@@ -821,6 +821,45 @@ def test_untitled_entry_takes_no_record_on_any_id_path(source):
     assert entry['enrichment_status'] == stage5.NO_CV_TITLE_STATUS
 
 
+def _author_record(year=2020, volume='19', authors=('Garcia M', 'Lopez J')):
+    return {**_record(year=year, volume=volume), 'authors': list(authors)}
+
+
+# An untitled entry that lists authors is checked by the rest of its
+# citation (Unit A, 2026-12-04: 5PSTCW e61, MLPBFE e106, RUPGMT e462 and
+# YIXQFB e2973 are author lists whose record is the right paper).
+@pytest.mark.parametrize('fields', [
+    {'authors': 'Lopez J, Garcia M', 'year': '2020', 'volume': '19'},
+    {'authors': 'Lopez J, Garcia M', 'year': '2020'},
+    {'authors': ['Garcia M', 'Kim S'], 'year': 2020, 'volume': '19 Suppl 1'},
+], ids=['author-year-volume', 'no-cv-volume', 'list-authors'])
+@pytest.mark.parametrize('source', ['pmid', 'doi_search'])
+def test_untitled_entry_takes_a_record_its_authors_year_and_volume_agree_with(fields, source):
+    accepted, entry = _accepts(fields, _author_record(), source)
+    assert accepted
+    assert entry['enrichment_status'] == 'enriched'
+
+
+# The split-citation tails (CKDDEG e1201, CQXGKG e198 and e448, MDQXIP e268,
+# NDXXAD e247, RGUNJV e448) list no authors; YIXQFB e3028 gives 2024 for a
+# 2025 record.
+@pytest.mark.parametrize('fields, record', [
+    ({'year': '2020', 'volume': '19', 'pages': '5085-94'}, _author_record()),
+    ({'authors': 'Lopez J, Garcia M', 'year': '2021', 'volume': '19'}, _author_record()),
+    ({'authors': 'Lopez J, Garcia M', 'year': '2020', 'volume': '20'}, _author_record()),
+    ({'authors': 'Lopez J, Garcia M', 'year': '2020', 'volume': '19'}, _author_record(volume=None)),
+    ({'authors': 'Kim S, Park H', 'year': '2020', 'volume': '19'}, _author_record()),
+    ({'authors': 'Lopez J, Garcia M', 'volume': '19'}, _author_record()),
+    ({'authors': 'Lopez J, Garcia M', 'year': '2020', 'volume': '19'}, _author_record(authors=())),
+    ({'authors': 'et al.', 'year': '2020', 'volume': '19'}, _author_record()),
+], ids=['no-authors', 'year-off-by-one', 'volume-differs', 'record-has-no-volume', 'no-shared-author',
+        'no-cv-year', 'record-has-no-authors', 'only-et-al'])
+def test_untitled_entry_is_refused_unless_its_citation_agrees(fields, record):
+    accepted, entry = _accepts(fields, record)
+    assert not accepted
+    assert entry['enrichment_status'] == stage5.NO_CV_TITLE_STATUS
+
+
 @pytest.mark.parametrize('volume, number', [
     ('19 Suppl 1', 19), (' 7', 7), (42, 42), ('Suppl 2', None), ('', None), (None, None),
     ('00', None), (0, None)])  # #2153: a placeholder, not a volume to compare
@@ -2868,14 +2907,25 @@ def test_an_empty_crossref_work_is_no_match(tmp_path, monkeypatch):
     assert match is None
 
 
-def test_untitled_entry_takes_no_crossref_record_of_its_doi(monkeypatch):
-    # No title to check the work by: no lookup, so no unchecked volume,
-    # issue and pages reach the rendered citation.
+def test_untitled_entry_with_no_authors_takes_no_crossref_record_of_its_doi(monkeypatch):
+    # No title and no authors to check the work by: no lookup, so no
+    # unchecked volume, issue and pages reach the rendered citation.
     enricher, session, _ = _make(monkeypatch, [], crossref=[_work_reply(_crossref_work())])
     entry = _paper_entry('', 10)
+    del entry['extracted_fields']['authors']
     enricher._look_up_crossref_work(entry)
     assert stage5.CROSSREF_MATCH_KEY not in entry
     assert session.calls == [] and enricher.stats['crossref_doi_lookups'] == 0
+
+
+@pytest.mark.parametrize('year, kept', [('2025', True), ('2024', False)])
+def test_untitled_author_list_keeps_a_crossref_record_only_when_it_agrees(monkeypatch, year, kept):
+    enricher, _, _ = _make(monkeypatch, [], crossref=[_work_reply(_crossref_work())])
+    entry = _paper_entry('', 10)
+    entry['extracted_fields'].update(year=year, volume='12')
+    enricher._look_up_crossref_work(entry)
+    assert (stage5.CROSSREF_MATCH_KEY in entry) is kept
+    assert enricher.stats['crossref_doi_lookups'] == 1
 
 
 def test_a_crossref_work_reply_does_not_mark_ncbi_answering(monkeypatch):
@@ -3120,14 +3170,18 @@ def test_correction_titled_record_the_cv_lists_is_accepted(monkeypatch):
     assert result['enrichment_status'] == 'enriched'
 
 
-@pytest.mark.parametrize('title', [
-    'Correction of heron wing defects by gene editing',
-    'Erratum handling in heron survey databases',
-    SHARED_TITLE,
+# The CV's title leaves the correction word out, so `cv_names_a_correction`
+# cannot accept the record and only CORRECTION_RECORD_TITLE_PATTERN decides.
+@pytest.mark.parametrize('record_title, cv_title', [
+    ('Correction of heron wing defects by gene editing', 'Heron wing defects repaired by gene editing'),
+    ('Erratum handling in heron survey databases', 'Handling records in heron survey databases'),
+    (SHARED_TITLE, SHARED_TITLE),
 ], ids=['correction-of', 'erratum-as-a-word', 'plain'])
-def test_record_that_is_not_an_erratum_is_accepted(monkeypatch, title):
-    enricher, _, _ = _make(monkeypatch, [_erratum_response(pubtypes=('Journal Article',), title=title)])
-    [result] = enricher._enrich_by_pmid([(_cited_entry(title=title), PMID)])
+def test_record_that_is_not_an_erratum_is_accepted(monkeypatch, record_title, cv_title):
+    assert not stage5.CORRECTION_RECORD_TITLE_PATTERN.match(record_title)
+    assert not stage5.cv_names_a_correction(_cited_entry(title=cv_title))
+    enricher, _, _ = _make(monkeypatch, [_erratum_response(pubtypes=('Journal Article',), title=record_title)])
+    [result] = enricher._enrich_by_pmid([(_cited_entry(title=cv_title), PMID)])
     assert result['enrichment_status'] == 'enriched'
 
 
@@ -3160,9 +3214,14 @@ def test_supplement_the_cv_itself_lists_is_accepted():
     'Vitamin D supplementation in nesting herons',
     'A heron diet supplement trial in coastal colonies',
     'Proceedings of the heron nesting symposium',
-], ids=['supplementation', 'supplement-mid-title', 'proceedings'])
+    'Safety of a probiotic supplement in nesting herons.',
+    'Safety of a probiotic supplement.',
+], ids=['supplementation', 'supplement-mid-title', 'proceedings', 'supplement-word', 'ends-in-supplement'])
 def test_paper_with_a_supplement_word_is_accepted(title):
-    accepted, _ = _accepts({'title': title}, _record(title=title), 'pmid')
+    assert not stage5.SUPPLEMENT_RECORD_TITLE_PATTERN.search(title)
+    # The CV gives another wording, so its own title is not what keeps it.
+    cv_title = f'{title.rstrip(".")} trial'
+    accepted, _ = _accepts({'title': cv_title}, _record(title=title), 'pmid')
     assert accepted
 
 

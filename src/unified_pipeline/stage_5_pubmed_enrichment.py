@@ -180,16 +180,24 @@ CORRECTION_RECORD_TITLE_PATTERN = re.compile(
 # with the floor at 0, this rule refuses exactly these five and nothing else. A CV entry
 # whose own title matches is the supplement itself (ZDOAZO e767) and keeps it.
 # Over every record title in the farm the pattern matches only these and two
-# more abstract books already refused by the title check.
+# more abstract books already refused by the title check. A title ending in
+# "supplement" counts only after a meeting word, so a paper such as "Safety of
+# a probiotic supplement." is not one (the farm's only record titles ending in
+# the word are the four "Annual Meeting Supplement." records).
 SUPPLEMENT_RECORD_TITLE_PATTERN = re.compile(
-    r'\bsupplement\W*$|^\W*abstracts?\s+(?:from|of)\b|\babstract\s+book\b'
+    r'\b(?:meeting|congress|conference|symposium|abstracts?)\s+supplement\W*$'
+    r'|^\W*abstracts?\s+(?:from|of)\b|\babstract\s+book\b'
     r'|\b(?:meeting|congress|conference|symposium)\s+abstracts?\b', re.I)
 SUPPLEMENT_RECORD_STATUS = 'resolved_to_meeting_supplement'
-# An entry with no title of its own: no title check can run, so no record is
-# taken for it (Unit A, 2026-12-04: 11 such records were accepted with no
-# check, in 9 runs, and none of their titles is in the CV's line; 6 of those
-# lines are the tail of a citation split across entries, 5 an author list
-# with no title). The CV's own fields render. Not a *_failed status.
+# An entry with no title of its own: no title check can run, so a record is
+# taken for it only when the rest of its citation agrees with the record
+# (`untitled_citation_agrees_with_record`). Unit A, 2026-12-04: 11 such
+# records were accepted with no check, in 9 runs. 6 of those CV lines are the
+# tail of a citation split across entries, with no authors, and printed the
+# neighbouring entry's paper a second time; these are refused. 5 are an
+# author list with no title, and the record is the right paper; 4 agree on
+# author and year and are kept. YIXQFB e3028 gives 2024 for a 2025 record and
+# is refused. The CV's own fields render. Not a *_failed status.
 NO_CV_TITLE_STATUS = 'no_cv_title_to_check'
 # The stats counter each refusal of a record for what it is adds to, so the
 # bare-PMCID retry can take back the one it overrides.
@@ -869,6 +877,23 @@ def cv_year_is(cv_year: str | int | None, pubmed_year: int | None) -> bool:
 def cv_title(fields: dict) -> str:
     """The title an entry is matched to PubMed by."""
     return fields.get('title') or fields.get('chapter_title') or ''
+
+
+def untitled_citation_agrees_with_record(fields: dict, record: dict) -> bool:
+    """Whether an entry with no title can still be checked against the
+    record by the rest of its citation (`NO_CV_TITLE_STATUS`): the CV lists
+    authors, one of the record's author surnames is among them
+    (`shares_an_author`), the CV's year is the record's (`cv_year_is`; a CV
+    with no year does not agree), and the CV's volume, when it gives one, is
+    the record's (`volume_number`). A year that differs refuses, even by one:
+    with no title, year and authors are the only check that the identifier
+    is the CV's paper."""
+    cv_authors = fields.get('authors')
+    cv_volume = volume_number(fields.get('volume'))
+    return (bool(_cv_author_names(cv_authors))
+            and shares_an_author(cv_authors, record.get('authors') or [])
+            and cv_year_is(fields.get('year'), record.get('year'))
+            and (cv_volume is None or cv_volume == volume_number(record.get('volume'))))
 
 
 # A title-search hit whose title only CONTAINS the CV's scores 1.0 against the
@@ -1859,10 +1884,13 @@ class PubMedEnricher:
         """Keep Crossref's record of the entry's own DOI when its title is the
         CV's under the identifier paths' guard: MIN_TITLE_WORD_OVERLAP, and no
         year-and-volume contradiction (#1696). An entry with no title takes
-        no record (`NO_CV_TITLE_STATUS`). A DOI Crossref does not know (404)
-        is not an error."""
+        the record only when its authors, year and volume agree with it
+        (`untitled_citation_agrees_with_record`), and is not looked up when
+        it lists no authors. A DOI Crossref does not know (404) is not an
+        error."""
         fields = entry.get('extracted_fields') or {}
-        if not cv_title(fields):
+        untitled = not cv_title(fields)
+        if untitled and not _cv_author_names(fields.get('authors')):
             return
         doi = self._clean_doi(fields.get('doi'))
         self.stats['crossref_doi_lookups'] += 1
@@ -1881,8 +1909,10 @@ class PubMedEnricher:
             time.sleep(RATE_LIMIT_DELAY)
         record = crossref_record(item)
         overlap = title_word_overlap(cv_title(fields), [record['title'], record['vernacular_title'] or ''])
-        if not record['doi'] or overlap is not None and (overlap < MIN_TITLE_WORD_OVERLAP
-                                    or self._contradicted_on_an_id_path(fields, record, CROSSREF_MATCH_BY_CV_DOI)):
+        if (not record['doi'] or untitled and not untitled_citation_agrees_with_record(fields, record)
+                or overlap is not None and (overlap < MIN_TITLE_WORD_OVERLAP
+                                            or self._contradicted_on_an_id_path(fields, record,
+                                                                                CROSSREF_MATCH_BY_CV_DOI))):
             return
         self._keep_crossref_match(entry, record, CROSSREF_MATCH_BY_CV_DOI)
 
@@ -2384,13 +2414,14 @@ class PubMedEnricher:
         """Merge the record into the entry unless its title names a different
         paper (#1043): a wrong PMID/PMCID/DOI in the CV, or two entries'
         PMIDs swapped, otherwise replaces the citation with an unrelated one.
-        An entry with no title of its own takes no record, since nothing can
-        check it (`NO_CV_TITLE_STATUS`). A rejected entry keeps its
+        An entry with no title of its own takes the record only when its
+        authors, year and volume agree with it (`NO_CV_TITLE_STATUS`,
+        `untitled_citation_agrees_with_record`). A rejected entry keeps its
         CV-extracted fields; the rejected record is kept under
         `enrichment_rejected` for audit."""
         fields = entry.get('extracted_fields') or {}
         source_title = cv_title(fields)
-        if not source_title:
+        if not source_title and not untitled_citation_agrees_with_record(fields, pubmed_record):
             self._refuse_item(entry, source, pubmed_record, NO_CV_TITLE_STATUS)
             return False
         overlap = title_word_overlap(
@@ -2464,8 +2495,8 @@ class PubMedEnricher:
     def _refuse_item(self, entry: dict, source: str, pubmed_record: dict, status: str) -> None:
         """Leave an entry on its own fields when its record is not the item
         the CV lists (a `REFUSAL_COUNTERS` status: an erratum the CV does not
-        name, #2153; a whole meeting supplement; or any record, for an entry
-        with no title to check it by), with that record kept under
+        name, #2153; a whole meeting supplement; or a record that an entry
+        with no title cannot be checked against), with that record kept under
         `enrichment_rejected` for audit."""
         entry['enrichment_status'] = status
         entry['enrichment_rejected'] = {
