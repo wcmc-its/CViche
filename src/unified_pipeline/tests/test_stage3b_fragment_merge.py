@@ -1,7 +1,8 @@
 """Tests for `stage3b/fragment_merge.py` (#1256): a tagged fragment's text
 joins the entry it belongs to, except a label, an organisation sub-heading
 over coded records, a numbered item, a sibling's repeated field, or a parent
-the model attached from both sides.
+the model attached from both sides. Of those, a numbered head joins the
+record after it, and the other record lines are released to stage 4 (#2236).
 
 Fixtures are synthetic: shapes from the corpus runs the module docstring
 names, with invented text.
@@ -16,6 +17,8 @@ if str(_SRC) not in sys.path:
 
 from unified_pipeline.stage3b.fragment_merge import (  # noqa: E402
     MERGED_FLAG,
+    MODEL_PARENT_FIELD,
+    RELEASED_FIELD,
     SKIP_BOTH_SIDES,
     SKIP_LABEL,
     SKIP_LIST_ITEM,
@@ -179,29 +182,104 @@ def test_an_organisation_line_joins_an_unclassified_parent():
 
 
 def test_a_numbered_item_is_not_glued_to_the_next():
-    """RWBQKF 94: item 1 is a record of its own, not a piece of item 2."""
+    """RWBQKF 94: item 1 is a record of its own, not a piece of item 2, so
+    stage 4 gets it as its own entry (#2236)."""
     entries = [
         _fragment("1. Collaboration with colleagues", 1, "K2"),
         _entry("2. Teaching activities", "K2"),
     ]
-    merge_fragment_text(entries)
+    _, stats = merge_fragment_text(entries)
     assert entries[1]["text"] == "2. Teaching activities"
-    assert entries[0][SKIPPED_FIELD] == SKIP_LIST_ITEM
+    assert entries[0]["is_fragment"] is False
+    assert entries[0][RELEASED_FIELD] == SKIP_LIST_ITEM
+    assert SKIPPED_FIELD not in entries[0]
+    assert stats["fragments_released"] == {SKIP_LIST_ITEM: 1}
+    assert stats["fragments_not_merged"] == {}
+
+
+def test_a_numbered_head_joins_the_unnumbered_record_after_it():
+    """U2MUQ5 807: the number and first authors of a citation the next,
+    un-numbered entry finishes."""
+    entries = [
+        _entry("60. Doe J, Roe R: An earlier abstract", "S8"),
+        _fragment("61. Example A, Sample B,", 2, "T"),
+        _entry("Other C, Person D: A multi-site case series", "T"),
+    ]
+    _, stats = merge_fragment_text(entries)
+    assert entries[2]["text"] == (
+        "61. Example A, Sample B, Other C, Person D: A multi-site case series"
+    )
+    assert entries[1]["is_fragment"] is True and entries[1][MERGED_FLAG] is True
+    assert entries[1]["fragment_of"] == 2 and entries[1][MODEL_PARENT_FIELD] == 2
+    assert stats["list_heads_joined_to_next"] == 1
+    assert stats["fragments_not_merged"] == {}
+
+
+def test_a_numbered_head_tagged_previous_still_joins_the_record_after_it():
+    """U2MUQ5 1007: the model pointed the authors back at item 88; they head
+    the title that follows. The doctor's check then finds them in place."""
+    entries = [
+        _entry("88. Doe J, Roe R\tAn earlier abstract", "S8"),
+        _fragment("89.  Example A, Sample B", 0, "S8"),
+        _entry("A later abstract title\tExample Congress", "S8"),
+    ]
+    merge_fragment_text(entries)
+    assert entries[0]["text"] == "88. Doe J, Roe R\tAn earlier abstract"
+    assert entries[2]["text"].startswith("89.  Example A, Sample B A later abstract")
+    assert entries[1]["fragment_of"] == 2 and entries[1][MODEL_PARENT_FIELD] == 0
+    assert fragment_text_in_parent(entries, 1) is True
+
+
+def test_a_numbered_line_heads_no_record_across_a_section_or_into_a_dropped_entry():
+    """The next entry must be one stage 4 extracts, in the same section."""
+    other_section = [
+        _fragment("3. Example A, Sample B", 1, "S8"),
+        _entry("Example title", "S8", hierarchy=["POSTERS"]),
+    ]
+    duplicate = [
+        _fragment("3. Example A, Sample B", 1, "S8"),
+        _entry("Example title", "S8", is_duplicate=True),
+    ]
+    last = [_entry("2. Example title", "S8"), _fragment("3. Example A", 0, "S8")]
+    next_fragment = [
+        _fragment("3. Example A", 1, "S8"),
+        _fragment("Example B", 2, "S8"),
+        _entry("Example title", "S8"),
+    ]
+    for entries, idx in ((other_section, 0), (duplicate, 0), (last, 1), (next_fragment, 0)):
+        merge_fragment_text(entries)
+        assert entries[idx][RELEASED_FIELD] == SKIP_LIST_ITEM, entries
+        assert MODEL_PARENT_FIELD not in entries[idx]
 
 
 def test_a_field_label_the_parent_already_has_is_a_sibling_record():
-    """RBHRFR 468: a second 'Current position:' is the next mentee's."""
+    """RBHRFR 468: a second 'Current position:' is the next mentee's, so it
+    is released to stage 4 rather than glued to the wrong mentee (#2236)."""
     entries = [
         _entry("Current position: Instructor, Example College 2018", "N3B"),
         _fragment("Current position: Fellow, Example Hospital", 0, "N3B"),
     ]
-    merge_fragment_text(entries)
+    _, stats = merge_fragment_text(entries)
     assert entries[0]["text"] == "Current position: Instructor, Example College 2018"
-    assert entries[1][SKIPPED_FIELD] == SKIP_REPEATED_FIELD
+    assert entries[1]["is_fragment"] is False
+    assert entries[1][RELEASED_FIELD] == SKIP_REPEATED_FIELD
+    assert stats["fragments_released"] == {SKIP_REPEATED_FIELD: 1}
+
+
+def test_a_url_scheme_is_not_a_repeated_field_label():
+    """TMQETQ 330: a link after a citation that holds another link joins it."""
+    entries = [
+        _entry("https://example.org/1\tDoe J. An example article. J Ex. 2020", "S2"),
+        _fragment("https://example.org/article/2", 0, "S2"),
+    ]
+    merge_fragment_text(entries)
+    assert entries[0]["text"].endswith("J Ex. 2020 https://example.org/article/2")
+    assert entries[1][MERGED_FLAG] is True
 
 
 def test_a_parent_claimed_from_both_sides_takes_neither():
-    """WWSEWY 539/543: posters follow their date lines, so one side is wrong."""
+    """WWSEWY 539/543: posters follow their date lines, so one side is wrong.
+    Both lines are released, neither glued (#2236)."""
     entries = [
         _fragment("May 1-3, 2003, Springfield", 1, "S8"),
         _entry("Poster titled: An Example", "S8"),
@@ -209,7 +287,177 @@ def test_a_parent_claimed_from_both_sides_takes_neither():
     ]
     _, stats = merge_fragment_text(entries)
     assert entries[1]["text"] == "Poster titled: An Example"
-    assert stats["fragments_not_merged"] == {SKIP_BOTH_SIDES: 2}
+    assert [e["is_fragment"] for e in (entries[0], entries[2])] == [False, False]
+    assert stats["fragments_released"] == {SKIP_BOTH_SIDES: 2}
+    assert stats["fragments_not_merged"] == {}
+
+
+def test_a_line_a_record_already_holds_is_not_released():
+    """WWSEWY 543: the next poster restates the date line, so a released copy
+    would print it twice; it stays a skipped fragment."""
+    entries = [
+        _fragment("May 1-3, 2003, Springfield", 1, "S8"),
+        _entry("Poster titled: An Example", "S8"),
+        _fragment("May 9-12, 2003 Shelbyville", 1, "S8"),
+        _entry("May 9-12, 2003 Shelbyville Poster titled: Another", "S8"),
+    ]
+    _, stats = merge_fragment_text(entries)
+    assert entries[0][RELEASED_FIELD] == SKIP_BOTH_SIDES
+    assert entries[2]["is_fragment"] is True and RELEASED_FIELD not in entries[2]
+    assert entries[2][SKIPPED_FIELD] == SKIP_BOTH_SIDES
+    assert stats["fragments_released"] == {SKIP_BOTH_SIDES: 1}
+    assert stats["fragments_not_merged"] == {SKIP_BOTH_SIDES: 1}
+    # The released line still claims its side: a replay (or the doctor's
+    # merge_skip_reason) does not glue the kept-out line to the poster.
+    assert merge_skip_reason(entries, 2) == SKIP_BOTH_SIDES
+    merge_fragment_text(entries)
+    assert entries[1]["text"] == "Poster titled: An Example"
+
+
+def test_a_released_line_claims_only_its_own_parent():
+    """A line released from poster 1 does not make poster 2 look claimed from
+    both sides, so poster 2's own date line still joins it."""
+    entries = [
+        _entry("May 1-3, 2003", "S8", fragment_of=1, **{RELEASED_FIELD: SKIP_BOTH_SIDES}),
+        _entry("Poster titled: One", "S8"),
+        _entry("Poster titled: Two", "S8"),
+        _fragment("June 2-4, 2004, Springfield", 2, "S8"),
+    ]
+    assert merge_skip_reason(entries, 3) is None
+
+
+def test_a_line_only_a_dropped_entry_holds_is_still_released():
+    """A duplicate or another fragment does not reach stage 4, so its copy of
+    the text is no copy: the line is released."""
+    entries = [
+        _entry("Current position: Instructor, Example College 2018", "N3B"),
+        _fragment("Current position: Fellow, Example Hospital", 0, "N3B"),
+        _entry("Current position: Fellow, Example Hospital", "N3B", is_duplicate=True),
+    ]
+    merge_fragment_text(entries)
+    assert entries[1][RELEASED_FIELD] == SKIP_REPEATED_FIELD
+
+
+def test_a_dated_title_the_reasoning_calls_a_header_still_merges():
+    """EHMQSQ 183: a teaching title with its years, called 'a header or title'."""
+    entries = [
+        _fragment(
+            "Example Club & Case Conference: Peer Review      2022, 2024",
+            1,
+            reasoning="This fragment appears to be a header or title for the next entry",
+        ),
+        _entry("Presenter. Led a case-based discussion."),
+    ]
+    _, stats = merge_fragment_text(entries)
+    assert entries[1]["text"].startswith("Example Club & Case Conference")
+    assert entries[1]["text"].endswith("2022, 2024 Presenter. Led a case-based discussion.")
+    assert stats["fragments_merged"] == 1
+
+
+def test_a_header_row_with_dates_on_their_own_line_stays_a_label():
+    """ZXVGAC 18: column names on one line, a date range on the next; and a
+    bare year divider. Neither line has a year beside three title words."""
+    for text in (
+        "Course | Site, town and region | Years held\n09/2011 - 12/2011",
+        "2007",
+        "Fall 2019",
+    ):
+        entries = [
+            _fragment(text, 1, reasoning="a column header row"),
+            _entry("Course in Example Studies | Example University | 2022"),
+        ]
+        merge_fragment_text(entries)
+        assert entries[0][SKIPPED_FIELD] == SKIP_LABEL, text
+        assert entries[1]["text"] == "Course in Example Studies | Example University | 2022"
+
+
+def _merge_header_reasoned(text):
+    """Merge `text` as a fragment the reasoning calls a header, before a record."""
+    entries = [
+        _fragment(text, 1, reasoning="a header for the next entry"),
+        _entry("Presenter. Led a discussion."),
+    ]
+    merge_fragment_text(entries)
+    return entries
+
+
+def test_a_dated_line_needs_three_title_words_to_be_a_title():
+    """MIN_TITLE_WORDS is 3: two words beside a year stay a label, three merge."""
+    two = _merge_header_reasoned("Spring Retreat 2019")
+    assert two[0][SKIPPED_FIELD] == SKIP_LABEL
+    assert two[1]["text"] == "Presenter. Led a discussion."
+    three = _merge_header_reasoned("Spring Retreat Talk 2019")
+    assert MERGED_FLAG in three[0] and SKIPPED_FIELD not in three[0]
+    assert three[1]["text"] == "Spring Retreat Talk 2019 Presenter. Led a discussion."
+
+
+def test_a_title_word_has_three_letters_or_more():
+    """One- and two-letter words do not count; three- and four-letter ones do."""
+    short = _merge_header_reasoned("Ward Rota of an A 2019")
+    assert short[0][SKIPPED_FIELD] == SKIP_LABEL
+    counted = _merge_header_reasoned("Lab Day Tour 2019")
+    assert counted[0][MERGED_FLAG] is True
+    assert counted[1]["text"].startswith("Lab Day Tour 2019 ")
+
+
+def test_digits_that_are_no_year_do_not_make_a_dated_title():
+    """Only 19xx or 20xx is a year: a room number or a code beside title
+    words leaves the line a label."""
+    for number in ("5", "12", "195", "3150", "201234"):
+        entries = _merge_header_reasoned(f"Ward Rota Plan {number}")
+        assert entries[0][SKIPPED_FIELD] == SKIP_LABEL, number
+        assert entries[1]["text"] == "Presenter. Led a discussion.", number
+
+
+def test_one_dated_title_line_is_enough_among_several():
+    """A fragment is a dated title when any one of its lines is, even if the
+    others are not."""
+    entries = _merge_header_reasoned("Example Seminar Series Talk 2021\nRoom B")
+    assert entries[0][MERGED_FLAG] is True
+    assert entries[1]["text"].startswith("Example Seminar Series Talk 2021\nRoom B ")
+
+
+def test_a_line_released_for_another_reason_claims_no_side():
+    """Only a line released because both sides claimed its parent keeps
+    claiming a side; a released list item or repeated label does not, so the
+    parent's own fragment on the other side still joins it."""
+    for reason in (SKIP_LIST_ITEM, SKIP_REPEATED_FIELD):
+        entries = [
+            _entry("7. Example item", "S8", fragment_of=1, **{RELEASED_FIELD: reason}),
+            _entry("Poster titled: One", "S8"),
+            _fragment("June 2-4, 2004, Springfield", 1, "S8"),
+        ]
+        assert merge_skip_reason(entries, 2) is None, reason
+
+
+def test_an_empty_line_is_held_by_no_record():
+    """An empty string is inside every text, so emptiness is checked first:
+    a blank fragment of a parent claimed from both sides is released, not
+    kept out as a copy of some record."""
+    entries = [
+        _fragment("   ", 1, "S8"),
+        _entry("Poster titled: An Example", "S8"),
+        _fragment("May 9-12, 2003 Shelbyville", 1, "S8"),
+    ]
+    _, stats = merge_fragment_text(entries)
+    assert entries[0]["is_fragment"] is False
+    assert entries[0][RELEASED_FIELD] == SKIP_BOTH_SIDES
+    assert stats["fragments_released"] == {SKIP_BOTH_SIDES: 2}
+    assert stats["fragments_not_merged"] == {}
+
+
+def test_a_replay_over_joined_and_released_output_changes_nothing():
+    entries = [
+        _fragment("61. Example A, Sample B,", 1, "T"),
+        _entry("Other C: A case series", "T"),
+        _entry("Current position: Instructor, Example College 2018", "N3B"),
+        _fragment("Current position: Fellow, Example Hospital", 2, "N3B"),
+    ]
+    merge_fragment_text(entries)
+    before = [dict(e) for e in entries]
+    _, stats = merge_fragment_text(entries)
+    assert entries == before
+    assert stats["fragments_released"] == {} and stats["list_heads_joined_to_next"] == 0
 
 
 def test_a_fragment_already_merged_does_not_block_the_other_side():
@@ -315,3 +563,21 @@ def test_stage4_input_holds_the_fragment_once_and_no_stamp_moves():
         e.get("context_heading") for e in before
     ]
     assert sum("Springfield" in e["text"] for e in kept) == 1
+
+
+def test_stage4_input_holds_a_released_line_as_its_own_entry():
+    """Stage 4's filter is unchanged: a released line passes it because it is
+    no longer a fragment, and the record it was attached to is untouched."""
+    entries = [
+        _entry("Current position: Instructor, Example College 2018", "N3B"),
+        _fragment("Current position: Fellow, Example Hospital", 0, "N3B"),
+    ]
+    merge_fragment_text(entries)
+    kept = [
+        e for e in stamp_context_headings(entries)
+        if not e.get("is_fragment") and not e.get("is_duplicate")
+    ]
+    assert [e["text"] for e in kept] == [
+        "Current position: Instructor, Example College 2018",
+        "Current position: Fellow, Example Hospital",
+    ]
