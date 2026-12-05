@@ -439,7 +439,7 @@ API_KEY_INVALID_BODY = b'{"error":"API key invalid"}'
 
 
 def _doi_entry():
-    return {'extracted_fields': {'doi': DOI}}
+    return {'extracted_fields': {'doi': DOI, 'title': 'A test article'}}
 
 
 def test_empty_idlist_stays_doi_not_in_pubmed(monkeypatch, caplog):
@@ -649,10 +649,30 @@ def test_translated_title_matches_through_vernacular_title(monkeypatch):
     assert result['enrichment_status'] == 'enriched'
 
 
-def test_untitled_source_skips_the_gate(monkeypatch):
+def test_untitled_source_takes_no_record(monkeypatch):
+    # Unit A (2026-12-04): 11 records accepted for untitled entries with no
+    # check, none of whose titles is in the CV's line. The CV's own renders.
     enricher, _, _ = _make(monkeypatch, [FakeResponse(200, content=PUBMED_XML)])
     [result] = enricher._enrich_by_pmid([({'extracted_fields': {'pmid': PMID}}, PMID)])
-    assert result['enrichment_status'] == 'enriched'
+    assert result['enrichment_status'] == stage5.NO_CV_TITLE_STATUS
+    assert 'enrichment_data' not in result
+    assert result['enrichment_rejected'] == {
+        'source': 'pmid', 'pubmed_pmid': PMID, 'pubmed_title': 'A Test Article',
+        'publication_types': []}
+    assert (enricher.stats['untitled_entries_rejected'], enricher.stats['enriched'],
+            enricher.stats['failed_lookups'], enricher.stats['title_mismatches']) == (1, 0, 0, 0)
+    assert not result['enrichment_status'].endswith('_failed')  # not a doctor enrichment failure
+
+
+def test_untitled_entry_refused_by_doi_does_not_store_the_discovered_pmid(monkeypatch):
+    enricher, _, _ = _make(monkeypatch, [
+        FakeResponse(200, json_data=ESEARCH_JSON),
+        FakeResponse(200, content=PUBMED_XML),
+    ])
+    [result] = enricher._enrich_by_doi([({'extracted_fields': {'doi': DOI, 'year': '2020'}}, DOI)])
+    assert result['enrichment_status'] == stage5.NO_CV_TITLE_STATUS
+    assert result['enrichment_rejected']['source'] == 'doi_search'
+    assert 'pmid' not in result['extracted_fields']
 
 
 def test_chapter_title_is_compared_when_there_is_no_title(monkeypatch):
@@ -794,9 +814,11 @@ def test_same_title_through_the_vernacular_title_is_kept():
     assert accepted
 
 
-def test_untitled_entry_still_skips_the_gate():
-    accepted, _ = _accepts({'year': '2021', 'volume': '20'}, _record())
-    assert accepted
+@pytest.mark.parametrize('source', ['pmid', 'pmcid_conversion', 'doi_search', 'pmcid_as_pmid'])
+def test_untitled_entry_takes_no_record_on_any_id_path(source):
+    accepted, entry = _accepts({'year': '2020', 'volume': '19'}, _record(), source)
+    assert not accepted
+    assert entry['enrichment_status'] == stage5.NO_CV_TITLE_STATUS
 
 
 @pytest.mark.parametrize('volume, number', [
@@ -1234,13 +1256,13 @@ def test_accepted_status_shapes_still_count():
 def test_untitled_entry_is_not_treated_as_in_press(tmp_path, monkeypatch):
     # Without a title, a letter titled 'Re: ... Eur Urol. In press.' cannot be
     # told from a status, and there is nothing to search by anyway.
-    # The entry has a PMID, so the ID path enriches it; only the in-press
-    # note, year and recode are withheld.
+    # The entry has a PMID, but with no title the ID path takes no record
+    # (NO_CV_TITLE_STATUS); the in-press note, year and recode stay withheld.
     entry = _inpress_entry(text='Doe J. Re: Smith A. A trial. Eur Urol. In press. PMID: 12345678')
     entry['extracted_fields'].update(title='', pmid=PMID)
     result, _, _ = _run_stage5(tmp_path, monkeypatch, entry,
                                [FakeResponse(200, content=_published_xml())])
-    assert result['enrichment_status'] == 'enriched'
+    assert result['enrichment_status'] == stage5.NO_CV_TITLE_STATUS
     assert result['taxonomy_code'] == 'S7'
     assert 'in_press_note' not in result
 
@@ -1551,7 +1573,8 @@ def test_untitled_entry_sharing_a_pmid_is_left_alone(tmp_path, monkeypatch):
     untitled = _paper_entry('', 11)
     results, _, _ = _run_entries(tmp_path, monkeypatch, [_paper_entry(SHARED_TITLE, 10), untitled],
                                  _doi_found() * 2)
-    assert [r['enrichment_status'] for r in results] == ['enriched', 'enriched']
+    assert [r['enrichment_status'] for r in results] == ['enriched', stage5.NO_CV_TITLE_STATUS]
+    assert 'shared_pmid_with' not in results[1]['enrichment_rejected']
 
 
 def test_a_pmid_held_in_another_document_is_not_shared(tmp_path, monkeypatch):
@@ -2845,6 +2868,16 @@ def test_an_empty_crossref_work_is_no_match(tmp_path, monkeypatch):
     assert match is None
 
 
+def test_untitled_entry_takes_no_crossref_record_of_its_doi(monkeypatch):
+    # No title to check the work by: no lookup, so no unchecked volume,
+    # issue and pages reach the rendered citation.
+    enricher, session, _ = _make(monkeypatch, [], crossref=[_work_reply(_crossref_work())])
+    entry = _paper_entry('', 10)
+    enricher._look_up_crossref_work(entry)
+    assert stage5.CROSSREF_MATCH_KEY not in entry
+    assert session.calls == [] and enricher.stats['crossref_doi_lookups'] == 0
+
+
 def test_a_crossref_work_reply_does_not_mark_ncbi_answering(monkeypatch):
     enricher, _, _ = _make(monkeypatch, [], crossref=[_work_reply(_crossref_work())])
     entry = _paper_entry(SHARED_TITLE, 10)
@@ -3069,10 +3102,77 @@ def test_erratum_the_cv_itself_lists_is_accepted(monkeypatch, entry):
     assert result['enrichment_data']['pubmed_title'] == ERRATUM_TITLE
 
 
-def test_record_that_is_not_an_erratum_is_accepted_whatever_its_title(monkeypatch):
-    enricher, _, _ = _make(monkeypatch, [_erratum_response(pubtypes=('Journal Article',))])
+@pytest.mark.parametrize('title', [
+    ERRATUM_TITLE, f'Correction: {SHARED_TITLE}', f'Author Correction: {SHARED_TITLE}',
+    f'Erratum. {SHARED_TITLE}', f'[Corrigendum] {SHARED_TITLE}', f'Corrigendum to "{SHARED_TITLE}"',
+], ids=['correction-to', 'correction-colon', 'author-correction', 'erratum-stop', 'corrigendum-bracket',
+        'corrigendum-to'])
+def test_correction_titled_record_of_another_type_is_still_an_erratum(monkeypatch, title):
+    enricher, _, _ = _make(monkeypatch, [_erratum_response(pubtypes=('Journal Article',), title=title)])
     [result] = enricher._enrich_by_pmid([(_cited_entry(), PMID)])
+    assert result['enrichment_status'] == stage5.ERRATUM_RECORD_STATUS
+    assert 'enrichment_data' not in result
+
+
+def test_correction_titled_record_the_cv_lists_is_accepted(monkeypatch):
+    enricher, _, _ = _make(monkeypatch, [_erratum_response(pubtypes=('Journal Article',))])
+    [result] = enricher._enrich_by_pmid([(_cited_entry(title=ERRATUM_TITLE), PMID)])
     assert result['enrichment_status'] == 'enriched'
+
+
+@pytest.mark.parametrize('title', [
+    'Correction of heron wing defects by gene editing',
+    'Erratum handling in heron survey databases',
+    SHARED_TITLE,
+], ids=['correction-of', 'erratum-as-a-word', 'plain'])
+def test_record_that_is_not_an_erratum_is_accepted(monkeypatch, title):
+    enricher, _, _ = _make(monkeypatch, [_erratum_response(pubtypes=('Journal Article',), title=title)])
+    [result] = enricher._enrich_by_pmid([(_cited_entry(title=title), PMID)])
+    assert result['enrichment_status'] == 'enriched'
+
+
+# ---- A meeting-supplement record: the DOI of one abstract resolves to the
+# whole supplement (Unit A, 2026-12-04: 1VU8FQ e224 and three more printed
+# "2019 Annual Meeting Supplement." over the CV's abstract). Synthetic titles
+# that clear the overlap floor, so only the supplement rule can refuse them.
+@pytest.mark.parametrize('record_title, cv_title', [
+    ('2019 Annual Meeting Supplement.', 'Heron nesting reported at the 2019 annual meeting'),
+    ('Abstracts from the 2019 Heron Society Annual Meeting', 'Heron society nesting survey'),
+    ('Heron Society Congress Abstracts', 'Heron society survey of nesting'),
+    ('Heron Society 2019 abstract book', 'Heron society survey of nesting'),
+], ids=['supplement', 'abstracts-from', 'congress-abstracts', 'abstract-book'])
+def test_supplement_record_is_refused_for_an_abstract(record_title, cv_title):
+    assert title_word_overlap(cv_title, [record_title]) >= MIN_TITLE_WORD_OVERLAP
+    accepted, entry = _accepts({'title': cv_title}, _record(title=record_title), 'doi_search')
+    assert not accepted
+    assert entry['enrichment_status'] == stage5.SUPPLEMENT_RECORD_STATUS
+    assert entry['enrichment_rejected']['pubmed_title'] == record_title
+
+
+def test_supplement_the_cv_itself_lists_is_accepted():
+    # ZDOAZO e767: the CV lists the abstract book itself.
+    title = 'Abstracts of the Heron Society 56th Annual Meeting'
+    accepted, _ = _accepts({'title': title}, _record(title=title), 'pmid')
+    assert accepted
+
+
+@pytest.mark.parametrize('title', [
+    'Vitamin D supplementation in nesting herons',
+    'A heron diet supplement trial in coastal colonies',
+    'Proceedings of the heron nesting symposium',
+], ids=['supplementation', 'supplement-mid-title', 'proceedings'])
+def test_paper_with_a_supplement_word_is_accepted(title):
+    accepted, _ = _accepts({'title': title}, _record(title=title), 'pmid')
+    assert accepted
+
+
+def test_bare_pmcid_retry_landing_on_an_untitled_refusal_is_not_counted(monkeypatch):
+    enricher, _, _ = _make(monkeypatch, [_idconv_error_response(), FakeResponse(200, content=PUBMED_XML)])
+    entry = {'extracted_fields': {'pmcid': BARE_PMID}}
+    [result] = enricher._enrich_by_pmcid([(entry, f'PMC{BARE_PMID}')])
+    assert result['enrichment_status'] == 'pmcid_not_found'
+    assert 'enrichment_rejected' not in result
+    assert (enricher.stats['untitled_entries_rejected'], enricher.stats['failed_lookups']) == (0, 1)
 
 
 @pytest.mark.parametrize('text', [
