@@ -862,13 +862,11 @@ def _stage_4_5(ctx: PipelineContext) -> StageResult:
     logger.info("")
     logger.info("Stage 4.5 Complete")
     logger.info("  Output: %s", output_path)
-    logger.info("  Method: %s", info.get('method', 'unknown'))
-    logger.info("  M1 Score: %.2f", info.get('m1_score', 0))
+    logger.info("  Method: %s", info.get('generation_method', 'unknown'))
     logger.info("  Summary length: %s chars", info.get('summary_length', 0))
     return StageResult(stage='4.5', output_file=str(output_path),
                        cost=data.get('total_cost', 0.0),
-                       stats={'method': info.get('method', 'unknown'),
-                              'm1_score': info.get('m1_score', 0),
+                       stats={'method': info.get('generation_method', 'unknown'),
                               'summary_length': info.get('summary_length', 0)})
 
 
