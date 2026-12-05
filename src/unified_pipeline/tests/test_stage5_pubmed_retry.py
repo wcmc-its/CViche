@@ -39,6 +39,9 @@ if str(_SRC) not in sys.path:
 
 import unified_pipeline.stage_5_pubmed_enrichment as stage5  # noqa: E402
 from unified_pipeline.core.credentials import CREDENTIALS  # noqa: E402
+from unified_pipeline.doctor.lints.enrichment import (
+    lint_enrichment_failures,  # noqa: E402
+)
 from unified_pipeline.stage_5_pubmed_enrichment import (  # noqa: E402
     MIN_TITLE_WORD_OVERLAP,
     PubMedEnricher,
@@ -1700,6 +1703,9 @@ def test_neighbours_given_each_others_doi_both_render_as_the_cv_gives_them(tmp_p
     results, _, enricher = _run_entries(tmp_path, monkeypatch, entries, responses)
     first, second = results
     assert [r['enrichment_status'] for r in results] == [stage5.SWAPPED_RECORD_STATUS] * 2
+    # A released swap is a deliberate outcome, not a failed lookup: the doctor's
+    # enrichment_failures lint must not count it.
+    assert lint_enrichment_failures({'entries': results}) == []
     assert first['enrichment_rejected'] == {
         'source': 'doi_search', 'pubmed_pmid': SIBLING_TWO_PMID, 'pubmed_title': SIBLING_TWO,
         'swapped_with': 11}
