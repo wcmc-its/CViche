@@ -384,13 +384,14 @@ def test_run_survives_partial_failure_and_reports_stats(monkeypatch, tmp_path):
 
 def test_run_totals_the_cut_off_calls_of_every_group(monkeypatch, tmp_path):
     """#2241: each group's cut-off classification call is split in half, and
-    the run's stats sum the cut-off calls over the groups."""
+    the run's stats sum the cut-off calls over the groups. One membership is
+    still cut off alone, so the run also counts one truncated entry."""
     from unified_pipeline.llm.bedrock import LLMTruncatedError
 
     def cut_off_above_one(**kwargs):
         user = kwargs["messages"][1]["content"]
         indices = [int(i) for i in re.findall(r"^\[(\d+)\]", user, re.MULTILINE)]
-        if len(indices) > 1:
+        if len(indices) > 1 or "Example Society" in user:
             raise LLMTruncatedError("cut", stop_reason="max_tokens", result={
                 "content": "{", "prompt_tokens": 10, "completion_tokens": 10, "cost": 0.002,
                 "model": "test-model", "finish_reason": "length"})
@@ -409,8 +410,10 @@ def test_run_totals_the_cut_off_calls_of_every_group(monkeypatch, tmp_path):
 
     output = json.loads(Path(result["output_path"]).read_text(encoding="utf-8"))
     stats = output["meta"]["stats"]
-    assert (stats["truncated_calls"], stats["truncated_entries"]) == (2, 0)
-    assert output["meta"]["classification_stats"]["llm_classified"] == 4
+    # Awards: the pair is cut off (1). Memberships: the pair and then the
+    # Example Society entry alone are cut off (2), and that entry falls back.
+    assert (stats["truncated_calls"], stats["truncated_entries"]) == (3, 1)
+    assert output["meta"]["classification_stats"]["llm_classified"] == 3
 
 
 def test_a_cut_off_block_coherence_verdict_does_not_fail_the_run(monkeypatch, tmp_path):

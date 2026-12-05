@@ -354,8 +354,12 @@ def split_on_truncation[Item, Outcome](
     Splitting stops when both halves of a split are still cut off: a reply
     that runs away whatever the batch's size (a repetition loop) would
     otherwise make 2n - 1 calls for n items, each billed up to the cap. Every
-    item of both halves then takes ``on_single_truncated`` one at a time, so
-    a batch makes at most 1 + 2 * ceil(log2 n) calls.
+    item of both halves then takes ``on_single_truncated`` one at a time. So
+    a batch cut off at every size makes 3 calls. Otherwise only one half of a
+    split is split again, so a batch makes at most 1 + 2 * d calls, d being
+    the number of splits from the batch down to one item: ceil(log2 n) for
+    half-way splits. An uneven ``split_at`` makes d larger, up to n - 1
+    (stage 2's record-aligned split: 19 calls for a 50-line batch).
 
     ``split_at(part)`` is where a part splits, 0 < split_at(part) < len(part);
     half way by default.

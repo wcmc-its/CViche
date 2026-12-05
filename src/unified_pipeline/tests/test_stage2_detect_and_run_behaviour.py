@@ -621,20 +621,36 @@ def test_one_line_still_cut_off_alone_is_left_to_the_gap_fill_and_counted(monkey
 
 
 def test_a_batch_cut_off_whatever_its_size_stops_after_three_calls(monkeypatch):
-    """A runaway reply (cut off at any size) makes three calls, not 2n - 1:
-    every line is then left to the gap fill and counted."""
-    elements = [_para(100 + i, f"Line {i}") for i in range(50)]
+    """A runaway reply (cut off at any size) makes three calls, not 2n - 1.
+    Every line is then put back by the gap fill, one entry each, and counted.
+    The cut replies' complete delimiters are not read: before #2241 such a
+    reply failed to parse and the batch's lines got no entry at all."""
+    from unified_pipeline.llm.bedrock import LLMTruncatedError
+
+    elements = [_para(100 + i, f"Invited lecture {i} on synthetic widget dynamics, Example University, 2019")
+                for i in range(50)]
     calls = []
-    monkeypatch.setattr(stage2, "call_llm", _truncating_llm(lambda ix: True, calls))
+
+    def runaway(**kw):
+        indices = [int(i) for i in re.findall(r"^\[(\d+)\]", kw["messages"][1]["content"], re.MULTILINE)]
+        calls.append(indices)
+        complete = ", ".join(json.dumps({"element_idx_start": i, "element_idx_end": i,
+                                         "element_type": "paragraph", "confidence": 0.9})
+                             for i in indices[:5])
+        raise LLMTruncatedError("cut", stop_reason="max_tokens", result={
+            "content": '{"delimiters": [' + complete + ', {"element_idx_st', "cost": 0.005,
+            "total_tokens": 7, "prompt_tokens": 5, "completion_tokens": 2, "finish_reason": "length"})
+
+    monkeypatch.setattr(stage2, "call_llm", runaway)
 
     entries, cost_info = stage2.detect_entries_for_section(
         ["Talks"], elements, 100, 150, element_index_map=_idx_map(elements))
 
     assert [len(c) for c in calls] == [50, 25, 25]
     carry = cost_info["batch_carry"]
-    assert (carry.truncated_calls, carry.truncated_single_lines) == (3, 50)
+    assert (carry.truncated_calls, carry.truncated_single_lines, carry.gap_filled_entries) == (3, 50, 50)
     assert cost_info["cost"] == pytest.approx(3 * 0.005)
-    assert all(e.get("gap_filled") for e in entries)
+    assert [(e["element_idx_start"], e.get("gap_filled")) for e in entries] == [(100 + i, True) for i in range(50)]
 
 
 def test_a_cut_off_batch_splits_on_a_record_edge(monkeypatch):

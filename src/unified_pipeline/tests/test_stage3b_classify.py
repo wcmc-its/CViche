@@ -1370,6 +1370,31 @@ def test_an_entry_and_its_empty_neighbour_are_never_sent_twice_at_the_same_cap(m
     assert (stats["truncated_calls"], stats["truncated_entries"]) == (1, 1)
 
 
+def test_the_model_that_answered_after_a_cut_off_call_is_the_one_reported(monkeypatch):
+    """A cut-off call served by one model, then its halves answered by another
+    (as after the content-filter fallback): the stats report the later model."""
+    import re
+
+    from unified_pipeline.llm.bedrock import LLMTruncatedError
+
+    def fake(**kw):
+        user = kw["messages"][1]["content"]
+        indices = [int(i) for i in re.findall(r"^\[(\d+)\]", user, re.MULTILINE)]
+        if len(indices) > 1:
+            raise LLMTruncatedError("cut", stop_reason="max_tokens", result={
+                "content": '{"classifications": [', "prompt_tokens": 30, "completion_tokens": 20,
+                "cost": 0.004, "model": "model-a", "finish_reason": "length"})
+        return _llm_response([{"index": i, "code": "H", "confidence": 0.9} for i in indices],
+                             model="model-b")
+
+    monkeypatch.setattr(classify, "call_llm", fake)
+    entries = [_entry("Award one, 2015"), _entry("Award two, 2016")]
+
+    _results, stats = classify.classify_entries_batch(entries, _context(["S1"]), _taxonomy())
+
+    assert (stats["truncated_calls"], stats["model"]) == (1, "model-b")
+
+
 def test_the_stats_sum_the_cut_off_calls_of_every_batch(monkeypatch):
     calls = []
     monkeypatch.setattr(classify, "call_llm", _truncating_classifier(lambda ix, user: True, calls))

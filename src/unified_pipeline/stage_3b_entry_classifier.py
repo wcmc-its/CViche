@@ -130,12 +130,12 @@ STAGE3B_GROUP_WORKERS = workers_from_config("CVICHE_STAGE3B_GROUP_WORKERS")
 # "1" sends every group of a CV one shared, cacheable system prompt (#50,
 # stage3b/prompt.py's per-CV layout). Off by default: it changes what the
 # model sees, and needs a live classification A/B before it is turned on.
+PER_CV_PROMPT_FLAG = "CVICHE_STAGE3B_PER_CV_PROMPT"
+
 # The per-group classification stats run_stage_3b sums into its totals.
 _GROUP_STATS_SUMMED = ("input_tokens", "output_tokens", "total_tokens", "cost", "entries_classified",
                        "llm_batches", "failed_batches", "llm_classified", "fallback_entries",
                        "empty_entries", "truncated_calls", "truncated_entries")
-
-PER_CV_PROMPT_FLAG = "CVICHE_STAGE3B_PER_CV_PROMPT"
 
 
 _GroupResult = tuple[list[dict], ClassificationStats, list[str]]

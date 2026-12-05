@@ -1336,11 +1336,11 @@ def _extract_code_group_splitting(
     parts = split_on_truncation(
         code_entries, lambda part: _extract_code_group(code, list(part), cv_owner_name, cancel_check),
         on_truncated=on_truncated, on_single_truncated=on_single_truncated)
-    spend, truncated_calls = cut_off.spend, cut_off.truncated_calls
+    spend = cut_off.spend
     for part in parts:
-        spend, truncated_calls = spend.plus(part.spend), truncated_calls + part.truncated_calls
+        spend = spend.plus(part.spend)
     return _GroupExtraction([entry for part in parts for entry in part.entries], spend,
-                            failed=any(part.failed for part in parts), truncated_calls=truncated_calls)
+                            failed=any(part.failed for part in parts), truncated_calls=cut_off.truncated_calls)
 
 
 def _reextract_borrowed_alone(
