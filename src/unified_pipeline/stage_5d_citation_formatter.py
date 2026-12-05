@@ -725,7 +725,8 @@ def call_llm_formatter(raw_content: str) -> tuple:
             stage="stage_5d",
             messages=messages,
             temperature=0.2,
-            response_format={"type": "json_object"}
+            response_format={"type": "json_object"},
+            keep_truncated=True,  # a cut-off reply fails to parse and the originals stay, as before
         )
 
         result_text = llm_result["content"]

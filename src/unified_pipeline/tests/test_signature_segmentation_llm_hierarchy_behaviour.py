@@ -1616,3 +1616,89 @@ def test_segment_cv_with_signatures_reports_the_summed_priced_cost_of_every_call
 
     assert len(calls) == 4  # classification + validation + two normalization passes
     assert result["meta"]["extraction_cost"] == pytest.approx(sum(_PRICED_CALL_COSTS))
+
+
+
+# ============================================================ #2241: a reply cut off at the token cap
+
+def _cut_off_call_llm(partial, calls):
+    """Stands in for call_llm on a reply cut off at the token cap: the partial
+    reply comes back only when the caller passed keep_truncated=True, as the
+    real call_llm does; otherwise LLMTruncatedError."""
+    from unified_pipeline.llm.bedrock import LLMTruncatedError
+
+    result = {"content": partial, "prompt_tokens": 50, "completion_tokens": 40, "total_tokens": 90,
+              "cost": 0.003, "finish_reason": "length"}
+
+    def fake_call_llm(stage, messages, response_format=None, **kwargs):
+        calls.append(kwargs)
+        if kwargs.get("keep_truncated"):
+            return result
+        raise LLMTruncatedError("cut", stop_reason="max_tokens", result=result)
+    return fake_call_llm
+
+
+def test_a_cut_off_normalization_keeps_the_original_hierarchy_and_is_billed(monkeypatch):
+    """Judgement call (#2241): a cut-off outline would drop every header after
+    the cut, so the input hierarchy stands, as on any other failure."""
+    from unified_pipeline.llm_client import LlmUsage
+
+    headers = [{"text": "Education", "level": "H1", "paragraph_index": 1, "children": []},
+               {"text": "Grants", "level": "H1", "paragraph_index": 2, "children": []}]
+    monkeypatch.setattr(sbs, "call_llm", _cut_off_call_llm("[H1] Education\n  [H2] Gra", []))
+    usage = LlmUsage()
+
+    result = sbs.normalize_hierarchy_with_llm(headers, pass_number=1, usage=usage)
+
+    assert result is headers
+    assert (usage.cost, usage.truncated_calls) == (pytest.approx(0.003), 1)
+
+
+def test_a_cut_off_validation_filters_the_lines_it_rated(monkeypatch):
+    """As before truncation raised: a rated line is filtered, an unrated one kept."""
+    from unified_pipeline.llm_client import LlmUsage
+
+    headers = [{"text": "Some Entry Line", "level": "H1", "children": []},
+               {"text": "SERVICE", "level": "H1", "children": []}]
+    partial = "Input line: [H1] Some Entry Line\nHeader likelihood: 20%\nEntry likelihood: 80%\nInput line: [H1] SERV"
+    calls = []
+    monkeypatch.setattr(sbs, "call_llm", _cut_off_call_llm(partial, calls))
+    usage = LlmUsage()
+
+    result = sbs.validate_headers_vs_entries(headers, usage=usage)
+
+    assert [h["text"] for h in result] == ["SERVICE"]
+    assert usage.truncated_calls == 1
+
+
+
+def test_a_cut_off_chunk_outline_keeps_the_headers_it_holds(monkeypatch):
+    """Stage 1a: as before truncation raised, the partial outline is used."""
+    from unified_pipeline.llm_client import LlmUsage
+    from unified_pipeline.segmentation import chunked_chat_hierarchy_extractor as cce
+
+    monkeypatch.setattr(cce, "call_llm", _cut_off_call_llm("[H1] EDUCATION\n[H1] PUBLICA", []))
+    usage = LlmUsage()
+
+    outline = cce.extract_headers_from_chunk("text", 1, 1, usage=usage)
+
+    assert outline == "[H1] EDUCATION\n[H1] PUBLICA"
+    assert (usage.cost, usage.truncated_calls) == (pytest.approx(0.003), 1)
+
+
+def test_get_cv_hierarchy_chunked_reports_its_cut_off_calls(monkeypatch):
+    from unified_pipeline.segmentation import chunked_chat_hierarchy_extractor as cce
+
+    def cut_off_chunk(chunk, i, n, usage=None):
+        usage.add({"cost": 0.0, "finish_reason": "length"})
+        return ""
+
+    monkeypatch.setattr(cce, "extract_text_from_docx", lambda path: ["Talks"])
+    monkeypatch.setattr(cce, "extract_headers_from_chunk", cut_off_chunk)
+    monkeypatch.setattr(cce, "ensure_personal_data_first", lambda h: h)
+    monkeypatch.setattr(cce, "validate_headers_vs_entries", lambda h, usage=None: h)
+    monkeypatch.setattr(cce, "normalize_hierarchy_with_llm", lambda h, pass_number, usage=None: h)
+
+    _hierarchy, stats = cce.get_cv_hierarchy_chunked("unused.docx")
+
+    assert stats["extraction_truncated_calls"] == 1

@@ -194,3 +194,22 @@ def test_lookup_institutions_llm_outage_propagates_but_other_errors_skip_the_bat
 
     monkeypatch.setattr("unified_pipeline.stage5b.lookup.call_llm", blip)
     assert lookup_institutions_llm(batch, None, verbose=False) == (None, 0.0, None)
+
+
+
+def test_a_cut_off_lookup_reply_skips_the_batch_as_before(monkeypatch):
+    """#2241: call_llm now raises on a cut-off reply; the broad except skips
+    the batch, as the cut JSON's parse error did before."""
+    import unified_pipeline.stage5b.lookup as lookup
+    from unified_pipeline.llm.bedrock import LLMTruncatedError
+
+    result = {**_fake_llm_result('{"inst_0": {"city": "New Yo'), "finish_reason": "length"}
+
+    def cut_off(**kwargs):
+        if kwargs.get("keep_truncated"):
+            return result
+        raise LLMTruncatedError("cut", stop_reason="max_tokens", result=result)
+
+    monkeypatch.setattr(lookup, "call_llm", cut_off)
+
+    assert lookup_institutions_llm([("inst_0", "Example University", "context")], None) == (None, 0.0, None)

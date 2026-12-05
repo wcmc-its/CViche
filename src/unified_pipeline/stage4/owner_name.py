@@ -125,7 +125,8 @@ def _run_owner_name_llm(
         llm_result = call_llm(
             stage="stage_4",
             messages=[{"role": "user", "content": prompt}],
-            response_format={"type": "json_object"}
+            response_format={"type": "json_object"},
+            keep_truncated=True,  # a cut-off reply fails to parse and degrades to None, as before
         )
 
         if usage is not None:
@@ -699,7 +700,8 @@ Return ONLY valid JSON, no explanation."""
                     {"role": "system", "content": "You extract location information from CV data. Return only valid JSON."},
                     {"role": "user", "content": prompt}
                 ],
-                temperature=0.1
+                temperature=0.1,
+                keep_truncated=True,  # a cut-off reply fails to parse: no location, as before
             )
 
             response_text = llm_result["content"].strip()

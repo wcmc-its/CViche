@@ -34,6 +34,7 @@ from unified_pipeline.llm.bedrock import (  # noqa: E402
     BedrockContentFilteredError,
     BedrockEmptyResponseError,
     BedrockToolCallDidNotFireError,
+    LLMTruncatedError,
 )
 from unified_pipeline.llm.retry import LLMOutageError  # noqa: E402
 from unified_pipeline.llm_provenance import (  # noqa: E402
@@ -1837,6 +1838,7 @@ _ONE_ERROR_PER_CAUGHT_TYPE = [
     BedrockContentFilteredError("filtered"),
     BedrockEmptyResponseError("no text", stop_reason="end_turn"),
     BedrockToolCallDidNotFireError("no tool call", stop_reason="end_turn"),
+    LLMTruncatedError("cut off", stop_reason="max_tokens", result={"content": "I study", "cost": 0.0}),
     _access_denied(),
     EndpointConnectionError(endpoint_url="https://bedrock.example.invalid"),
     HTTPClientError(error="connection reset"),
@@ -1857,6 +1859,24 @@ def test_every_caught_error_on_the_generation_call_writes_an_empty_summary(monke
     summary = out["research_summary"]
     assert (summary["text"], summary["generation_method"]) == ("", stage_4_5.GENERATION_METHOD_LLM_CALL_FAILED)
     assert [f["exception_type"] for f in out[STAGE4_5_CALL_FAILURES_KEY]] == [type(error).__name__]
+
+
+def test_a_summary_cut_off_at_the_token_cap_is_not_rendered_and_is_billed(monkeypatch, tmp_path):
+    """#2241: a summary that stops mid-sentence is withheld like any failed
+    call, with its stop reason recorded and its tokens and cost counted."""
+    _stub_generation(monkeypatch, LLMTruncatedError("cut off", stop_reason="max_tokens", result={
+        "content": "I study synthetic widgets and their", "prompt_tokens": 400, "completion_tokens": 300,
+        "cache_read_tokens": 0, "cache_write_tokens": 0, "cost": 0.007, "finish_reason": "length"}))
+
+    out = _run(tmp_path)
+
+    assert (out["research_summary"]["text"], out["research_summary"]["generation_method"]) == (
+        "", stage_4_5.GENERATION_METHOD_LLM_CALL_FAILED)
+    assert out[STAGE4_5_CALL_FAILURES_KEY] == [
+        {"call": "summary_generation", "exception_type": "LLMTruncatedError",
+         "stop_reason": "max_tokens", "message": "cut off"}]
+    assert (out["prompt_tokens"], out["completion_tokens"]) == (400, 300)
+    assert out["total_cost"] == pytest.approx(0.007)
 
 
 def test_a_failure_message_is_cut_to_the_artifact_limit(monkeypatch, tmp_path):

@@ -31,6 +31,7 @@ from unified_pipeline.llm.bedrock import (
     BedrockContentFilteredError,
     BedrockEmptyResponseError,
     BedrockToolCallDidNotFireError,
+    LLMTruncatedError,
 )
 from unified_pipeline.llm.retry import RETRYABLE_ERRORS
 from unified_pipeline.llm_client import call_llm
@@ -656,13 +657,14 @@ def build_context_string(weighted_entries: list[tuple[str, dict, float, EntryRec
 
 
 #: What a stage-4.5 call can still raise once the client has spent its retries
-#: and its content-filter fallback (#1174): the three ways a model gives no
-#: usable reply, and a provider error. Stage 4.5 records these and carries on
+#: and its content-filter fallback (#1174): the four ways a model gives no
+#: usable reply (a reply cut off at the token cap is one, #2241: a summary
+#: that stops mid-sentence is not rendered), and a provider error. Stage 4.5 records these and carries on
 #: without that call's answer: a research summary is one section, not a reason
 #: to fail the run. An LLMOutageError is left to propagate, as in every other
 #: stage (#810): the provider is down, and the driver decides.
 LLM_CALL_ERRORS = (BedrockContentFilteredError, BedrockEmptyResponseError,
-                   BedrockToolCallDidNotFireError) + RETRYABLE_ERRORS
+                   BedrockToolCallDidNotFireError, LLMTruncatedError) + RETRYABLE_ERRORS
 
 #: How much of an exception's text the stage-4.5 artifact keeps.
 CALL_FAILURE_MESSAGE_CHARS = 300
@@ -888,8 +890,15 @@ def generate_summary_unless_withheld(context: str) -> tuple[str, str, dict]:
 
 def _failed_call_usage(exc: Exception) -> dict:
     """The usage of a call that raised: what its attempts were billed, when the
-    error carries it (BedrockEmptyResponseError, BedrockToolCallDidNotFireError)."""
+    error carries it (BedrockEmptyResponseError, BedrockToolCallDidNotFireError),
+    and a cut-off call's tokens too (LLMTruncatedError)."""
+    if isinstance(exc, LLMTruncatedError):
+        return {key: exc.result.get(key, 0) for key in _USAGE_KEYS}
     return {'cost': getattr(exc, "cost", 0.0)}
+
+
+#: The keys of generate_research_summary's usage dict that CallTotals sums.
+_USAGE_KEYS = ('prompt_tokens', 'completion_tokens', 'cache_read_tokens', 'cache_write_tokens', 'cost')
 
 
 def generate_summary_or_empty(context: str) -> tuple[str, str, dict, CallFailure | None]:

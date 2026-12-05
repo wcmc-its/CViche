@@ -1279,3 +1279,71 @@ def test_shared_prompt_cache_flag_decides_the_cache_point(monkeypatch, cache, kw
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+
+# ---------------------------------------------------------------------------
+# #2241: a classification reply cut off at the token cap splits the batch
+# ---------------------------------------------------------------------------
+
+def _truncating_classifier(cap, calls, code="H"):
+    """A classify.call_llm stub whose reply is cut off when the batch holds
+    more than `cap` entries; otherwise every entry gets `code`."""
+    import re
+
+    from unified_pipeline.llm.bedrock import LLMTruncatedError
+
+    def fake(**kw):
+        indices = [int(i) for i in re.findall(r"^\[(\d+)\]", kw["messages"][1]["content"], re.MULTILINE)]
+        calls.append(indices)
+        if len(indices) > cap:
+            raise LLMTruncatedError("cut", stop_reason="max_tokens", result={
+                "content": '{"classifications": [', "prompt_tokens": 30, "completion_tokens": 20,
+                "cost": 0.004, "model": "test-model", "finish_reason": "length"})
+        return _llm_response([{"index": i, "code": code, "confidence": 0.9} for i in indices])
+    return fake
+
+
+def test_a_cut_off_batch_is_classified_in_halves(monkeypatch):
+    calls = []
+    monkeypatch.setattr(classify, "call_llm", _truncating_classifier(2, calls))
+    entries = [_entry(f"Award number {i}, 2015") for i in range(8)]
+
+    results, stats = classify.classify_entries_batch(entries, _context(["S1"]), _taxonomy())
+
+    assert [len(c) for c in calls] == [8, 4, 2, 2, 4, 2, 2]
+    # Every entry has a real classification, in order, none on the fallback code.
+    assert [r["text"] for r in results] == [e["text"] for e in entries]
+    assert {(r["taxonomy_code"], r["classification_source"]) for r in results} == {("H", "llm")}
+    assert (stats["llm_batches"], stats["failed_batches"], stats["fallback_entries"]) == (7, 0, 0)
+    assert (stats["truncated_calls"], stats["truncated_entries"]) == (3, 0)
+    assert stats["cost"] == pytest.approx(3 * 0.004 + 4 * 0.001)  # the cut-off calls were billed
+    assert stats["input_tokens"] == 3 * 30 + 4 * 10
+
+
+def test_an_entry_still_cut_off_alone_falls_back_and_is_counted(monkeypatch, caplog):
+    calls = []
+    monkeypatch.setattr(classify, "call_llm", _truncating_classifier(0, calls))
+    entries = [_entry("Award one, 2015"), _entry("Award two, 2016")]
+
+    with caplog.at_level(logging.WARNING, logger=classify.logger.name):
+        results, stats = classify.classify_entries_batch(entries, _context(["S1"]), _taxonomy())
+
+    assert [len(c) for c in calls] == [2, 1, 1]
+    assert [(r["taxonomy_code"], r["classification_source"], r["taxonomy_confidence"]) for r in results] == [
+        ("S1", "fallback", 0.5), ("S1", "fallback", 0.5)]  # the failed-batch path, as before
+    assert (stats["truncated_calls"], stats["truncated_entries"]) == (3, 2)
+    assert (stats["llm_batches"], stats["failed_batches"], stats["fallback_entries"]) == (3, 2, 2)
+    assert not any("Award" in r.getMessage() for r in caplog.records)  # no CV text in the log (§4.7)
+
+
+def test_empty_entries_in_a_cut_off_batch_cost_no_call(monkeypatch):
+    calls = []
+    monkeypatch.setattr(classify, "call_llm", _truncating_classifier(1, calls))
+    entries = [_entry("Award one, 2015"), _entry("Award two, 2016"), _entry(""), _entry("")]
+
+    results, stats = classify.classify_entries_batch(entries, _context(["S1"]), _taxonomy())
+
+    assert [len(c) for c in calls] == [2, 1, 1]  # the empty half makes no call
+    assert [r["classification_source"] for r in results] == ["llm", "llm", "empty_entry", "empty_entry"]
+    assert stats["truncated_calls"] == 1

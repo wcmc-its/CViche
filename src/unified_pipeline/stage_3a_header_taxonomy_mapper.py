@@ -305,12 +305,12 @@ Now output the JSON mapping. Remember: output ONLY valid JSON, no markdown or co
         {"role": "user", "content": user_message}
     ]
 
-    # Call LLM
+    # Call LLM. A cut-off reply fails to parse below, as before #2241: empty mapping, error recorded.
     llm_result = call_llm(
         stage="stage_3a",
         messages=messages,
         response_format={"type": "json_object"},
-        temperature=0.2
+        temperature=0.2, keep_truncated=True,
     )
 
     # Parse response

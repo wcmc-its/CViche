@@ -3327,7 +3327,8 @@ class WCMTemplateGenerator(AdministrativeActivitiesSection, AppendixSection,
             messages=[{"role": "system", "content": NAMED_REACH_SYSTEM_PROMPT},
                       {"role": "user", "content": prompt}],
             temperature=0.0,
-            response_format={"type": "json_object"})
+            response_format={"type": "json_object"},
+            keep_truncated=True)  # a cut-off reply fails to parse, as before
         self.llm_usage.add(llm_result)
         reach = json.loads(llm_result["content"]).get('reach')
         named = reach if reach in GEO_SCOPES else None
@@ -3370,7 +3371,8 @@ Return ONLY a JSON object: {{"scope": "Regional" | "National" | "International"}
                 {"role": "user", "content": prompt}
             ],
             temperature=0.0,
-            response_format={"type": "json_object"}
+            response_format={"type": "json_object"},
+            keep_truncated=True,  # a cut-off reply fails to parse, as before
         )
         self.llm_usage.add(llm_result)
 
@@ -4517,10 +4519,12 @@ Now analyze the text above:"""
                     {"role": "system", "content": "You are an expert at analyzing academic CV content and classifying it into standard CV taxonomy categories."},
                     {"role": "user", "content": prompt}
                 ],
-                temperature=0.3
+                temperature=0.3,
                 # No call-site cap: a truncated segment list silently loses the
                 # trailing records (#209); the 16K DEFAULT_MAX_TOKENS floor still
-                # bounds a runaway. Never add a tighter cap back.
+                # bounds a runaway. Never add a tighter cap back. A reply cut off
+                # at that floor fails segments_cover_source below, as before.
+                keep_truncated=True,
             )
             self.llm_usage.add(llm_result)
 

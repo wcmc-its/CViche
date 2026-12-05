@@ -11060,6 +11060,28 @@ def test_run_doctor_wires_the_model_review_to_stage_2_and_the_docx(tmp_path, mon
         "prompt_tokens": 900, "completion_tokens": 40, "cache_read_tokens": 0, "cache_write_tokens": 850}
 
 
+def test_run_doctor_model_review_reads_a_cut_off_reply_as_before(tmp_path, monkeypatch):
+    """#2241: the review asks call_llm for a cut-off reply rather than the
+    raise, so it is parsed as far as it goes and billed, as before."""
+    import unified_pipeline.llm_client as llm_client
+    from unified_pipeline.llm.bedrock import LLMTruncatedError
+
+    result = {"content": '{"findings": [{"idx": ["E2"], "kind": "mispl', "cost": 0.002, "prompt_tokens": 900,
+              "completion_tokens": 40, "cache_read_tokens": 0, "cache_write_tokens": 0,
+              "finish_reason": "length"}
+
+    def cut_off(stage, messages, response_format=None, **kwargs):
+        if kwargs.get("keep_truncated"):
+            return result
+        raise LLMTruncatedError("cut", stop_reason="max_tokens", result=result)
+
+    monkeypatch.setattr(llm_client, "call_llm", cut_off)
+    payload = run_doctor(_build_clean_run(tmp_path), _UID, model_review=True)
+
+    assert payload["model_review"]["cost"] == 0.002
+    assert [f for f in payload["findings"] if f["lint"] == "model_review"]
+
+
 def test_read_docx_review_text_keeps_empty_cells_so_columns_line_up(tmp_path):
     """#2172: dropping an empty cell moved a year under the Number header and the
     model read it as a licence number; a merged cell repeats in python-docx and is

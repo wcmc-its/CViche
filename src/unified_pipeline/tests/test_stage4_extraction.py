@@ -476,6 +476,27 @@ def test_attempt_llm_recovery_validation_error_sets_response_invalid(monkeypatch
     assert result["cost"] == pytest.approx(0.01)
 
 
+def test_attempt_llm_recovery_cut_off_reply_sets_response_invalid_as_before(monkeypatch):
+    """#2241: recovery asks call_llm for a cut-off reply rather than the raise,
+    so the cut JSON takes the invalid-response path it always took, billed."""
+    from unified_pipeline.llm.bedrock import LLMTruncatedError
+
+    result_dict = {"content": '{"recovered_entries": [{"entry_id": "0_0", "fie', "cost": 0.02,
+                   "total_tokens": 7, "finish_reason": "length"}
+
+    def cut_off(**kwargs):
+        if kwargs.get("keep_truncated"):
+            return result_dict
+        raise LLMTruncatedError("cut", stop_reason="max_tokens", result=result_dict)
+
+    monkeypatch.setattr(extraction, "call_llm", cut_off)
+
+    result = extraction.attempt_llm_recovery(_one_recovery_entry())
+
+    assert result["entries"][0]["llm_recovery_error"] == extraction.LLM_RESPONSE_INVALID
+    assert result["cost"] == pytest.approx(0.02)
+
+
 def test_attempt_llm_recovery_generic_error_sets_provider_error(monkeypatch):
     def boom(**kwargs):
         raise RuntimeError("provider blew up")
@@ -2504,3 +2525,67 @@ def test_body_has_owner_contact_reads_a_entries_and_their_records():
     assert not has([a_entry({"name": "Quinn Synthetic"})])
     assert not has([a_entry({"email": "x@example.org"}, code="B1")])
     assert not has([{"taxonomy_code": "A"}])
+
+
+
+# --- #2241: a reply cut off at the token cap splits the group --------------------
+
+def _truncating_extractor(cap, calls):
+    """A stage-4 call_llm stub whose reply is cut off when the group holds more
+    than `cap` entries; otherwise every entry's title is its own text."""
+    import re
+
+    from unified_pipeline.llm.bedrock import LLMTruncatedError
+
+    def fake_call_llm(*, messages, **_kwargs):
+        texts = re.findall(r"\n\[Entry \d+\][^\n]*:\n([^\n]*)\n", messages[1]["content"])
+        calls.append(texts)
+        if len(texts) > cap:
+            raise LLMTruncatedError("cut", stop_reason="max_tokens", result={
+                "content": '{"entries": [', "cost": 0.05, "total_tokens": 70,
+                "cache_read_tokens": 3, "cache_write_tokens": 0, "finish_reason": "length"})
+        return {"content": json.dumps({"entries": [
+            {"entry_index": i, "title": text} for i, text in enumerate(texts)]}),
+            "cost": 0.01, "total_tokens": 10}
+    return fake_call_llm
+
+
+def test_a_cut_off_group_is_extracted_in_halves(monkeypatch):
+    calls = []
+    monkeypatch.setattr(extraction, "call_llm", _truncating_extractor(1, calls))
+    entries = [_d1_at(f"Rank {letter}", i) for i, letter in enumerate("ABCD")]
+
+    result = extraction.extract_fields_batch(entries, 0, 1)
+
+    assert [len(c) for c in calls] == [4, 2, 1, 1, 2, 1, 1]
+    assert [e["extracted_fields"]["title"] for e in result["entries"]] == ["Rank A", "Rank B", "Rank C", "Rank D"]
+    assert all(e["extraction_success"] for e in result["entries"])
+    assert (result["success"], result["failed_groups"], result["truncated_calls"]) == (True, 0, 3)
+    assert result["cost"] == pytest.approx(3 * 0.05 + 4 * 0.01)  # the cut-off calls were billed
+    assert (result["tokens"], result["cache_read_tokens"]) == (3 * 70 + 4 * 10, 9)
+
+
+def test_an_entry_still_cut_off_alone_takes_the_failed_group_path(monkeypatch):
+    calls = []
+    monkeypatch.setattr(extraction, "call_llm", _truncating_extractor(0, calls))
+
+    result = extraction.extract_fields_batch([_d1_at("Rank A", 0), _d1_at("Rank B", 1)], 0, 1)
+
+    assert [len(c) for c in calls] == [2, 1, 1]
+    assert [(e["extraction_success"], e["extraction_error"], e["extracted_fields"])
+            for e in result["entries"]] == [(False, extraction.LLM_TRUNCATED, {})] * 2
+    assert (result["success"], result["failed_groups"], result["truncated_calls"]) == (False, 1, 3)
+
+
+
+def test_the_stage_stats_sum_every_batchs_cut_off_calls(monkeypatch):
+    _stub_owner(monkeypatch)
+
+    def cut_off_twice(entries, batch_idx, total, cv_owner_name, cancel_check=None):
+        return {**_batch_result(entries), "truncated_calls": 2}
+
+    monkeypatch.setattr(extraction, "extract_fields_batch", cut_off_twice)
+
+    out = extraction.extract_fields_from_mapped_entries(_entries(6), batch_size=2, workers=2)
+
+    assert out["stats"]["truncated_calls"] == 6

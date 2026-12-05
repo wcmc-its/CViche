@@ -372,3 +372,60 @@ def test_llm_outage_propagates_instead_of_returning_entries_unchanged(monkeypatc
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+
+# ---------------------------------------------------------------------------
+# #2241: a reply cut off at the token cap splits the fragments in half
+# ---------------------------------------------------------------------------
+
+def _fragment_run(n):
+    """A D1 position, then `n` orphaned "Columbus, OH" fragments (T, low confidence)."""
+    head = {"text": "Assistant Professor, Ohio State University", "taxonomy_code": "D1",
+            "taxonomy_confidence": 0.9, "hierarchy": ["POSITIONS"]}
+    return [head] + [{"text": "Columbus, OH", "taxonomy_code": "T", "taxonomy_confidence": 0.4,
+                      "hierarchy": ["POSITIONS"]} for _ in range(n)]
+
+
+def _truncating_reconnector(cap, calls):
+    import re
+
+    from unified_pipeline.llm.bedrock import LLMTruncatedError
+
+    def fake(**kw):
+        indices = [int(i) for i in re.findall(r"^Fragment at index (\d+):", kw["messages"][1]["content"],
+                                              re.MULTILINE)]
+        calls.append(indices)
+        if len(indices) > cap:
+            raise LLMTruncatedError("cut", stop_reason="max_tokens", result={
+                "content": "{", "prompt_tokens": 30, "completion_tokens": 20, "cost": 0.004,
+                "finish_reason": "length"})
+        return _llm_response({"fragments": [
+            {"index": i, "belongs_to": "previous", "reasoning": "r"} for i in indices]})
+    return fake
+
+
+def test_a_cut_off_reply_reviews_the_fragments_in_halves(monkeypatch):
+    calls = []
+    monkeypatch.setattr(classify, "call_llm", _truncating_reconnector(2, calls))
+    entries = _fragment_run(4)
+
+    updated, stats = classify.reconnect_fragments(entries)
+
+    assert calls == [[1, 2, 3, 4], [1, 2], [3, 4]]
+    assert [e.get("fragment_of") for e in updated[1:]] == [0, 1, 2, 3]
+    assert (stats["fragments_reconnected"], stats["truncated_calls"], stats["truncated_entries"]) == (4, 1, 0)
+    assert stats["cost"] == pytest.approx(0.004 + 2 * 0.001)
+
+
+def test_a_fragment_still_cut_off_alone_is_left_as_it_was(monkeypatch):
+    calls = []
+    monkeypatch.setattr(classify, "call_llm", _truncating_reconnector(0, calls))
+    entries = _fragment_run(2)
+
+    updated, stats = classify.reconnect_fragments(entries)
+
+    assert calls == [[1, 2], [1], [2]]
+    assert not any("fragment_of" in e for e in updated)
+    assert (stats["fragments_reconnected"], stats["truncated_calls"], stats["truncated_entries"]) == (0, 3, 2)
+    assert "error" not in stats

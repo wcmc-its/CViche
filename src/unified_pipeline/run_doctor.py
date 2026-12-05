@@ -716,6 +716,7 @@ remaining lints still run (#748).
 """
 
 import argparse
+import functools
 import json
 import logging
 import math
@@ -2271,9 +2272,11 @@ def _run_model_review(on: bool, views: dict[str, object], findings: list[dict],
     from unified_pipeline.llm_client import LlmUsage, call_llm  # the client only when it is used
 
     usage = LlmUsage()
+    # A cut-off reply is parsed as far as it goes, as before truncation raised.
+    review_call = functools.partial(call_llm, keep_truncated=True)
     if ready("model_review", stage_2=views["stage_2"], stage_6_docx=views["review_text"]):
         _run_lint("model_review", lint_model_review,
-                  [views["stage_2"], views["review_text"], call_llm, usage], findings)
+                  [views["stage_2"], views["review_text"], review_call, usage], findings)
     return {"stage": MODEL_REVIEW_STAGE, "prompt_sha256": REVIEW_PROMPT_SHA256,
             "cost": round(usage.cost, 6), **usage.token_totals()}
 

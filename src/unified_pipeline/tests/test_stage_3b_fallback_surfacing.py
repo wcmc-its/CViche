@@ -382,6 +382,37 @@ def test_run_survives_partial_failure_and_reports_stats(monkeypatch, tmp_path):
     assert sources == ["fallback", "llm"]
 
 
+def test_run_totals_the_cut_off_calls_of_every_group(monkeypatch, tmp_path):
+    """#2241: each group's cut-off classification call is split in half, and
+    the run's stats sum the cut-off calls over the groups."""
+    from unified_pipeline.llm.bedrock import LLMTruncatedError
+
+    def cut_off_above_one(**kwargs):
+        user = kwargs["messages"][1]["content"]
+        indices = [int(i) for i in re.findall(r"^\[(\d+)\]", user, re.MULTILINE)]
+        if len(indices) > 1:
+            raise LLMTruncatedError("cut", stop_reason="max_tokens", result={
+                "content": "{", "prompt_tokens": 10, "completion_tokens": 10, "cost": 0.002,
+                "model": "test-model", "finish_reason": "length"})
+        code = "I" if "MEMBERSHIPS" in user else "H"
+        return _ok_response(indices, code=code)
+
+    monkeypatch.setattr(stage3b_classify, "call_llm", cut_off_above_one)
+    entries = _RUN_ENTRIES + [
+        {"element_type": "text", "text": "Teaching Award, 2018", "hierarchy": ["HONORS AND AWARDS"]},
+        {"element_type": "text", "text": "Example Society, 2012-present", "hierarchy": ["MEMBERSHIPS"]},
+    ]
+    stage_2, stage_3a = _write_run_fixtures(tmp_path, entries, _MAPPINGS)
+
+    result = stage_3b.run_stage_3b("9999_Doe_Jane_CV", stage_2_path=str(stage_2),
+                                   stage_3a_path=str(stage_3a), output_dir=str(tmp_path / "out"))
+
+    output = json.loads(Path(result["output_path"]).read_text(encoding="utf-8"))
+    stats = output["meta"]["stats"]
+    assert (stats["truncated_calls"], stats["truncated_entries"]) == (2, 0)
+    assert output["meta"]["classification_stats"]["llm_classified"] == 4
+
+
 def test_run_folds_fragment_text_into_the_written_artifact(monkeypatch, tmp_path):
     """#1256: `merge_fragment_text` runs on the final entry list and what it
     returns is what the artifact holds, with its stats under meta.stats."""

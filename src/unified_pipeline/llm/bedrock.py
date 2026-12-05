@@ -29,6 +29,8 @@ logger = logging.getLogger(__name__)
 # Bedrock's Converse API documents (#628). The two malformed_* reasons map to
 # "error", which is outside OpenAI's vocabulary; that is safe because nothing
 # branches on finish_reason -- it is only logged and stored (decided on #628).
+# The raw stopReason is what is branched on: TRUNCATED_STOP_REASONS raise
+# LLMTruncatedError on the text / json_object path.
 STOP_REASON_MAP = {
     "end_turn": "stop",
     "max_tokens": "length",
@@ -98,6 +100,39 @@ class BedrockContentFilteredError(RuntimeError):
     """The last model of the content-filter fallback chain (#1174) also ended
     content_filtered with partial text. Raised instead of returning truncated output a caller would
     only mis-parse as invalid JSON."""
+
+
+# Converse stopReasons that mean the model was cut off at a token limit, not
+# that it finished: its reply is partial.
+TRUNCATED_STOP_REASONS = frozenset({"max_tokens", "model_context_window_exceeded"})
+
+
+class LLMTruncatedError(RuntimeError):
+    """A text / json_object call ended at a token limit (TRUNCATED_STOP_REASONS),
+    so its reply is cut short. Raised instead of returning the partial reply as
+    if it were complete, which callers then parsed as a whole answer.
+
+    ``result`` is the call's normalized result dict, built exactly as for a
+    returned call: ``content`` holds the partial text, and the cost and token
+    counts are what the call was billed. call_llm logs it and counts its model
+    before re-raising, and a caller adds ``result`` to its own cost totals the
+    way it adds a returned one. The message names no reply text (§4.7).
+    """
+
+    def __init__(self, message: str, *, stop_reason: str, result: dict) -> None:
+        super().__init__(message)
+        self.stop_reason = stop_reason
+        self.result = result
+
+    @property
+    def partial_text(self) -> str:
+        """The reply as far as the model got before it was cut off."""
+        return self.result["content"] or ""
+
+    @property
+    def cost(self) -> float:
+        """What the call was billed: the same name the other errors here use."""
+        return self.result["cost"]
 
 # Hard ceiling for any Bedrock call that reaches _call_bedrock without an
 # explicit max_tokens. When `maxTokens` is omitted, Bedrock applies the MODEL's
@@ -728,6 +763,31 @@ def _finalize_schema_tool_response(response: dict, tool_config: dict, usage: dic
     )
 
 
+def _raise_if_truncated(stop_reason: str, content: str | None, usage: dict,
+                        cache_tokens: tuple[int, int], cfg: dict,
+                        response_format: dict | None, api_seconds: float) -> None:
+    """Raise LLMTruncatedError when ``stop_reason`` says the reply was cut off.
+
+    Checked before the JSON-repair branch, so a truncated reply is never
+    re-sent at the same maxTokens, where it would only be cut off again.
+    ``cache_tokens`` is (cache_read_tokens, cache_write_tokens).
+    """
+    if stop_reason not in TRUNCATED_STOP_REASONS:
+        return
+    model = cfg["model"]
+    if _wants_json(response_format):
+        content = _strip_markdown_fences(content)
+    result = _finalize_bedrock_result(
+        content, usage, *cache_tokens, STOP_REASON_MAP[stop_reason], model,
+        int(api_seconds * 1000))
+    cap = cfg["max_tokens"] or _bedrock_model_capabilities(model).default_max_tokens
+    raise LLMTruncatedError(
+        f"Bedrock call (stage={cfg.get('stage')}, model={model}) ended "
+        f"stopReason={stop_reason!r} at maxTokens={cap} after "
+        f"{usage['outputTokens']} output tokens; the reply is cut short",
+        stop_reason=stop_reason, result=result)
+
+
 def _call_bedrock_json_repair(messages: list, response_format: dict | None,
                               cfg: dict) -> tuple[dict, float]:
     """Re-send the request once with a stronger JSON hint; return the raw
@@ -814,6 +874,8 @@ def _dispatch_bedrock(messages: list, response_format: dict | None, cfg: dict) -
         _extract_text_content(response), response_format, stage)
     stop_reason = response.get("stopReason", "end_turn")
     finish_reason = STOP_REASON_MAP.get(stop_reason, stop_reason)
+    _raise_if_truncated(stop_reason, content, usage, (cache_read_tokens, cache_write_tokens),
+                        cfg, response_format, api_seconds)
     content_missing = content is None
 
     # D-05: Validate JSON when response_format was requested. An empty
@@ -873,6 +935,13 @@ def _dispatch_bedrock(messages: list, response_format: dict | None, cfg: dict) -
         cache_write_tokens += retry_cache_write
         stop_reason = retry_stop_reason
         finish_reason = STOP_REASON_MAP.get(stop_reason, stop_reason)
+        if retry_content is not None:
+            # A cut-off repair reply is what would be returned: raise, billed
+            # for both calls. An empty one keeps the first call's content,
+            # which was not cut off.
+            _raise_if_truncated(stop_reason, content, usage,
+                                (cache_read_tokens, cache_write_tokens),
+                                cfg, response_format, api_seconds)
         # If still invalid, return as-is (let downstream handle it per D-05)
 
     # Strip a surrounding markdown fence (Claude wraps JSON in ```json…```
@@ -927,6 +996,11 @@ def _call_on_content_filter_fallback(messages: list, response_format: dict | Non
         try:
             result, stop_reason = _dispatch_bedrock(
                 messages, response_format, {**cfg, "model": fallback})
+        except LLMTruncatedError as e:
+            # The filtered attempts before it were billed too.
+            e.result["cost"] += billed
+            e.result[FALLBACK_SERVED_KEY] = fallback
+            raise
         except (BedrockEmptyResponseError, BedrockToolCallDidNotFireError) as e:
             if e.stop_reason != CONTENT_FILTERED_STOP_REASON:
                 raise

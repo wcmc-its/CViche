@@ -2408,3 +2408,39 @@ def test_5d_parse_llm_output_split_reply_keeps_a_citation_a_neighbour_only_ties(
 def test_5d_parse_llm_output_split_reply_drops_a_citation_that_is_not_text():
     reply = _reply([("CIT-0001", ["Moth lore wing dust."]), ("CIT-0001b", "never sent")])
     assert s5d.parse_llm_output(reply, {"CIT-0001": {"text": "Moth lore wing dust."}}) == {}
+
+
+
+# ---------------------------------------------------------------------------
+# #2241: a reply cut off at the token cap is returned as before
+# ---------------------------------------------------------------------------
+
+def _cut_off(content):
+    """call_llm on a cut-off reply: the partial reply only with keep_truncated=True."""
+    from unified_pipeline.llm.bedrock import LLMTruncatedError
+
+    result = {**_llm_result(content), "finish_reason": "length"}
+
+    def fake(**kwargs):
+        if kwargs.get("keep_truncated"):
+            return result
+        raise LLMTruncatedError("cut", stop_reason="max_tokens", result=result)
+    return fake
+
+
+def test_5c_call_llm_formatter_returns_a_cut_off_reply_as_before(monkeypatch):
+    monkeypatch.setattr(s5c, "call_llm", _cut_off("- [EC-0001] formatted\n- [EC-0002] form"))
+
+    text, usage = s5c.call_llm_formatter("raw content", verbose=False)
+
+    assert text == "- [EC-0001] formatted\n- [EC-0002] form"
+    assert usage["cost"] == 0.002  # billed
+
+
+def test_5d_call_llm_formatter_returns_a_cut_off_reply_as_before(monkeypatch):
+    monkeypatch.setattr(s5d, "call_llm", _cut_off('{"CIT-0001": {"for'))
+
+    text, usage = s5d.call_llm_formatter("raw content")
+
+    assert text == '{"CIT-0001": {"for'
+    assert usage["cost"] == 0.002

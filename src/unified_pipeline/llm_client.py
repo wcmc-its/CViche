@@ -33,10 +33,11 @@ web_interface/backend/tests/test_llm_client.py still reaches for them at
 this path -- see that file before renaming or dropping any of them.
 """
 
+import logging
 import threading
 import time
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from unified_pipeline.config import get_stage_config
@@ -46,6 +47,7 @@ from unified_pipeline.core.prompt_logger import (
 )
 from unified_pipeline.llm.bedrock import (
     DEFAULT_MAX_TOKENS,
+    LLMTruncatedError,
     _handle_bedrock,
     _schema_tool_config,
     _strip_markdown_fences,
@@ -57,6 +59,8 @@ from unified_pipeline.llm.retry import (
     _get_max_concurrent_llm_calls,
     _llm_call_semaphore,
 )
+
+logger = logging.getLogger(__name__)
 
 # `import time` is otherwise unused here: it exists so
 # `unified_pipeline.llm_client.time` still resolves for
@@ -81,6 +85,9 @@ class LlmUsage:
     completion_tokens: int = 0
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
+    #: Results added whose reply was cut off at the token cap (finish_reason
+    #: "length"): a keep_truncated result, or a LLMTruncatedError's.
+    truncated_calls: int = 0
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
     def token_totals(self) -> dict:
@@ -100,13 +107,19 @@ class LlmUsage:
             self.completion_tokens += llm_result.get("completion_tokens", 0)
             self.cache_read_tokens += llm_result.get("cache_read_tokens", 0)
             self.cache_write_tokens += llm_result.get("cache_write_tokens", 0)
+            self.truncated_calls += int(llm_result.get("finish_reason") == TRUNCATED_FINISH_REASON)
+
+
+#: The finish_reason a result carries when its reply was cut off at a token
+#: limit: STOP_REASON_MAP's value for both TRUNCATED_STOP_REASONS.
+TRUNCATED_FINISH_REASON = "length"
 
 
 # Keys call_llm consumes itself; everything else in **kwargs is forwarded to the
 # provider SDK untouched.
 _EXPLICIT_KWARGS = frozenset({
     "provider", "model", "temperature", "max_tokens", "retry_count", "stage",
-    "enable_prompt_caching", "cancel_check",
+    "enable_prompt_caching", "cancel_check", "keep_truncated",
 })
 
 
@@ -128,6 +141,8 @@ def _resolve_call_config(stage: str, kwargs: dict) -> dict:
         # llm.retry._call_with_retry so a cancel fires between retry
         # attempts, not just before the call is first dispatched.
         "cancel_check": kwargs.get("cancel_check"),
+        # True: a reply cut off at the token cap is returned, not raised.
+        "keep_truncated": kwargs.get("keep_truncated", False),
         "extra_kwargs": {k: v for k, v in kwargs.items() if k not in _EXPLICIT_KWARGS},
     }
 
@@ -238,6 +253,14 @@ def call_llm(stage: str, messages: list, response_format=None, **kwargs) -> dict
             or provider is not supported
         botocore.exceptions.ClientError: On non-retryable Bedrock errors or
             exhausted retries
+        LLMTruncatedError: The reply was cut off at the token cap. It is
+            logged and counted like a returned call first; its ``result``
+            carries the partial text and what the call cost. Not raised with
+            ``keep_truncated=True``: the result is returned instead, its
+            finish_reason TRUNCATED_FINISH_REASON and its content the partial
+            reply. That is for a caller that makes one call, not a batch it
+            could split (split_on_truncation), and whose handling of a partial
+            reply is already the outcome it wants.
     """
     # First: a structurally broken message list (see _validate_messages)
     # never reaches the prompt log or an API (#640). Content type is left to
@@ -273,11 +296,28 @@ def call_llm(stage: str, messages: list, response_format=None, **kwargs) -> dict
         },
     )
 
-    result = handler(messages, response_format, cfg)
+    try:
+        result = handler(messages, response_format, cfg)
+    except LLMTruncatedError as e:
+        # A cut-off reply was billed like any other: log it and count its
+        # model exactly as a returned call, then let the caller decide.
+        _record_response(log_id, stage, cfg, e.result)
+        if not cfg["keep_truncated"]:
+            raise
+        logger.warning("LLM reply for %s was cut off (stopReason=%s); returning the partial reply",
+                       stage, e.stop_reason)
+        return e.result
+    _record_response(log_id, stage, cfg, result)
+    return result
 
-    # Single exit point. Previously this block was copy-pasted into all three
-    # return branches, so a change to the logging signature had to land in three
-    # places and missing one silently dropped the log (#273).
+
+def _record_response(log_id: object, stage: str, cfg: dict, result: dict) -> None:
+    """Log one call's response and count the model that served it.
+
+    The single exit point. Previously this block was copy-pasted into all three
+    return branches, so a change to the logging signature had to land in three
+    places and missing one silently dropped the log (#273).
+    """
     log_prompt_response(
         log_id=log_id,
         response=result,
@@ -287,4 +327,32 @@ def call_llm(stage: str, messages: list, response_format=None, **kwargs) -> dict
     # Record what actually served the call, not what was configured (#444).
     with _MODELS_USED_LOCK:
         _MODELS_USED[result.get("model") or cfg["model"]] += 1
-    return result
+
+
+def split_on_truncation[Item, Outcome](
+    items: Sequence[Item],
+    call: Callable[[Sequence[Item]], Outcome],
+    *,
+    on_truncated: Callable[[LLMTruncatedError], None],
+    on_single_truncated: Callable[[Sequence[Item], LLMTruncatedError], Outcome],
+) -> list[Outcome]:
+    """``call(items)``, and when its reply is cut off, ``call`` on each half of
+    ``items`` instead, down to one item: the same batch is never re-sent at the
+    same cap. Returns one outcome per call that answered, in item order.
+
+    ``on_truncated`` gets every LLMTruncatedError, so the caller adds the cut
+    call's billed ``result`` to its totals. One item that is still cut off
+    gets the caller's ``on_single_truncated(items, error)`` instead -- its
+    failure path, which returns an outcome or raises.
+    """
+    try:
+        return [call(items)]
+    except LLMTruncatedError as e:
+        truncated = e  # `e` is unbound once the except block ends
+    on_truncated(truncated)
+    if len(items) <= 1:
+        return [on_single_truncated(items, truncated)]
+    middle = len(items) // 2
+    halves = (items[:middle], items[middle:])
+    return [outcome for half in halves for outcome in split_on_truncation(
+        half, call, on_truncated=on_truncated, on_single_truncated=on_single_truncated)]

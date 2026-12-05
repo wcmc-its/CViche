@@ -17,7 +17,8 @@ stage3b module.
 import json
 import logging
 import re
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass
 from typing import NamedTuple, TypedDict
 
 from ..core.retired_taxonomy_codes import live_taxonomy_code
@@ -28,8 +29,9 @@ from ..core.source_placement import (
     filed_twice_by_the_cv,
     source_placement,
 )
+from ..llm.bedrock import LLMTruncatedError
 from ..llm.retry import LLMOutageError
-from ..llm_client import call_llm
+from ..llm_client import call_llm, split_on_truncation
 from ..log_redaction import redacted_error_label
 from .context import TaxonomyContext
 from .fragment_merge import SKIP_ORGANIZATION, merge_into_parent
@@ -107,6 +109,17 @@ class _BatchStats:
     llm_batches: int = 0  # 1 if this batch attempted an LLM call, else 0
     observed_model: str | None = None  # model id the API actually served (#459)
     failed_batches: int = 0  # 1 if this batch's LLM call raised, else 0
+    # Calls whose reply was cut off at the token cap: each was split in half
+    # (_classify_splitting), or, for one entry, fell back (truncated_entries).
+    truncated_calls: int = 0
+    truncated_entries: int = 0  # entries whose one-entry call was still cut off
+
+    def plus(self, other: _BatchStats) -> _BatchStats:
+        """The two contributions summed; the later observed model wins."""
+        mine, theirs = asdict(self), asdict(other)
+        model = theirs.pop("observed_model") or mine.pop("observed_model")
+        return _BatchStats(**{key: value + theirs[key] for key, value in mine.items()
+                              if key != "observed_model"}, observed_model=model)
 
 
 @dataclass(frozen=True)
@@ -138,6 +151,8 @@ class ClassificationStats(TypedDict):
     fallback_entries: int
     empty_entries: int
     invalid_code_entries: int
+    truncated_calls: int
+    truncated_entries: int
 
 
 def _valid_taxonomy_codes(taxonomy: dict) -> set[str]:
@@ -416,6 +431,10 @@ Return ONLY valid JSON with the classifications array."""
         # stages 4-6 on entries nobody actually classified. Fail the run
         # instead (unlike the generic except below).
         raise
+    except LLMTruncatedError:
+        # Not a failure of this batch's entries: the reply ran out of room.
+        # _classify_splitting sends each half of the batch instead.
+        raise
     except Exception:
         # Every entry in this batch falls back to the default code below;
         # the caller aggregates failed_batches and fails the run if NO
@@ -434,8 +453,20 @@ Return ONLY valid JSON with the classifications array."""
     # Build index lookup for classifications (runs OUTSIDE the try/except
     # above -- see _index_classifications_by_position's docstring for why).
     class_by_idx = _index_classifications_by_position(classifications, batch_start)
+    return _batch_results(batch_entries, class_by_idx, batch_start, all_suggested_codes,
+                          valid_codes), stats
 
-    # Map results back to entries
+
+def _batch_results(
+    batch_entries: list[dict],
+    class_by_idx: dict,
+    batch_start: int,
+    all_suggested_codes: list[str],
+    valid_codes: set[str],
+) -> list[dict]:
+    """Each entry of the batch with its classification from ``class_by_idx``
+    (keyed by position in ``batch_entries``); an entry it lacks falls back to
+    the default code, and an empty entry is marked empty_entry."""
     results = []
     for orig_idx, entry in enumerate(batch_entries):
         # _entry_text again: re-walks ALL of batch_entries, so a malformed
@@ -511,6 +542,73 @@ Return ONLY valid JSON with the classifications array."""
                     "classification_source": "fallback"
                 })
 
+    return results
+
+
+def _one_text_entry_each(batch_entries: list[dict], batch_start: int) -> list[list[tuple[int, dict]]]:
+    """The batch's (offset, entry) pairs in runs that each hold one entry with
+    text and the empty entries around it. Splitting runs, not entries, halves
+    what the prompt lists: an empty entry is never in it, so a half that
+    differed only by empty entries would re-send the same prompt."""
+    runs: list[list[tuple[int, dict]]] = []
+    for offset, entry in enumerate(batch_entries, start=batch_start):
+        holds_text = bool(_entry_text(entry).strip())
+        if not runs or (holds_text and any(_entry_text(e).strip() for _, e in runs[-1])):
+            runs.append([])
+        runs[-1].append((offset, entry))
+    return runs
+
+
+def _classify_splitting(
+    batch_entries: list[dict],
+    batch_start: int,
+    all_suggested_codes: list[str],
+    system_prompt: str,
+    valid_codes: set[str],
+    cache_system_prompt: bool = True,
+    user_prefix: str = "",
+) -> tuple[list[dict], _BatchStats]:
+    """_classify_one_batch, except that a reply cut off at the token cap is
+    answered by classifying each half of the batch on its own, down to one
+    entry (split_on_truncation): the same entries are never re-sent at the
+    same cap. One entry still cut off takes the failed-batch path: it falls
+    back to the default code and counts in failed_batches and
+    truncated_entries. Empty entries go with a neighbour (_one_text_entry_each). Every cut-off call counts in llm_batches and
+    truncated_calls, and its cost in cost."""
+    cut_off = _BatchStats()
+
+    def classify(part: Sequence[list[tuple[int, dict]]]) -> tuple[list[dict], _BatchStats]:
+        pairs = [pair for chunk in part for pair in chunk]
+        return _classify_one_batch(
+            [entry for _, entry in pairs], pairs[0][0], all_suggested_codes, system_prompt,
+            valid_codes, cache_system_prompt=cache_system_prompt, user_prefix=user_prefix)
+
+    def on_truncated(error: LLMTruncatedError) -> None:
+        nonlocal cut_off
+        cut_off = cut_off.plus(_BatchStats(
+            input_tokens=error.result["prompt_tokens"], output_tokens=error.result["completion_tokens"],
+            cost=error.result["cost"], llm_batches=1, observed_model=error.result.get("model"),
+            truncated_calls=1))
+        logger.warning("Stage 3b: classification reply cut off at the token cap (%s); "
+                       "splitting the batch", error.stop_reason)
+
+    def on_single_truncated(part: Sequence[list[tuple[int, dict]]],
+                            _error: LLMTruncatedError) -> tuple[list[dict], _BatchStats]:
+        [chunk] = part
+        offset = chunk[0][0]
+        logger.warning("Stage 3b: the reply for the entry at offset %d alone was cut off; "
+                       "it falls back to the default code", offset)
+        return (_batch_results([entry for _, entry in chunk], {}, offset, all_suggested_codes, valid_codes),
+                _BatchStats(failed_batches=1, truncated_entries=1))
+
+    outcomes = split_on_truncation(
+        _one_text_entry_each(batch_entries, batch_start), classify,
+        on_truncated=on_truncated, on_single_truncated=on_single_truncated)
+    stats = cut_off
+    results: list[dict] = []
+    for part_results, part_stats in outcomes:
+        results.extend(part_results)
+        stats = stats.plus(part_stats)
     return results, stats
 
 
@@ -549,6 +647,8 @@ def classify_entries_batch(
     llm_batches = 0  # batches that attempted an LLM call
     observed_model = None  # model id the API actually served (#459)
     failed_batches = 0  # batches whose LLM call raised (entries fell back)
+    truncated_calls = 0  # calls cut off at the token cap (see _BatchStats)
+    truncated_entries = 0
 
     all_suggested_codes, taxonomy_ref = _build_taxonomy_ref_for_batch(taxonomy_context, taxonomy)
     valid_codes = _valid_taxonomy_codes(taxonomy)
@@ -570,7 +670,7 @@ def classify_entries_batch(
     for batch_start in range(0, len(entries), batch_size):
         batch_entries = entries[batch_start:batch_start + batch_size]
 
-        batch_results, batch_stats = _classify_one_batch(
+        batch_results, batch_stats = _classify_splitting(
             batch_entries, batch_start, all_suggested_codes,
             system_prompt, valid_codes, cache_system_prompt=cache_system_prompt,
             user_prefix=user_prefix,
@@ -581,6 +681,8 @@ def classify_entries_batch(
         total_cost += batch_stats.cost
         llm_batches += batch_stats.llm_batches
         failed_batches += batch_stats.failed_batches
+        truncated_calls += batch_stats.truncated_calls
+        truncated_entries += batch_stats.truncated_entries
         observed_model = batch_stats.observed_model or observed_model
 
     stats: ClassificationStats = {
@@ -611,6 +713,10 @@ def classify_entries_batch(
         # from "llm" (clean) and "fallback" (the whole batch's call failed)
         # so this specific degradation mode is visible in the artifact.
         "invalid_code_entries": sum(1 for r in all_results if r.get("classification_source") == "llm_invalid_code"),
+        # Replies cut off at the token cap, each answered by splitting its
+        # batch; and the entries still cut off alone, which fell back.
+        "truncated_calls": truncated_calls,
+        "truncated_entries": truncated_entries,
     }
 
     return all_results, stats
@@ -808,7 +914,96 @@ def validate_t_classifications(
     # (the #601 hoist pattern applied here too), not inline, so it reads
     # and is tested the same way the main classification prompt is.
     system_prompt = _T_VALIDATION_SYSTEM_PROMPT_TEMPLATE.format(taxonomy_ref=taxonomy_ref)
+    valid_codes = _valid_taxonomy_codes(taxonomy)
 
+    # Apply reclassifications to copies, never the caller's own entries:
+    # this is untrusted LLM output, and a caller shouldn't be able to
+    # observe a half-applied mutation of its own list on partial failure.
+    updated_entries = [dict(e) for e in entries]
+    spend = _PassSpend()
+    try:
+        reclassified_count = sum(split_on_truncation(
+            t_entries,
+            lambda part: _t_validate_part(part, system_prompt, valid_codes, updated_entries, spend),
+            on_truncated=spend.add_truncated,
+            on_single_truncated=spend.leave_cut_off_entry,  # it keeps T
+        ))
+    except LLMOutageError:  # provider down past the outage budget (#810): fail the run, don't degrade
+        raise
+    except Exception as exc:
+        logger.error("Stage 3b T-validation failed: %s", redacted_error_label(exc),
+                     extra={"t_entries_reviewed": len(t_entries)})
+        logger.debug("Stage 3b T-validation failed", exc_info=True)  # the traceback ends in str(e) (§4.7)
+        # Nothing was applied: a part's reclassifications land only in
+        # updated_entries, which is dropped here, so the caller's original
+        # entries -- never mutated -- come back untouched on any failure.
+        return entries, {
+            "t_entries_reviewed": len(t_entries),
+            "t_entries_reclassified": 0,
+            "cost": 0.0,
+            "error": str(exc),
+        }
+    return updated_entries, {
+        "t_entries_reviewed": len(t_entries),
+        "t_entries_reclassified": reclassified_count,
+        **spend.stats(),
+    }
+
+
+@dataclass
+class _PassSpend:
+    """Tokens and cost over the calls of one second pass (T-validation,
+    fragment reconnection), and its replies cut off at the token cap: each
+    answered by splitting the pass's entries in half, or, for one entry,
+    leaving it as it was (truncated_entries)."""
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cost: float = 0.0
+    truncated_calls: int = 0
+    truncated_entries: int = 0
+
+    def add(self, llm_result: dict) -> None:
+        self.input_tokens += llm_result["prompt_tokens"]
+        self.output_tokens += llm_result["completion_tokens"]
+        self.cost += llm_result["cost"]
+
+    def add_truncated(self, error: LLMTruncatedError) -> None:
+        """split_on_truncation's on_truncated: bill the cut-off call."""
+        self.add(error.result)
+        self.truncated_calls += 1
+        logger.warning("Stage 3b second pass: reply cut off at the token cap (%s); "
+                       "splitting its entries", error.stop_reason)
+
+    def leave_cut_off_entry(self, part: Sequence[tuple[int, dict]], _error: LLMTruncatedError) -> int:
+        """split_on_truncation's on_single_truncated: the one entry whose reply
+        is still cut off is left as it was, as every entry is when the pass
+        fails. Returns 0: nothing changed."""
+        [(idx, _entry)] = part
+        self.truncated_entries += 1
+        logger.warning("Stage 3b second pass: the reply for entry %d alone was cut off; "
+                       "it is left as it was", idx)
+        return 0
+
+    def stats(self) -> dict:
+        """The pass's token, cost and cut-off keys; the cut-off ones only when
+        a reply was cut off."""
+        cut_off = ({"truncated_calls": self.truncated_calls, "truncated_entries": self.truncated_entries}
+                   if self.truncated_calls else {})
+        return {"input_tokens": self.input_tokens, "output_tokens": self.output_tokens,
+                "cost": self.cost, **cut_off}
+
+
+def _t_validate_part(
+    t_entries: Sequence[tuple[int, dict]],
+    system_prompt: str,
+    valid_codes: set[str],
+    updated_entries: list[dict],
+    spend: _PassSpend,
+) -> int:
+    """One T-validation call over ``t_entries`` ((index, entry) pairs into
+    ``updated_entries``), its reclassifications applied to
+    ``updated_entries``. Returns how many it reclassified. Raises on any
+    failure, before applying anything."""
     # Format entries for review
     entries_text = []
     for idx, entry in t_entries:
@@ -834,134 +1029,92 @@ Respond with a JSON array of objects, one per entry:
 ]
 """
 
-    # Log prompt
     messages = [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": user_prompt}
     ]
-    try:
-        llm_result = call_llm(
-            stage="stage_3b",
-            messages=messages,
-            response_format={"type": "json_object"},
-            temperature=0.1
-        )
+    llm_result = call_llm(
+        stage="stage_3b",
+        messages=messages,
+        response_format={"type": "json_object"},
+        temperature=0.1
+    )
+    spend.add(llm_result)
+    reclassifications = _parse_t_validation_response(llm_result["content"])
 
-        # Parse response
-        content = llm_result["content"]
+    reclassified_count = 0
+    malformed = 0
+    # Only an entry the prompt offered may be moved: the model never saw the
+    # notes kept back above, so an index naming one is not an answer about it.
+    offered_indices = {i for i, _ in t_entries}
+    for reclass in reclassifications:
+        if not isinstance(reclass, dict):
+            malformed += 1
+            continue
 
-        reclassifications = _parse_t_validation_response(content)
+        entry_idx = reclass.get("entry_index")
+        # bool is a subclass of int (isinstance(True, int) is True), so a
+        # boolean entry_index must be excluded explicitly or it would
+        # pass this check and index entries[True]/entries[False].
+        if (not isinstance(entry_idx, int) or isinstance(entry_idx, bool)
+                or entry_idx not in offered_indices):
+            malformed += 1
+            continue
 
-        valid_codes = _valid_taxonomy_codes(taxonomy)
-
-        # Apply reclassifications to copies, never the caller's own entries:
-        # this is untrusted LLM output, and a caller shouldn't be able to
-        # observe a half-applied mutation of its own list on partial failure.
-        updated_entries = [dict(e) for e in entries]
-
-        reclassified_count = 0
-        malformed = 0
-        # Only an entry the prompt offered may be moved: the model never saw the
-        # notes kept back above, so an index naming one is not an answer about it.
-        offered_indices = {i for i, _ in t_entries}
-        for reclass in reclassifications:
-            if not isinstance(reclass, dict):
-                malformed += 1
-                continue
-
-            entry_idx = reclass.get("entry_index")
-            # bool is a subclass of int (isinstance(True, int) is True), so a
-            # boolean entry_index must be excluded explicitly or it would
-            # pass this check and index entries[True]/entries[False].
-            if (not isinstance(entry_idx, int) or isinstance(entry_idx, bool)
-                    or entry_idx not in offered_indices):
-                malformed += 1
-                continue
-
-            raw_new_code = live_taxonomy_code(reclass.get("new_code")) or "T"
-            # isinstance-guard before the set membership check: `new_code` is
-            # untrusted LLM output and could be any JSON type, which would
-            # raise TypeError: unhashable type on `in valid_codes` instead of
-            # degrading to "T".
-            new_code_rejected = not isinstance(raw_new_code, str) or raw_new_code not in valid_codes
-            kept_t_tag = "T-validation confirmed"
-            if new_code_rejected:
-                logger.warning(
-                    "Stage 3b T-validation: LLM returned unknown taxonomy "
-                    "code %r for entry %d; keeping T", raw_new_code, entry_idx
-                )
-                new_code = "T"
-                kept_t_tag = "T-validation: unknown code rejected, kept T"
-            elif raw_new_code in T_VALIDATION_FORBIDDEN_CODES:
-                logger.info(
-                    "Stage 3b T-validation: %s is not a T-validation target "
-                    "(entry %d); keeping T", raw_new_code, entry_idx
-                )
-                new_code = "T"
-                kept_t_tag = f"T-validation: {raw_new_code} not allowed, kept T"
-            else:
-                new_code = raw_new_code
-            confidence = _normalize_confidence(reclass.get("confidence"), 0.5)
-            reasoning = reclass.get("reasoning", "")
-            if not isinstance(reasoning, str):
-                reasoning = ""
-
-            old_code = updated_entries[entry_idx].get("taxonomy_code")
-            if old_code == "T" and new_code != "T":
-                updated_entries[entry_idx]["taxonomy_code"] = new_code
-                updated_entries[entry_idx]["taxonomy_confidence"] = confidence
-                updated_entries[entry_idx]["classification_reasoning"] = f"[T-validation reclassified from T] {reasoning}"
-                updated_entries[entry_idx]["t_validation_applied"] = True
-                _fold_into_mentee_row(updated_entries, entry_idx, reasoning)
-                reclassified_count += 1
-            elif old_code == "T" and new_code == "T":
-                # T was confirmed for real, or the LLM proposed a code that
-                # doesn't exist in the taxonomy (or one in
-                # T_VALIDATION_FORBIDDEN_CODES) and got coerced back to T --
-                # these are different outcomes (one is agreement, the other
-                # is a rejected proposal) and must read differently in
-                # the artifact, not both as "confirmed" (#5.3/#5.10: a
-                # rejected result silently relabelled as a clean one is the
-                # exact failure those rules exist to catch).
-                updated_entries[entry_idx]["classification_reasoning"] = f"[{kept_t_tag}] {reasoning}"
-                updated_entries[entry_idx]["t_validation_applied"] = True
-
-        if malformed:
+        raw_new_code = live_taxonomy_code(reclass.get("new_code")) or "T"
+        # isinstance-guard before the set membership check: `new_code` is
+        # untrusted LLM output and could be any JSON type, which would
+        # raise TypeError: unhashable type on `in valid_codes` instead of
+        # degrading to "T".
+        new_code_rejected = not isinstance(raw_new_code, str) or raw_new_code not in valid_codes
+        kept_t_tag = "T-validation confirmed"
+        if new_code_rejected:
             logger.warning(
-                "Stage 3b T-validation: skipped %d malformed reclassification "
-                "object(s)", malformed
+                "Stage 3b T-validation: LLM returned unknown taxonomy "
+                "code %r for entry %d; keeping T", raw_new_code, entry_idx
             )
+            new_code = "T"
+            kept_t_tag = "T-validation: unknown code rejected, kept T"
+        elif raw_new_code in T_VALIDATION_FORBIDDEN_CODES:
+            logger.info(
+                "Stage 3b T-validation: %s is not a T-validation target "
+                "(entry %d); keeping T", raw_new_code, entry_idx
+            )
+            new_code = "T"
+            kept_t_tag = f"T-validation: {raw_new_code} not allowed, kept T"
+        else:
+            new_code = raw_new_code
+        confidence = _normalize_confidence(reclass.get("confidence"), 0.5)
+        reasoning = reclass.get("reasoning", "")
+        if not isinstance(reasoning, str):
+            reasoning = ""
 
-        # Calculate cost (call_llm already returns token counts and priced cost)
-        input_tokens = llm_result["prompt_tokens"]
-        output_tokens = llm_result["completion_tokens"]
-        cost = llm_result["cost"]
+        old_code = updated_entries[entry_idx].get("taxonomy_code")
+        if old_code == "T" and new_code != "T":
+            updated_entries[entry_idx]["taxonomy_code"] = new_code
+            updated_entries[entry_idx]["taxonomy_confidence"] = confidence
+            updated_entries[entry_idx]["classification_reasoning"] = f"[T-validation reclassified from T] {reasoning}"
+            updated_entries[entry_idx]["t_validation_applied"] = True
+            _fold_into_mentee_row(updated_entries, entry_idx, reasoning)
+            reclassified_count += 1
+        elif old_code == "T" and new_code == "T":
+            # T was confirmed for real, or the LLM proposed a code that
+            # doesn't exist in the taxonomy (or one in
+            # T_VALIDATION_FORBIDDEN_CODES) and got coerced back to T --
+            # these are different outcomes (one is agreement, the other
+            # is a rejected proposal) and must read differently in
+            # the artifact, not both as "confirmed" (#5.3/#5.10: a
+            # rejected result silently relabelled as a clean one is the
+            # exact failure those rules exist to catch).
+            updated_entries[entry_idx]["classification_reasoning"] = f"[{kept_t_tag}] {reasoning}"
+            updated_entries[entry_idx]["t_validation_applied"] = True
 
-        stats = {
-            "t_entries_reviewed": len(t_entries),
-            "t_entries_reclassified": reclassified_count,
-            "input_tokens": input_tokens,
-            "output_tokens": output_tokens,
-            "cost": cost
-        }
-
-        return updated_entries, stats
-
-    except LLMOutageError:  # provider down past the outage budget (#810): fail the run, don't degrade
-        raise
-    except Exception as exc:
-        logger.error("Stage 3b T-validation failed: %s", redacted_error_label(exc),
-                     extra={"t_entries_reviewed": len(t_entries)})
-        logger.debug("Stage 3b T-validation failed", exc_info=True)  # the traceback ends in str(e) (§4.7)
-        # Nothing was applied: updated_entries only gets built after a
-        # successful parse above, so the caller's original entries -- never
-        # mutated -- come back untouched on any failure here.
-        return entries, {
-            "t_entries_reviewed": len(t_entries),
-            "t_entries_reclassified": 0,
-            "cost": 0.0,
-            "error": str(exc),
-        }
+    if malformed:
+        logger.warning(
+            "Stage 3b T-validation: skipped %d malformed reclassification "
+            "object(s)", malformed
+        )
+    return reclassified_count
 
 
 def reconnect_fragments(
@@ -1028,8 +1181,39 @@ def reconnect_fragments(
     if not fragment_candidates:
         return entries, {"fragments_reviewed": 0, "fragments_reconnected": 0, "cost": 0.0}
 
-    # Build prompt for fragment analysis
-    system_prompt = """You are analyzing CV entries to identify fragments that belong with adjacent entries.
+    spend = _PassSpend()
+    reconnected = [0]  # per part, as each part's decisions are applied
+    try:
+        split_on_truncation(
+            fragment_candidates,
+            lambda part: reconnected.append(_reconnect_part(part, entries, spend)),
+            on_truncated=spend.add_truncated,
+            on_single_truncated=lambda part, error: _left_alone(spend, part, error),
+        )
+    except LLMOutageError:  # provider down past the outage budget (#810): fail the run, don't degrade
+        raise
+    except Exception as e:
+        logger.error(
+            "Stage 3b fragment reconnection failed: %s", redacted_error_label(e),
+            extra={"fragments_reviewed": len(fragment_candidates)},
+        )
+        logger.debug("Stage 3b fragment reconnection failed", exc_info=True)  # the traceback ends in str(e) (§4.7)
+        # Report reconnections already applied to entries before the error.
+        return entries, {"fragments_reviewed": len(fragment_candidates), "fragments_reconnected": sum(reconnected), "cost": 0.0, "error": str(e)}
+    return entries, {
+        "fragments_reviewed": len(fragment_candidates),
+        "fragments_reconnected": sum(reconnected),
+        **spend.stats(),
+    }
+
+
+def _left_alone(spend: _PassSpend, part: Sequence[dict], error: LLMTruncatedError) -> None:
+    """Fragment reconnection's on_single_truncated: the candidate is left as it was."""
+    [candidate] = part
+    spend.leave_cut_off_entry([(candidate["index"], candidate["entry"])], error)
+
+
+_FRAGMENT_SYSTEM_PROMPT = """You are analyzing CV entries to identify fragments that belong with adjacent entries.
 
 Some CV entries get incorrectly split during extraction, creating orphaned fragments like:
 - Location-only lines: "University, Columbus, OH"
@@ -1051,9 +1235,14 @@ Respond with JSON:
 }
 """
 
+
+def _reconnect_part(candidates: Sequence[dict], entries: list[dict], spend: _PassSpend) -> int:
+    """One fragment-reconnection call over ``candidates``, its decisions
+    applied to ``entries`` in place. Returns how many it reconnected. Raises
+    on any failure; a reply that parses has its decisions applied in full."""
     # Format fragments for review
     fragments_text = []
-    for fc in fragment_candidates:
+    for fc in candidates:
         idx = fc["index"]
         entry = fc["entry"]
         prev_entry = fc["prev_entry"]
@@ -1073,93 +1262,65 @@ Fragment at index {idx}:
   Next entry [{next_code}]: "{next_text}"
 """)
 
-    user_prompt = f"""Analyze these {len(fragment_candidates)} fragments and determine where they belong:
+    user_prompt = f"""Analyze these {len(candidates)} fragments and determine where they belong:
 
 {chr(10).join(fragments_text)}
 """
 
-    # Log prompt
     messages = [
-        {"role": "system", "content": system_prompt},
+        {"role": "system", "content": _FRAGMENT_SYSTEM_PROMPT},
         {"role": "user", "content": user_prompt}
     ]
-    try:
-        llm_result = call_llm(
-            stage="stage_3b",
-            messages=messages,
-            response_format={"type": "json_object"},
-            temperature=0.1
-        )
+    llm_result = call_llm(
+        stage="stage_3b",
+        messages=messages,
+        response_format={"type": "json_object"},
+        temperature=0.1
+    )
+    spend.add(llm_result)
+    result = json.loads(llm_result["content"])
+    fragment_decisions = result.get("fragments", [])
 
-        content = llm_result["content"]
-        result = json.loads(content)
-        fragment_decisions = result.get("fragments", [])
+    # Apply reconnections
+    reconnected_count = 0
+    for decision in fragment_decisions:
+        if not isinstance(decision, dict):
+            continue
+        idx = decision.get("index")
+        belongs_to = decision.get("belongs_to", "standalone")
+        reasoning = decision.get("reasoning", "")
+        if not isinstance(reasoning, str):
+            reasoning = ""
 
-        # Apply reconnections
-        reconnected_count = 0
-        for decision in fragment_decisions:
-            if not isinstance(decision, dict):
-                continue
-            idx = decision.get("index")
-            belongs_to = decision.get("belongs_to", "standalone")
-            reasoning = decision.get("reasoning", "")
-            if not isinstance(reasoning, str):
-                reasoning = ""
+        # bool is a subclass of int (isinstance(True, int) is True), so a
+        # boolean index must be excluded explicitly or it would pass this
+        # check and index entries[True]/entries[False].
+        valid_idx = (isinstance(idx, int) and not isinstance(idx, bool)
+                     and 0 <= idx < len(entries))
+        if valid_idx:
+            entry = entries[idx]
 
-            # bool is a subclass of int (isinstance(True, int) is True), so a
-            # boolean index must be excluded explicitly or it would pass this
-            # check and index entries[True]/entries[False].
-            valid_idx = (isinstance(idx, int) and not isinstance(idx, bool)
-                         and 0 <= idx < len(entries))
-            if valid_idx:
-                entry = entries[idx]
+            if belongs_to == "previous" and idx > 0:
+                prev_entry = entries[idx - 1]
+                entry["fragment_of"] = idx - 1
+                entry["fragment_reasoning"] = reasoning
+                entry["taxonomy_code"] = prev_entry.get("taxonomy_code", "T")
+                entry["taxonomy_confidence"] = 0.3  # Low confidence for fragments
+                entry["is_fragment"] = True
+                reconnected_count += 1
 
-                if belongs_to == "previous" and idx > 0:
-                    prev_entry = entries[idx - 1]
-                    entry["fragment_of"] = idx - 1
-                    entry["fragment_reasoning"] = reasoning
-                    entry["taxonomy_code"] = prev_entry.get("taxonomy_code", "T")
-                    entry["taxonomy_confidence"] = 0.3  # Low confidence for fragments
-                    entry["is_fragment"] = True
-                    reconnected_count += 1
+            elif belongs_to == "next" and idx < len(entries) - 1:
+                next_entry = entries[idx + 1]
+                entry["fragment_of"] = idx + 1
+                entry["fragment_reasoning"] = reasoning
+                entry["taxonomy_code"] = next_entry.get("taxonomy_code", "T")
+                entry["taxonomy_confidence"] = 0.3
+                entry["is_fragment"] = True
+                reconnected_count += 1
 
-                elif belongs_to == "next" and idx < len(entries) - 1:
-                    next_entry = entries[idx + 1]
-                    entry["fragment_of"] = idx + 1
-                    entry["fragment_reasoning"] = reasoning
-                    entry["taxonomy_code"] = next_entry.get("taxonomy_code", "T")
-                    entry["taxonomy_confidence"] = 0.3
-                    entry["is_fragment"] = True
-                    reconnected_count += 1
-
-                elif belongs_to == "standalone":
-                    entry["fragment_reasoning"] = f"[Confirmed standalone] {reasoning}"
-
-        # Calculate cost (call_llm already returns token counts and priced cost)
-        input_tokens = llm_result["prompt_tokens"]
-        output_tokens = llm_result["completion_tokens"]
-        cost = llm_result["cost"]
-
-        stats = {
-            "fragments_reviewed": len(fragment_candidates),
-            "fragments_reconnected": reconnected_count,
-            "input_tokens": input_tokens,
-            "output_tokens": output_tokens,
-            "cost": cost
-        }
-
-        return entries, stats
-
-    except LLMOutageError:  # provider down past the outage budget (#810): fail the run, don't degrade
-        raise
-    except Exception as e:
-        logger.error(
-            "Stage 3b fragment reconnection failed: %s", redacted_error_label(e),
-            extra={"fragments_reviewed": len(fragment_candidates)},
-        )
-        logger.debug("Stage 3b fragment reconnection failed", exc_info=True)  # the traceback ends in str(e) (§4.7)
-        # Report reconnections already applied to entries before the error.
-        return entries, {"fragments_reviewed": len(fragment_candidates), "fragments_reconnected": locals().get("reconnected_count", 0), "cost": 0.0, "error": str(e)}
+            elif belongs_to == "standalone":
+                entry["fragment_reasoning"] = f"[Confirmed standalone] {reasoning}"
+    return reconnected_count
 
 
 #: An entry text that opens a year group: a four-digit year, an optional
