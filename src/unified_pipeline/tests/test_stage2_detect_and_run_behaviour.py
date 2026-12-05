@@ -2195,6 +2195,84 @@ def test_without_carry_the_same_records_shift_one_line_off(monkeypatch):
     assert cost_info["batch_carry"] == stage2.BatchCarryCounts(edges=2, skipped_over_max=2)
 
 
+_URL_PREFIX = "https://pubmed.ncbi.nlm.nih.gov/"
+
+
+def _citation_then_url_records(n_records):
+    """One single-line record, then ``n_records`` publications laid out as a
+    citation paragraph followed by its own URL paragraph (#2233). Citations sit
+    on odd indices, so the hard cut at 50 lands between citation 49 and its
+    URL at 50. No blank lines or labels: nothing moves the cut."""
+    elements = [_para(0, "Invented list preamble line")]
+    for k in range(n_records):
+        elements += [_para(1 + 2 * k, f"Author{k} A, Coauthor B. Invented study {k}. J Example Med. 2020;{k}:1-9."),
+                     _para(2 + 2 * k, f"{_URL_PREFIX}{99000000 + k}/")]
+    return elements
+
+
+def _citation_url_model(prompts: list):
+    """A stub that answers like the model did on TMQETQ: each non-URL line
+    heads a record and takes the URL line after it. A batch that opens on a URL
+    line is read out of phase instead -- every two lines from there, so each
+    URL is grouped with the citation after it."""
+
+    def fake(**kw):
+        prompt = kw["messages"][-1]["content"]
+        prompts.append(prompt)
+        lines = prompt.split("**Raw Data (Paragraphs):**\n", 1)[1].split("\n\n-----", 1)[0].splitlines()
+        indexed = [(int(m.group(1)), line[m.end():]) for line in lines if (m := _PROMPT_INDEX_RE.match(line))]
+        if indexed[0][1].startswith(_URL_PREFIX):
+            groups = [indexed[i:i + 2] for i in range(0, len(indexed), 2)]
+        else:
+            groups = []
+            for idx, text in indexed:
+                if text.startswith(_URL_PREFIX) and groups:
+                    groups[-1].append((idx, text))
+                else:
+                    groups.append([(idx, text)])
+        delimiters = [{"element_idx_start": g[0][0], "element_idx_end": g[-1][0],
+                       "element_type": "paragraph", "confidence": 0.9} for g in groups]
+        return _llm_result({"delimiters": delimiters})
+
+    return fake
+
+
+def _url_led_spans(entries, elements):
+    url_idx = {e["unified_idx"] for e in elements if e["text"].startswith(_URL_PREFIX)}
+    return [span for span in _spans(entries) if span[0] in url_idx]
+
+
+def test_carry_keeps_each_url_with_its_own_citation_across_the_cut(monkeypatch):
+    # TMQETQ (#2233): the cut fell between a citation and its URL, and every
+    # later entry opened on the previous paper's URL.
+    elements = _citation_then_url_records(35)  # 71 elements, one cut
+    prompts = []
+    monkeypatch.setattr(stage2, "call_llm", _citation_url_model(prompts))
+    entries, cost_info = stage2.detect_entries_for_section(
+        ["Peer-reviewed Research Articles"], elements, 0, 70, element_index_map=_idx_map(elements))
+
+    assert _url_led_spans(entries, elements) == []
+    assert _spans(entries) == [(0, 0)] + [(1 + 2 * k, 2 + 2 * k) for k in range(35)]
+    # The second batch opens on the cut citation, its URL in view.
+    assert [_prompt_indices(p)[0] for p in prompts] == ["0", "49"]
+    assert cost_info["batch_carry"] == stage2.BatchCarryCounts(edges=1, carried=1)
+
+
+def test_without_carry_entries_open_on_the_previous_paper_s_url(monkeypatch):
+    # Positive control for the test above: with the carry off, batch 2 opens on
+    # URL 50 and pairs each URL with the next citation -- so the test above can fail.
+    monkeypatch.setattr(stage2, "STAGE2_CARRY_MAX", 0)
+    elements = _citation_then_url_records(35)
+    prompts = []
+    monkeypatch.setattr(stage2, "call_llm", _citation_url_model(prompts))
+    entries, _ = stage2.detect_entries_for_section(
+        ["Peer-reviewed Research Articles"], elements, 0, 70, element_index_map=_idx_map(elements))
+
+    assert [_prompt_indices(p)[0] for p in prompts] == ["0", "50"]
+    assert (49, 49) in _spans(entries)
+    assert (50, 51) in _url_led_spans(entries, elements)
+
+
 def _date_blank_text_blank(n_records):
     """Date, blank, text, blank: a blank after every line, so the blank the
     record-aligned cut finds is as likely inside a record as between two."""
