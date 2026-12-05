@@ -2530,44 +2530,53 @@ def test_body_has_owner_contact_reads_a_entries_and_their_records():
 
 # --- #2241: a reply cut off at the token cap splits the group --------------------
 
-def _truncating_extractor(cap, calls):
-    """A stage-4 call_llm stub whose reply is cut off when the group holds more
-    than `cap` entries; otherwise every entry's title is its own text."""
-    import re
-
+def _cut_off(cost=0.05):
     from unified_pipeline.llm.bedrock import LLMTruncatedError
+
+    return LLMTruncatedError("cut", stop_reason="max_tokens", result={
+        "content": '{"entries": [', "cost": cost, "total_tokens": 70,
+        "cache_read_tokens": 3, "cache_write_tokens": 0, "finish_reason": "length"})
+
+
+def _truncating_extractor(cut, calls):
+    """A stage-4 call_llm stub whose reply is cut off when `cut(texts)` holds
+    for the group's entry texts; otherwise every entry's title is its own text."""
+    import re
 
     def fake_call_llm(*, messages, **_kwargs):
         texts = re.findall(r"\n\[Entry \d+\][^\n]*:\n([^\n]*)\n", messages[1]["content"])
         calls.append(texts)
-        if len(texts) > cap:
-            raise LLMTruncatedError("cut", stop_reason="max_tokens", result={
-                "content": '{"entries": [', "cost": 0.05, "total_tokens": 70,
-                "cache_read_tokens": 3, "cache_write_tokens": 0, "finish_reason": "length"})
+        if cut(texts):
+            raise _cut_off()
         return {"content": json.dumps({"entries": [
             {"entry_index": i, "title": text} for i, text in enumerate(texts)]}),
             "cost": 0.01, "total_tokens": 10}
     return fake_call_llm
 
 
+def _more_than(cap):
+    return lambda texts: len(texts) > cap
+
+
 def test_a_cut_off_group_is_extracted_in_halves(monkeypatch):
     calls = []
-    monkeypatch.setattr(extraction, "call_llm", _truncating_extractor(1, calls))
+    monkeypatch.setattr(extraction, "call_llm",
+                        _truncating_extractor(lambda texts: "Rank D" in texts and len(texts) > 1, calls))
     entries = [_d1_at(f"Rank {letter}", i) for i, letter in enumerate("ABCD")]
 
     result = extraction.extract_fields_batch(entries, 0, 1)
 
-    assert [len(c) for c in calls] == [4, 2, 1, 1, 2, 1, 1]
+    assert [len(c) for c in calls] == [4, 2, 2, 1, 1]
     assert [e["extracted_fields"]["title"] for e in result["entries"]] == ["Rank A", "Rank B", "Rank C", "Rank D"]
     assert all(e["extraction_success"] for e in result["entries"])
-    assert (result["success"], result["failed_groups"], result["truncated_calls"]) == (True, 0, 3)
-    assert result["cost"] == pytest.approx(3 * 0.05 + 4 * 0.01)  # the cut-off calls were billed
-    assert (result["tokens"], result["cache_read_tokens"]) == (3 * 70 + 4 * 10, 9)
+    assert (result["success"], result["failed_groups"], result["truncated_calls"]) == (True, 0, 2)
+    assert result["cost"] == pytest.approx(2 * 0.05 + 3 * 0.01)  # the cut-off calls were billed
+    assert (result["tokens"], result["cache_read_tokens"]) == (2 * 70 + 3 * 10, 6)
 
 
 def test_an_entry_still_cut_off_alone_takes_the_failed_group_path(monkeypatch):
     calls = []
-    monkeypatch.setattr(extraction, "call_llm", _truncating_extractor(0, calls))
+    monkeypatch.setattr(extraction, "call_llm", _truncating_extractor(_more_than(0), calls))
 
     result = extraction.extract_fields_batch([_d1_at("Rank A", 0), _d1_at("Rank B", 1)], 0, 1)
 
@@ -2576,6 +2585,58 @@ def test_an_entry_still_cut_off_alone_takes_the_failed_group_path(monkeypatch):
             for e in result["entries"]] == [(False, extraction.LLM_TRUNCATED, {})] * 2
     assert (result["success"], result["failed_groups"], result["truncated_calls"]) == (False, 1, 3)
 
+
+def test_a_group_with_one_entry_cut_off_alone_is_a_failed_group(monkeypatch):
+    """The other entry's half answered, but the group still lost an entry."""
+    calls = []
+    monkeypatch.setattr(extraction, "call_llm", _truncating_extractor(lambda texts: "Rank B" in texts, calls))
+
+    result = extraction.extract_fields_batch([_d1_at("Rank A", 0), _d1_at("Rank B", 1)], 0, 1)
+
+    assert [e["extraction_success"] for e in result["entries"]] == [True, False]
+    assert (result["success"], result["failed_groups"], result["truncated_calls"]) == (False, 1, 2)
+
+
+def test_the_batch_sums_the_cut_off_calls_of_every_code_group(monkeypatch):
+    calls = []
+    monkeypatch.setattr(extraction, "call_llm", _truncating_extractor(_more_than(1), calls))
+    entries = [_d1_at("Rank A", 0), _d1_at("Rank B", 1),
+               {"text": "Degree A", "taxonomy_code": "B1", "element_idx_start": 2, "element_idx_end": 2},
+               {"text": "Degree B", "taxonomy_code": "B1", "element_idx_start": 3, "element_idx_end": 3}]
+
+    result = extraction.extract_fields_batch(entries, 0, 1)
+
+    assert [len(c) for c in calls] == [2, 1, 1, 2, 1, 1]
+    assert result["truncated_calls"] == 2
+
+
+def test_an_entry_extracted_again_alone_whose_reply_is_cut_off_keeps_the_group_fields(monkeypatch):
+    """#2241 x #1575: the call of its own for an entry that borrowed values is
+    a splitting call too, so a cut-off reply is counted and stamped, not
+    raised out of stage 4. Both entries' cut-off calls are summed."""
+    from unified_pipeline.stage4.schemas import STAGE4_BORROWED_FIELDS_KEY, STAGE4_REEXTRACT_ERROR_KEY
+
+    reply = [dict(_CONTAMINATED_REPLY[0]), {**_CONTAMINATED_REPLY[2], "entry_index": 1}, _CONTAMINATED_REPLY[2]]
+    calls = []
+
+    def fake_call_llm(*, messages, **_kwargs):
+        size = messages[1]["content"].count("\n[Entry ")
+        calls.append(size)
+        if size == 1:
+            raise _cut_off()
+        return {"content": json.dumps({"entries": reply}), "cost": 0.03, "total_tokens": 300}
+
+    monkeypatch.setattr(extraction, "call_llm", fake_call_llm)
+
+    result = extraction.extract_fields_batch(_grant_group(), 0, 1)
+
+    by_idx = {e["element_idx_start"]: e for e in result["entries"]}
+    assert calls == [3, 1, 1]
+    for idx in (10, 11):
+        assert by_idx[idx][STAGE4_BORROWED_FIELDS_KEY]
+        assert by_idx[idx][STAGE4_REEXTRACT_ERROR_KEY] == extraction.LLM_TRUNCATED
+    assert (result["success"], result["truncated_calls"]) == (True, 2)
+    assert result["cost"] == pytest.approx(0.03 + 2 * 0.05)
 
 
 def test_the_stage_stats_sum_every_batchs_cut_off_calls(monkeypatch):

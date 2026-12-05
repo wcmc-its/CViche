@@ -700,8 +700,7 @@ Return ONLY valid JSON, no explanation."""
                     {"role": "system", "content": "You extract location information from CV data. Return only valid JSON."},
                     {"role": "user", "content": prompt}
                 ],
-                temperature=0.1,
-                keep_truncated=True,  # a cut-off reply fails to parse: no location, as before
+                temperature=0.1
             )
 
             response_text = llm_result["content"].strip()

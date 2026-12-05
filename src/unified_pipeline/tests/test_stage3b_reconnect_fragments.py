@@ -275,10 +275,11 @@ def test_invalid_json_content_falls_back_without_crashing(monkeypatch):
     entries, stats = classify.reconnect_fragments(_fragment_setup())
 
     assert stats["fragments_reconnected"] == 0
+    # "error" is what distinguishes this path from a real return. The call
+    # was billed before its reply failed to parse, so its spend is reported
+    # (#2241: a failure no longer reports cost 0.0 for calls already made).
     assert "error" in stats
-    # The exception fallback dict never carries these -- their absence is
-    # what distinguishes this path from a real (non-exceptional) return.
-    assert "input_tokens" not in stats
+    assert (stats["input_tokens"], stats["cost"]) == (10, 0.001)
     assert entries[1]["taxonomy_code"] == "T"
 
 
@@ -429,3 +430,29 @@ def test_a_fragment_still_cut_off_alone_is_left_as_it_was(monkeypatch):
     assert not any("fragment_of" in e for e in updated)
     assert (stats["fragments_reconnected"], stats["truncated_calls"], stats["truncated_entries"]) == (0, 3, 2)
     assert "error" not in stats
+
+
+def test_a_failure_after_a_split_reports_the_calls_already_billed(monkeypatch):
+    """A half whose reply fails to parse fails the pass, but the cut-off call
+    and the answered half were billed and are reported, with the fragments
+    the answered half already reconnected."""
+    from unified_pipeline.llm.bedrock import LLMTruncatedError
+
+    calls = []
+
+    def fake(**kw):
+        calls.append(kw)
+        if len(calls) == 1:
+            raise LLMTruncatedError("cut", stop_reason="max_tokens", result={
+                "content": "{", "prompt_tokens": 30, "completion_tokens": 20, "cost": 0.004})
+        if len(calls) == 2:
+            return _llm_response({"fragments": [{"index": 1, "belongs_to": "previous", "reasoning": "r"}]})
+        return _llm_response(None) | {"content": "not json"}
+    monkeypatch.setattr(classify, "call_llm", fake)
+
+    _updated, stats = classify.reconnect_fragments(_fragment_run(2))
+
+    assert "error" in stats
+    assert stats["fragments_reconnected"] == 1
+    assert stats["cost"] == pytest.approx(0.004 + 2 * 0.001)
+    assert (stats["input_tokens"], stats["truncated_calls"]) == (30 + 2 * 10, 1)

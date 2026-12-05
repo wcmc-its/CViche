@@ -571,10 +571,11 @@ def _classify_splitting(
     """_classify_one_batch, except that a reply cut off at the token cap is
     answered by classifying each half of the batch on its own, down to one
     entry (split_on_truncation): the same entries are never re-sent at the
-    same cap. One entry still cut off takes the failed-batch path: it falls
-    back to the default code and counts in failed_batches and
-    truncated_entries. Empty entries go with a neighbour (_one_text_entry_each). Every cut-off call counts in llm_batches and
-    truncated_calls, and its cost in cost."""
+    same cap. One entry still cut off (or each one, once both halves of a
+    split are cut off) takes the failed-batch path: it falls back to the
+    default code and counts in failed_batches and truncated_entries. Empty
+    entries go with a neighbour (_one_text_entry_each). Every cut-off call
+    counts in llm_batches and truncated_calls, and its cost in cost."""
     cut_off = _BatchStats()
 
     def classify(part: Sequence[list[tuple[int, dict]]]) -> tuple[list[dict], _BatchStats]:
@@ -937,10 +938,11 @@ def validate_t_classifications(
         # Nothing was applied: a part's reclassifications land only in
         # updated_entries, which is dropped here, so the caller's original
         # entries -- never mutated -- come back untouched on any failure.
+        # The calls already billed (cut-off ones, answered parts) still count.
         return entries, {
             "t_entries_reviewed": len(t_entries),
             "t_entries_reclassified": 0,
-            "cost": 0.0,
+            **spend.stats(),
             "error": str(exc),
         }
     return updated_entries, {
@@ -1198,8 +1200,10 @@ def reconnect_fragments(
             extra={"fragments_reviewed": len(fragment_candidates)},
         )
         logger.debug("Stage 3b fragment reconnection failed", exc_info=True)  # the traceback ends in str(e) (§4.7)
-        # Report reconnections already applied to entries before the error.
-        return entries, {"fragments_reviewed": len(fragment_candidates), "fragments_reconnected": sum(reconnected), "cost": 0.0, "error": str(e)}
+        # Report reconnections already applied to entries before the error,
+        # and the calls already billed.
+        return entries, {"fragments_reviewed": len(fragment_candidates), "fragments_reconnected": sum(reconnected),
+                         **spend.stats(), "error": str(e)}
     return entries, {
         "fragments_reviewed": len(fragment_candidates),
         "fragments_reconnected": sum(reconnected),

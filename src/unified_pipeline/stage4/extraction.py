@@ -1316,8 +1316,9 @@ def _extract_code_group_splitting(
     """_extract_code_group, except that a reply cut off at the token cap is
     answered by extracting each half of the group on its own, down to one
     entry (split_on_truncation): the same entries are never re-sent at the
-    same cap. One entry still cut off takes the failed-group path, with
-    LLM_TRUNCATED as its error. Every cut-off call's cost is in the spend."""
+    same cap. One entry still cut off, or each entry once both halves of a
+    split are cut off, takes the failed-group path, with LLM_TRUNCATED as its
+    error. Every cut-off call's cost is in the spend."""
     cut_off = _GroupExtraction([], _CallSpend(), failed=False)
 
     def on_truncated(error: LLMTruncatedError) -> None:

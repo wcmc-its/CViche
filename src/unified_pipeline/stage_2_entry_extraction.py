@@ -1573,9 +1573,11 @@ def _run_batch(batch_elements: list[dict], batch_no: int, context: _BatchContext
     """One batch's validated entries, in line order. A reply cut off at the
     token cap is not read: the batch's lines are split in half and each half
     sent on its own, down to one line (``split_on_truncation``), so the same
-    lines are never re-sent at the same cap. A line whose one-line call is
-    still cut off gets no entry: like a failed batch's lines, no reply claims
-    it. Every cut-off call is billed into ``context.usage`` and counted in
+    lines are never re-sent at the same cap. The split falls on a record edge
+    where the layout shows one (_record_aligned_middle). A line whose one-line
+    call is still cut off, or every line once both halves of a split are cut
+    off, gets no entry: like a failed batch's lines, no reply claims it. Every
+    cut-off call is billed into ``context.usage`` and counted in
     ``context.counts``. Raises on any other failure."""
     def on_truncated(error: LLMTruncatedError) -> None:
         context.usage.add(error.result)
@@ -1589,8 +1591,16 @@ def _run_batch(batch_elements: list[dict], batch_no: int, context: _BatchContext
 
     parts = split_on_truncation(
         batch_elements, lambda elements: _run_call(list(elements), batch_no, context),
-        on_truncated=on_truncated, on_single_truncated=on_single_truncated)
+        on_truncated=on_truncated, on_single_truncated=on_single_truncated,
+        split_at=_record_aligned_middle)
     return [entry for part in parts for entry in part]
+
+
+def _record_aligned_middle(elements: Sequence[dict]) -> int:
+    """Where a cut-off batch splits: half way, moved back to a record edge
+    when one sits in the BATCH_CUT_LOOKBACK lines before it, as a batch's own
+    edge is (#1226), so a record is not cut in two by the split."""
+    return _record_aligned_end(list(elements), 0, len(elements) // 2)
 
 
 def _run_call(

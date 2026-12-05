@@ -329,12 +329,18 @@ def _record_response(log_id: object, stage: str, cfg: dict, result: dict) -> Non
         _MODELS_USED[result.get("model") or cfg["model"]] += 1
 
 
+def _middle(items: Sequence) -> int:
+    """split_on_truncation's default split point: half way."""
+    return len(items) // 2
+
+
 def split_on_truncation[Item, Outcome](
     items: Sequence[Item],
     call: Callable[[Sequence[Item]], Outcome],
     *,
     on_truncated: Callable[[LLMTruncatedError], None],
     on_single_truncated: Callable[[Sequence[Item], LLMTruncatedError], Outcome],
+    split_at: Callable[[Sequence[Item]], int] = _middle,
 ) -> list[Outcome]:
     """``call(items)``, and when its reply is cut off, ``call`` on each half of
     ``items`` instead, down to one item: the same batch is never re-sent at the
@@ -342,17 +348,44 @@ def split_on_truncation[Item, Outcome](
 
     ``on_truncated`` gets every LLMTruncatedError, so the caller adds the cut
     call's billed ``result`` to its totals. One item that is still cut off
-    gets the caller's ``on_single_truncated(items, error)`` instead -- its
+    gets the caller's ``on_single_truncated([item], error)`` instead -- its
     failure path, which returns an outcome or raises.
+
+    Splitting stops when both halves of a split are still cut off: a reply
+    that runs away whatever the batch's size (a repetition loop) would
+    otherwise make 2n - 1 calls for n items, each billed up to the cap. Every
+    item of both halves then takes ``on_single_truncated`` one at a time, so
+    a batch makes at most 1 + 2 * ceil(log2 n) calls.
+
+    ``split_at(part)`` is where a part splits, 0 < split_at(part) < len(part);
+    half way by default.
     """
-    try:
-        return [call(items)]
-    except LLMTruncatedError as e:
-        truncated = e  # `e` is unbound once the except block ends
-    on_truncated(truncated)
-    if len(items) <= 1:
-        return [on_single_truncated(items, truncated)]
-    middle = len(items) // 2
-    halves = (items[:middle], items[middle:])
-    return [outcome for half in halves for outcome in split_on_truncation(
-        half, call, on_truncated=on_truncated, on_single_truncated=on_single_truncated)]
+    def attempt(part: Sequence[Item]) -> tuple[list[Outcome], LLMTruncatedError | None]:
+        try:
+            return [call(part)], None
+        except LLMTruncatedError as e:
+            on_truncated(e)
+            return [], e
+
+    def fall_back(part: Sequence[Item], error: LLMTruncatedError) -> list[Outcome]:
+        return [on_single_truncated(part[i:i + 1], error) for i in range(len(part))]
+
+    def split(part: Sequence[Item], error: LLMTruncatedError) -> list[Outcome]:
+        """The outcomes for ``part``, whose own call was cut off with ``error``."""
+        if len(part) <= 1:
+            return fall_back(part, error)
+        middle = split_at(part)
+        if not 0 < middle < len(part):
+            raise ValueError(f"split_at gave {middle} for {len(part)} items: a half would be empty")
+        halves = (part[:middle], part[middle:])
+        answers = [attempt(half) for half in halves]
+        if all(cut is not None for _, cut in answers):
+            logger.warning("Both halves of a cut-off batch were cut off again; its %d items "
+                           "take the failure path without further splitting", len(part))
+            return [outcome for half, (_, cut) in zip(halves, answers, strict=True)
+                    for outcome in fall_back(half, cut)]
+        return [outcome for half, (outcomes, cut) in zip(halves, answers, strict=True)
+                for outcome in (outcomes if cut is None else split(half, cut))]
+
+    outcomes, cut = attempt(items)
+    return outcomes if cut is None else split(items, cut)

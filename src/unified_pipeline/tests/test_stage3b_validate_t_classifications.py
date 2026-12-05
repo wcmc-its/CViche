@@ -734,7 +734,9 @@ def test_a_t_entry_still_cut_off_alone_keeps_t_and_the_rest_apply(monkeypatch):
 
 
 def test_a_failure_after_a_split_applies_nothing(monkeypatch):
-    """The pass's contract on failure holds across halves: nothing applied."""
+    """The pass's contract on failure holds across halves: nothing applied.
+    The calls already billed are still reported: the cut-off one and both
+    answered halves (the last one's reply failed to parse after billing)."""
     from unified_pipeline.llm.bedrock import LLMTruncatedError
 
     calls = []
@@ -743,7 +745,7 @@ def test_a_failure_after_a_split_applies_nothing(monkeypatch):
         calls.append(kw)
         if len(calls) == 1:
             raise LLMTruncatedError("cut", stop_reason="max_tokens", result={
-                "content": "[", "prompt_tokens": 1, "completion_tokens": 1, "cost": 0.0})
+                "content": "[", "prompt_tokens": 30, "completion_tokens": 20, "cost": 0.004})
         if len(calls) == 2:
             return _llm_response(None) | {"content": json.dumps(
                 [{"entry_index": 0, "new_code": "S1", "confidence": 0.9}])}
@@ -756,3 +758,5 @@ def test_a_failure_after_a_split_applies_nothing(monkeypatch):
     assert updated is entries
     assert [e["taxonomy_code"] for e in updated] == ["T", "T"]
     assert "error" in stats
+    assert stats["cost"] == pytest.approx(0.004 + 2 * 0.001)
+    assert (stats["input_tokens"], stats["output_tokens"], stats["truncated_calls"]) == (30 + 2 * 10, 20 + 2 * 5, 1)

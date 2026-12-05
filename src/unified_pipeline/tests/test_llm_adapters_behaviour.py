@@ -2407,6 +2407,18 @@ def test_truncated_json_reply_is_not_resent_for_repair(
     assert caught.value.partial_text == '```json\n{"entries": [{"entry_index": 0'
 
 
+def test_a_fenced_truncated_json_reply_is_unfenced_as_a_returned_one_is(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cut-off JSON reply whose whole text is one fenced block reaches the
+    caller (keep_truncated reads result["content"]) without the fence."""
+    fake = _FakeBedrockClient([_converse_response('```json\n{"entries": [\n```', stop_reason="max_tokens")])
+    monkeypatch.setattr(bedrock, "_get_bedrock_client", lambda: fake)
+
+    with pytest.raises(bedrock.LLMTruncatedError) as caught:
+        bedrock._handle_bedrock(_USER_MSG, _JSON_FORMAT, _bedrock_cfg())
+
+    assert caught.value.partial_text == caught.value.result["content"] == '{"entries": ['
+
+
 def test_truncated_empty_reply_raises_without_a_repair_call(monkeypatch: pytest.MonkeyPatch) -> None:
     fake = _FakeBedrockClient([_empty_response("max_tokens"), _converse_response("never")])
     monkeypatch.setattr(bedrock, "_get_bedrock_client", lambda: fake)

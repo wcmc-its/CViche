@@ -413,6 +413,40 @@ def test_run_totals_the_cut_off_calls_of_every_group(monkeypatch, tmp_path):
     assert output["meta"]["classification_stats"]["llm_classified"] == 4
 
 
+def test_a_cut_off_block_coherence_verdict_does_not_fail_the_run(monkeypatch, tmp_path):
+    """#2241: the block-coherence judge (CVICHE_BLOCK_COHERENCE_REPAIR=1) asks
+    for a cut-off verdict rather than the raise, so the corrector gets the
+    partial text, which fails to parse as before, and the run completes."""
+    from unified_pipeline.llm.bedrock import LLMTruncatedError
+
+    cut_off = {"content": '{"coherent": tr', "prompt_tokens": 5, "completion_tokens": 3,
+               "cost": 0.001, "finish_reason": "length"}
+
+    def judge(**kwargs):
+        if kwargs.get("keep_truncated"):
+            return cut_off
+        raise LLMTruncatedError("cut", stop_reason="max_tokens", result=cut_off)
+
+    replies = []
+
+    def corrector(entries, llm, **_kwargs):
+        replies.append(llm("synthetic punt"))
+        return entries, {"entries_checked": len(entries), "blocks_flagged": 1, "corrections_made": 0, "flagged": []}
+
+    monkeypatch.setenv("CVICHE_BLOCK_COHERENCE_REPAIR", "1")
+    monkeypatch.setattr(stage3b_classify, "call_llm", lambda **kw: _ok_response(
+        [int(i) for i in re.findall(r"^\[(\d+)\]", kw["messages"][1]["content"], re.MULTILINE)]))
+    monkeypatch.setattr(stage_3b, "call_llm", judge)
+    monkeypatch.setattr(stage_3b, "apply_block_coherence_corrections", corrector)
+    stage_2, stage_3a = _write_run_fixtures(tmp_path, _RUN_ENTRIES, _MAPPINGS)
+
+    result = stage_3b.run_stage_3b("9999_Doe_Jane_CV", stage_2_path=str(stage_2),
+                                   stage_3a_path=str(stage_3a), output_dir=str(tmp_path / "out"))
+
+    assert replies == ['{"coherent": tr']
+    assert Path(result["output_path"]).exists()
+
+
 def test_run_folds_fragment_text_into_the_written_artifact(monkeypatch, tmp_path):
     """#1256: `merge_fragment_text` runs on the final entry list and what it
     returns is what the artifact holds, with its stats under meta.stats."""

@@ -1428,55 +1428,100 @@ def _truncation(n_items):
                              result={"content": "", "cost": float(n_items)})
 
 
-def _splitting_run(items, cap):
-    """split_on_truncation over a stub call that is cut off above `cap` items."""
+def _splitting_run(items, cut, **kwargs):
+    """split_on_truncation over a stub call whose reply is cut off when
+    `cut(part)` holds."""
     from unified_pipeline.llm_client import split_on_truncation
 
     calls, cut_off, singles = [], [], []
 
     def call(part):
         calls.append(list(part))
-        if len(part) > cap:
+        if cut(part):
             raise _truncation(len(part))
         return [item * 10 for item in part]
 
     outcomes = split_on_truncation(
         items, call, on_truncated=lambda e: cut_off.append(e.cost),
-        on_single_truncated=lambda part, e: singles.append(list(part)) or ["fallback"])
+        on_single_truncated=lambda part, e: singles.append(list(part)) or ["fallback"], **kwargs)
     return outcomes, calls, cut_off, singles
 
 
+def _above(cap):
+    return lambda part: len(part) > cap
+
+
+def _holding(item):
+    """Cut off whenever the part holds `item`: one entry whose reply runs away."""
+    return lambda part: item in part
+
+
 def test_split_on_truncation_returns_one_call_when_nothing_is_cut_off():
-    outcomes, calls, cut_off, singles = _splitting_run([1, 2, 3], cap=3)
+    outcomes, calls, cut_off, singles = _splitting_run([1, 2, 3], _above(3))
 
     assert outcomes == [[10, 20, 30]]
     assert (calls, cut_off, singles) == ([[1, 2, 3]], [], [])
 
 
 def test_split_on_truncation_halves_until_each_part_fits():
-    outcomes, calls, cut_off, singles = _splitting_run(list(range(1, 9)), cap=2)
+    outcomes, calls, cut_off, singles = _splitting_run(
+        list(range(1, 9)), lambda part: 8 in part and len(part) > 1)
 
-    assert outcomes == [[10, 20], [30, 40], [50, 60], [70, 80]]  # every item, in order
-    assert calls == [[1, 2, 3, 4, 5, 6, 7, 8], [1, 2, 3, 4], [1, 2], [3, 4],
-                     [5, 6, 7, 8], [5, 6], [7, 8]]
-    assert cut_off == [8.0, 4.0, 4.0]  # every cut-off call reaches on_truncated
+    assert outcomes == [[10, 20, 30, 40], [50, 60], [70], [80]]  # every item, in order
+    assert calls == [[1, 2, 3, 4, 5, 6, 7, 8], [1, 2, 3, 4], [5, 6, 7, 8], [5, 6], [7, 8], [7], [8]]
+    assert cut_off == [8.0, 4.0, 2.0]  # every cut-off call reaches on_truncated
     assert singles == []
 
 
 def test_split_on_truncation_never_resends_the_same_items():
-    _outcomes, calls, _cut_off, _singles = _splitting_run(list(range(7)), cap=1)
+    _outcomes, calls, _cut_off, _singles = _splitting_run(list(range(7)), _holding(6))
 
     sent = [tuple(call) for call in calls]
     assert len(sent) == len(set(sent))
 
 
 def test_split_on_truncation_gives_one_item_still_cut_off_to_the_failure_path():
-    outcomes, calls, cut_off, singles = _splitting_run([1, 2, 3], cap=0)
+    outcomes, calls, cut_off, singles = _splitting_run([1, 2, 3, 4], _holding(4))
 
-    assert outcomes == [["fallback"], ["fallback"], ["fallback"]]
-    assert singles == [[1], [2], [3]]
-    assert len(calls) == 5  # [1,2,3], [1], [2,3], [2], [3]
-    assert len(cut_off) == 5
+    assert outcomes == [[10, 20], [30], ["fallback"]]
+    assert singles == [[4]]
+    assert calls == [[1, 2, 3, 4], [1, 2], [3, 4], [3], [4]]
+    assert cut_off == [4.0, 2.0, 1.0]
+
+
+def test_split_on_truncation_stops_when_both_halves_are_still_cut_off():
+    """A reply cut off whatever the batch's size (a repetition loop) costs
+    three calls, not 2n - 1: every item then takes the failure path."""
+    items = list(range(50))
+    outcomes, calls, cut_off, singles = _splitting_run(items, lambda part: True)
+
+    assert calls == [items, items[:25], items[25:]]
+    assert cut_off == [50.0, 25.0, 25.0]
+    assert singles == [[item] for item in items]
+    assert outcomes == [["fallback"]] * 50
+
+
+def test_split_on_truncation_stops_below_the_top_when_both_halves_are_cut_off():
+    outcomes, calls, _cut_off, singles = _splitting_run(
+        list(range(1, 9)), lambda part: bool({5, 8} & set(part)))
+
+    assert calls == [[1, 2, 3, 4, 5, 6, 7, 8], [1, 2, 3, 4], [5, 6, 7, 8], [5, 6], [7, 8]]
+    assert singles == [[5], [6], [7], [8]]
+    assert outcomes == [[10, 20, 30, 40]] + [["fallback"]] * 4
+
+
+def test_split_on_truncation_splits_where_split_at_says():
+    outcomes, calls, _cut_off, _singles = _splitting_run(
+        [1, 2, 3, 4, 5], _above(3), split_at=lambda part: 1)
+
+    assert calls == [[1, 2, 3, 4, 5], [1], [2, 3, 4, 5], [2], [3, 4, 5]]
+    assert outcomes == [[10], [20], [30, 40, 50]]
+
+
+@pytest.mark.parametrize("bad", [0, 3])
+def test_split_on_truncation_refuses_a_split_with_an_empty_half(bad):
+    with pytest.raises(ValueError, match="empty"):
+        _splitting_run([1, 2, 3], _above(1), split_at=lambda part: bad)
 
 
 def test_split_on_truncation_lets_other_errors_through():
