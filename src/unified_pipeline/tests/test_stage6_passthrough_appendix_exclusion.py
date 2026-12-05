@@ -735,6 +735,7 @@ def test_a_copied_block_consumes_only_its_own_sections_entries(tmp_path):
 # --- #534: a copied E/G block that prints another section's entry is its receipt
 
 _PRINTED_NPI_LINE = "NPI Number 1234567893"
+_UNPRINTED_NPI_LINE = "NPI Number 2345678903"
 _LICENCE_LINE = "Imaginary State Medical License 765432"
 
 
@@ -744,7 +745,7 @@ def _f1_entries() -> list[dict]:
     aside, and a licence it writes a row for."""
     npis = [{"text": text, "taxonomy_code": "F1", "hierarchy": ["LICENSURE, BOARD CERTIFICATION"],
              "extracted_fields": {"npi_number": text.split()[-1]}, "element_idx_start": idx}
-            for idx, text in ((30, _PRINTED_NPI_LINE), (31, "NPI Number 2345678903"))]
+            for idx, text in ((30, _PRINTED_NPI_LINE), (31, _UNPRINTED_NPI_LINE))]
     licence = {"text": _LICENCE_LINE, "taxonomy_code": "F1", "hierarchy": ["LICENSURE, BOARD CERTIFICATION"],
                "extracted_fields": {"state": "Imaginary State", "license_number": "765432"},
                "element_idx_start": 32}
@@ -760,13 +761,15 @@ def _licensure_receipt(sidecar: dict) -> tuple[int, int, int, list]:
 def test_534_a_copied_block_that_prints_another_sections_entry_is_its_receipt(tmp_path):
     """LDPDKA 31's shape: an F1 line the licensure writer drops prints inside
     the verbatim-copied E block, so its receipt reads elsewhere (never
-    written). The NPI line no copy prints stays lost, and the licence its
-    own row renders stays written although the block prints it too."""
+    written), and the licence its own row renders stays written although the
+    block prints it too. The NPI line no copy prints is copied into the
+    Appendix (#2237), so it is elsewhere too."""
     lines = [*_E_LINES, _PRINTED_NPI_LINE, _LICENCE_LINE]
     doc, sidecar = _render(tmp_path, [*_passthrough_entries(), *_f1_entries()],
                            original_doc_path=_wcm_source(tmp_path, lines))
     assert _PRINTED_NPI_LINE in _full_text(doc) and _PRINTED_NPI_LINE not in _appendix_text(doc)
-    assert _licensure_receipt(sidecar) == (3, 1, 1, [31])
+    assert _appendix_text(doc).count(_UNPRINTED_NPI_LINE) == 1
+    assert _licensure_receipt(sidecar) == (3, 1, 2, [])
 
 
 @pytest.mark.parametrize("extra_lines, with_source", [
@@ -774,10 +777,13 @@ def test_534_a_copied_block_that_prints_another_sections_entry_is_its_receipt(tm
     ([_PRINTED_NPI_LINE, "Date of Birth: 01/02/1970"], True),  # protected data: the block is not copied
     ([_PRINTED_NPI_LINE], False),                              # no source document: nothing is copied
 ])
-def test_534_an_entry_no_copied_block_prints_stays_lost(tmp_path, extra_lines, with_source):
+def test_534_an_entry_no_copied_block_prints_is_copied_into_the_appendix(tmp_path, extra_lines, with_source):
+    """Lost to its section and printed by no copied block, so #2237 copies it
+    into the Appendix: elsewhere, not lost."""
     source = _wcm_source(tmp_path, [*_E_LINES, *extra_lines]) if with_source else None
-    _, sidecar = _render(tmp_path, [*_passthrough_entries(), *_f1_entries()], original_doc_path=source)
-    assert _licensure_receipt(sidecar) == (3, 1, 0, [30, 31])
+    doc, sidecar = _render(tmp_path, [*_passthrough_entries(), *_f1_entries()], original_doc_path=source)
+    assert [_appendix_text(doc).count(line) for line in (_PRINTED_NPI_LINE, _UNPRINTED_NPI_LINE)] == [1, 1]
+    assert _licensure_receipt(sidecar) == (3, 1, 2, [])
 
 
 def test_534_only_an_entry_of_neither_copied_section_is_receipted_by_the_copy():

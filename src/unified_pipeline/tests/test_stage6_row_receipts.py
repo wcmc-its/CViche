@@ -28,6 +28,7 @@ from unified_pipeline.stage6.row_receipts import (  # noqa: E402
     DiscardingLedger,
     RowReceiptLedger,
 )
+from unified_pipeline.stage6.sections.appendix import RecoveredLine  # noqa: E402
 from unified_pipeline.stage_6_word_template import WCMTemplateGenerator  # noqa: E402
 
 
@@ -241,12 +242,13 @@ def _wire_entries() -> list[dict]:
 
 def test_534_generate_receipts_s0_bullets_header_rows_copied_lines_and_lints_f1_f2(tmp_path):
     """Wire test through `generate()` (#534): the S0 bullets are written, the
-    yearless honors header row is set aside and the award line the header
-    check drops stays lost, the NPI line the copied E block prints is
-    elsewhere and the one nothing prints stays lost, and Licensure and Board
-    Certification are linted, so the doctor reports exactly the two real
-    losses. What the document holds is read from its XML, w:ins included."""
-    gen = WCMTemplateGenerator(verbose=False)
+    yearless honors header row is set aside, the NPI line the copied E block
+    prints is elsewhere, and Licensure and Board Certification are linted.
+    The award line the header check drops and the NPI line nothing prints
+    are copied into the Appendix with a reviewer comment (#2237), so they
+    count as elsewhere and the doctor reports no loss. What the document
+    holds is read from its XML, w:ins included."""
+    gen = WCMTemplateGenerator(verbose=False, emit_comments=True)
     gen._reconsider_appendix_entries = lambda: None  # the LLM pass; no credential, deterministic
     input_path, output_path = tmp_path / "in.json", tmp_path / "out.docx"
     input_path.write_text(json.dumps({"document_uid": "TEST34", "entries": _wire_entries()}))
@@ -260,11 +262,102 @@ def test_534_generate_receipts_s0_bullets_header_rows_copied_lines_and_lints_f1_
         return r["linted"], r["written"], r["elsewhere"], [e["element_idx_start"] for e in r["lost"]]
 
     assert counts("researcher_profiles") == (False, 2, 0, [])
-    assert counts("honors") == (True, 1, 1, [61])
-    assert counts("licensure") == (True, 0, 1, [31])
+    assert counts("honors") == (True, 1, 2, [])
+    assert counts("licensure") == (True, 0, 2, [])
     assert counts("board_certification") == (True, 1, 0, [])
     paragraphs = _body_paragraph_texts(output_path)
     assert {"ORCID: 0000-0002-1111-2222", "Invented Scholar profile page", _PRINTED_NPI} <= set(paragraphs)
-    assert not any("2345678903" in p or "Pretend Honor Award" in p for p in paragraphs)
-    assert sorted(f["message"].split(":")[0] for f in lint_renderer_row_receipts(sidecar)) == [
-        "taxonomy code F1", "taxonomy code H"]
+    appendix = paragraphs[paragraphs.index("T. APPENDIX"):]
+    routed = ["NPI Number 2345678903", "Pretend Honor Award, Organization of Invented Things (1999)"]
+    assert [p for p in paragraphs if "2345678903" in p or "Pretend Honor" in p] == routed
+    assert set(routed) <= set(appendix)
+    comments = zipfile.ZipFile(output_path).read("word/comments.xml").decode()
+    assert comments.count("was classified H, but its section rendered no row for it") == 1
+    assert comments.count("was classified F1, but its section rendered no row for it") == 1
+    assert lint_renderer_row_receipts(sidecar) == []
+
+
+_RECLASSIFIED_HEADER = "[T-validation reclassified from T] Section header for invented abstracts"
+
+
+def _route(given_by_section, page_lines=()):
+    """`_route_unrendered_entries` on a template whose body also prints
+    *page_lines*, with every given entry lost (nothing receipted it)."""
+    gen = WCMTemplateGenerator(verbose=False, emit_comments=True)
+    gen.doc = Document(gen.template_path)
+    for line in page_lines:
+        gen.doc.add_paragraph(line)
+    return gen, gen._route_unrendered_entries(given_by_section, cv_owner=None)
+
+
+def _texts(gen):
+    return [p.text for p in gen.doc.paragraphs]
+
+
+def test_2237_a_lost_entry_the_page_lacks_is_copied_into_the_appendix_with_a_comment():
+    text = "Invented Lecture Series, Pretend Medical School, 2011"
+    lost = _entry(5, text, "K1")
+    gen, lines = _route({"teaching": [lost]})
+    assert lines == [RecoveredLine("K1", text)]
+    assert _texts(gen).index(text) > _texts(gen).index("T. APPENDIX")
+    assert [c["text"] for c in gen._comments] == [
+        "Recovered: this entry from the source CV was classified K1, but its section rendered "
+        "no row for it. Copied here verbatim; move it to its section or delete it."]
+    assert _counts(_only(gen._row_receipts.receipts({"teaching": [lost]}))) == (1, 0, 1, 0)
+
+
+def test_2237_a_lost_entry_whose_words_the_page_prints_is_not_copied():
+    """An unlinted section's receipt is incomplete: its writer may print the
+    entry without recording it. The page's words vouch for it."""
+    lost = _entry(6, "Imaginary Grand Rounds, Example Hospital, 2015", "K1")
+    gen, lines = _route({"teaching": [lost]}, page_lines=["Imaginary Grand Rounds | Example Hospital | 2015"])
+    assert lines == [] and "T. APPENDIX" not in _texts(gen)
+
+
+def test_2237_furniture_is_not_copied():
+    """Empty section notes, a bare label (#2174's shape), a column-header row,
+    a header 3b's T-validation named, and text with under two words of three
+    letters ("Appl. No.")."""
+    furniture = [_entry(1, "N/A", "S5"), _entry(2, "Not applicable", "M2C"),
+                 _entry(3, "Prior Positions:", "K1"), _entry(4, "Name\tInstitution\tYear", "B2"),
+                 _entry(5, "Appl. No.", "M2D"),
+                 {**_entry(6, "Refereed Invented Abstracts", "S8"),
+                  "classification_reasoning": _RECLASSIFIED_HEADER}]
+    gen, lines = _route({"bibliography": furniture})
+    assert lines == [] and "T. APPENDIX" not in _texts(gen)
+
+
+def test_2237_two_lost_entries_with_one_wording_are_copied_once_and_both_receipted():
+    first, second = (_entry(i, "Pretend Visiting Professorship, Fictional University, 2009", "D3")
+                     for i in (7, 8))
+    gen, lines = _route({"positions": [first, second]})
+    assert len(lines) == 1
+    assert _counts(_only(gen._row_receipts.receipts({"positions": [first, second]}))) == (2, 0, 2, 0)
+
+
+def test_2237_cells_run_together_from_printed_words_are_printed_but_an_unprinted_number_is_not():
+    """EH4XXA's shape: a source row whose cells joined with no space
+    ("BoneChief") holds no word the page lacks, so it is not copied. A number
+    is never split: an NPI the page does not print stays unprinted."""
+    run_together = _entry(9, "Chief of BoneChief of Bone PathologyDirector of Imaginary "
+                             "LaboratoryDirector of Imaginary Laboratory 2010", "L3")
+    page = ["Chief of Bone Pathology | Director of Imaginary Laboratory | 2010"]
+    gen, lines = _route({"clinical_practice": [run_together]}, page_lines=page)
+    assert lines == []
+    npi = _entry(10, "NPI number: 1023076593", "F1")
+    _gen, lines = _route({"licensure": [npi]}, page_lines=["NPI number 102 307 6593"])
+    assert lines == [RecoveredLine("F1", "NPI number: 1023076593")]
+
+
+def test_2237_a_lost_m1_entry_is_left_to_the_research_summary():
+    lost = _entry(11, "Invented research program on pretend enzymes since 2012", "M1")
+    gen, lines = _route({"research_summary": [lost]})
+    assert lines == [] and "T. APPENDIX" not in _texts(gen)
+
+
+def test_2237_routing_is_off_with_recover_unrendered_records():
+    gen = WCMTemplateGenerator(verbose=False, emit_comments=True, recover_unrendered_records=False)
+    gen.doc = Document(gen.template_path)
+    lost = _entry(12, "Invented Lecture Series, Pretend Medical School, 2011", "K1")
+    assert gen._route_unrendered_entries({"teaching": [lost]}, cv_owner=None) == []
+    assert "T. APPENDIX" not in _texts(gen)

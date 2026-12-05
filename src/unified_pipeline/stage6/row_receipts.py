@@ -27,7 +27,10 @@ generator also ends the cursor after every section, so a row written outside
 an entry loop is never attributed to a stale entry.
 
 The lint over these receipts lives in the doctor (`doctor/lints/render.py`,
-`lint_renderer_row_receipts`); this module only produces them. No docx
+`lint_renderer_row_receipts`); this module only produces them. Before it
+saves, stage 6 reads the lost entries (`lost_entries`) and copies the ones
+the page provably lacks into the Appendix (#2237), so those count as
+elsewhere. No docx
 import: an element is anything with `iterancestors()` and a `tag`.
 """
 from __future__ import annotations
@@ -223,18 +226,28 @@ class RowReceiptLedger:
         it was not set aside; anything else is elsewhere. The Appendix needs
         no list of its own: its writer records each line through the same
         comment hook, under `appendix_section`."""
-        written_set, live_set = self._live(appendix_section)
-        accounted_set = _EntrySet(self._set_aside)
+        written_set, _live_set = self._live(appendix_section)
+        lost_by_section = self.lost_entries(given_by_section, appendix_section)
         out: list[SectionReceipt] = []
         for section, entries in given_by_section.items():
             written = [e for e in entries if e in written_set]
-            lost = tuple(_lost_entry(e) for e in entries
-                         if e not in live_set and e not in accounted_set)
+            lost = tuple(_lost_entry(e) for e in lost_by_section[section])
             out.append(SectionReceipt(section=section, linted=section in LINTED_SECTIONS,
                                       given=len(entries), written=len(written),
                                       elsewhere=len(entries) - len(written) - len(lost),
                                       lost=lost))
         return out
+
+    def lost_entries(self, given_by_section: Mapping[str, Sequence[Mapping[str, object]]],
+                     appendix_section: str = "appendix") -> dict[str, list[Mapping[str, object]]]:
+        """Per section, the entries `receipts` counts as lost, themselves
+        rather than their summary: no live element renders them and none was
+        set aside. Stage 6 reads them before saving, to copy the ones the
+        page provably lacks into the Appendix (#2237)."""
+        _written_set, live_set = self._live(appendix_section)
+        accounted_set = _EntrySet(self._set_aside)
+        return {section: [e for e in entries if e not in live_set and e not in accounted_set]
+                for section, entries in given_by_section.items()}
 
 
 class DiscardingLedger(RowReceiptLedger):

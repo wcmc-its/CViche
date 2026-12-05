@@ -1598,19 +1598,38 @@ def test_534_service_receipt_counts_every_row_written(tmp_path):
 def test_534_a_table_cleared_after_it_was_filled_is_reported_lost(tmp_path):
     """With the #454 backstop bypassed -- every clear goes straight to the
     row-removing function, as before #454's fix -- the Q4 fill wipes the Q1
-    rows. The receipt names them and the doctor lint fires."""
+    rows. The receipt names them and the doctor lint fires. The #2237 copy
+    into the Appendix is stubbed out: it would make them elsewhere (the
+    next test)."""
     from unified_pipeline.run_doctor import lint_renderer_row_receipts
     from unified_pipeline.stage6.formatting.docx import _clear_table_data
 
     gen = WCMTemplateGenerator(verbose=False)
     gen._clear_table_data = lambda table, keep_header=True: _clear_table_data(
         table, keep_header=keep_header)
+    gen._route_unrendered_entries = lambda *_a: []
     receipt, sidecar = _service_receipt(tmp_path, _gnonha_shaped_entries(), gen)
     assert {lost["element_idx_start"] for lost in receipt["lost"]} >= {10, 11, 12}
     finding, = [f for f in lint_renderer_row_receipts(sidecar)
                 if f["message"].startswith("taxonomy code Q1:")]
     assert finding["severity"] == "WARN"
     assert "handed to the service renderer" in finding["message"]
+
+
+def test_2237_a_table_cleared_after_it_was_filled_is_copied_into_the_appendix(tmp_path):
+    """The same wipe with the copy on: each wiped Q1 record is in the
+    Appendix once, verbatim, and its receipt reads elsewhere, not lost."""
+    from unified_pipeline.stage6.formatting.docx import _clear_table_data
+
+    gen = WCMTemplateGenerator(verbose=False)
+    gen._clear_table_data = lambda table, keep_header=True: _clear_table_data(
+        table, keep_header=keep_header)
+    receipt, _sidecar = _service_receipt(tmp_path, _gnonha_shaped_entries(), gen)
+    q1 = [e for e in _gnonha_shaped_entries() if e["taxonomy_code"] == "Q1"]
+    paragraphs = [p.text for p in Document(str(tmp_path / "out.docx")).paragraphs]
+    appendix = paragraphs[paragraphs.index("T. APPENDIX"):]
+    assert [appendix.count(e["text"]) for e in q1] == [1, 1, 1]
+    assert not {e["element_idx_start"] for e in q1} & {lost["element_idx_start"] for lost in receipt["lost"]}
 
 
 def test_534_a_row_written_after_the_extramural_loop_is_not_the_last_entrys():
