@@ -319,7 +319,7 @@ def _install_stubs(monkeypatch, calls, fail, stage5b_writer, stage5_path, tmp_pa
         calls.record('4.5', input_path=input_path, verbose=verbose)
         boom_if('4.5')
         return _write(_FILES['4.5'], {'research_summary': {
-            'method': 'llm', 'm1_score': 0.9, 'summary_length': 500},
+            'generation_method': 'llm_generated', 'summary_length': 500},
             'total_cost': _STAGE_4_5_COST})
 
     def stage_5(*, stage4_path, verbose):

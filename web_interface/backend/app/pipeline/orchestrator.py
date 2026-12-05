@@ -2069,6 +2069,5 @@ class PipelineOrchestrator:
         self.stage_outputs[RESEARCH_SUMMARY_STAGE_ID] = stage45_output_path
         output_files.append(stage45_output_path)
 
-        method = research_info.get('method', 'generated')
-        await self.log(step_number, f"Research summary {method}, M1 score: {research_info.get('m1_score', 0):.2f}")
+        await self.log(step_number, f"Research summary {research_info.get('generation_method', 'unknown')}")
         return stage45_data, None

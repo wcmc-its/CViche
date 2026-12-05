@@ -102,10 +102,14 @@ SUMMARY_TEXT = f"The {SUMMARY_TOKEN} program studies how widget surfaces wear un
 
 def _summary_paragraph(tmp_path, method: str, text: str = SUMMARY_TEXT):
     """Render a CV with only a name line and a research summary produced by
-    *method*; return the one body paragraph that carries the summary text."""
+    *method*; return the one body paragraph that carries the summary text. A
+    verbatim summary renders the CV's M1 entries, so the CV carries *text* as one."""
     summary = _summary(method, text)
     entries = [{"text": "Name: Jane Q. Public, MD", "taxonomy_code": "A",
                 "extracted_fields": {}, "element_idx_start": 0}]
+    if method == "existing_content":
+        entries.append({"text": text, "taxonomy_code": "M1",
+                        "extracted_fields": {"narrative": text}, "element_idx_start": 3})
     _render(tmp_path, entries, research_summary=summary)
     body = Document(str(tmp_path / "out.docx")).element.body
     hits = [p for p in body.iter(f"{_W_NS}p")
@@ -164,13 +168,12 @@ def test_t_validation_recoded_m1_reaches_the_appendix_when_a_generated_summary_r
 
 
 def test_t_validation_recoded_m1_is_not_repeated_when_the_summary_is_the_m1_text(tmp_path):
-    """A verbatim summary (generation_method existing_content) already carries
-    every M1 entry's text, so the Appendix must not repeat the recoded one."""
+    """A verbatim summary (generation_method existing_content) renders every M1
+    entry itself, the recoded one included, so the Appendix must not repeat it."""
     summary = _summary("existing_content",
                        f"The {SUMMARY_TOKEN} summary is the CV's own M1 text, joined verbatim here.")
     text = _render(tmp_path, _recoded_and_own_m1_entries(), research_summary=summary)
-    assert SUMMARY_TOKEN in text
-    assert RECODED_TOKEN not in text
+    assert (text.count(OWN_M1_TOKEN), text.count(RECODED_TOKEN)) == (1, 1)
 
 
 def test_t_validation_recoded_m1_is_written_once_when_no_summary_renders(tmp_path):
@@ -268,7 +271,52 @@ def test_dated_m1_record_is_not_repeated_when_the_summary_is_the_m1_text(tmp_pat
     summary = _summary("existing_content",
                        f"The {SUMMARY_TOKEN} summary is the CV's own M1 text, joined verbatim here.")
     text = _render(tmp_path, _record_entries(_dated_record()), research_summary=summary)
-    assert RECORD_TOKEN not in text
+    assert text.count(RECORD_TOKEN) == 1
+
+
+def _m1_paragraph_texts(docx_path) -> list[str]:
+    """The text of each body paragraph after the RESEARCH ACTIVITIES heading's
+    blank spacer, up to the next blank paragraph."""
+    paras = ["".join(t.text or "" for t in p.iter(f"{_W_NS}t"))
+             for p in Document(str(docx_path)).element.body.iter(f"{_W_NS}p")]
+    start = next(i for i, text in enumerate(paras) if "RESEARCH ACTIVITIES" in text.upper()) + 2
+    end = next(i for i in range(start, len(paras)) if not paras[i].strip())
+    return paras[start:end]
+
+
+def test_verbatim_summary_renders_every_m1_entry_in_cv_order_and_not_the_artifact_text(tmp_path):
+    """Paul, 2026-12-04: a CV with M1 entries gets its own text, every entry,
+    verbatim, one paragraph each, in CV order -- the records too. The artifact's
+    joined text is not what renders; the entries stage 6 was given are."""
+    entries = _record_entries(_dated_record(), *_prose_m1_entries())
+    summary = _summary("existing_content",
+                       f"The {SUMMARY_TOKEN} text stage 4.5 joined; stage 6 renders the entries instead.")
+    text, diversions = _render_with_sidecar(tmp_path, entries, summary)
+    m1_texts = [e["text"] for e in entries if e["taxonomy_code"] == "M1"]
+    assert _m1_paragraph_texts(tmp_path / "out.docx") == m1_texts
+    assert SUMMARY_TOKEN not in text
+    for token in (OWN_M1_TOKEN, RECORD_TOKEN, PROSE_FIELDS_TOKEN, EMPTY_FIELDS_TOKEN):
+        assert text.count(token) == 1, f"{token} rendered {text.count(token)} times"
+    assert diversions == []
+
+
+def test_verbatim_summary_writes_a_row_receipt_for_every_m1_entry(tmp_path):
+    """Each verbatim paragraph is receipted against its entry (#534), so no M1
+    entry the summary prints is reported lost."""
+    entries = _record_entries(_dated_record(), *_prose_m1_entries())
+    _render(tmp_path, entries, research_summary=_summary("existing_content", "unused " * 10))
+    sidecar = json.loads((tmp_path / "TESTAA_render_warnings.json").read_text())
+    receipt, = [r for r in sidecar["row_receipts"] if r["section"] == "research_summary"]
+    assert (receipt["given"], receipt["written"], receipt["lost"]) == (4, 4, [])
+
+
+def test_verbatim_summary_with_no_m1_entry_renders_nothing():
+    """The artifact's joined text never renders on its own: with no M1 entry to
+    print, the verbatim summary reports False, as an empty summary does."""
+    gen = WCMTemplateGenerator(verbose=False)
+    gen.doc = Document(gen.template_path)
+    assert gen._fill_research_summary(
+        {"research_summary": _summary("existing_content", SUMMARY_TEXT)}, []) is False
 
 
 def test_dated_m1_record_is_written_once_with_the_old_reason_when_no_summary_renders(tmp_path):

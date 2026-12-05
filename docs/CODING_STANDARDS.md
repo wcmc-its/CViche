@@ -449,11 +449,11 @@ This is a target state, in two tables now instead of one. **Mechanically verifie
 | 5.4 bare swallows (`except Exception: pass`) | falling | 0 | ratchet |
 | 5.4 blind `except Exception` (BLE001) | falling | 58 | ratchet |
 | 7.1 stdout-parsing regexes (`PROGRESS_PATTERNS`) | falling | 4 | ratchet |
-| 7.1 print() in library code (T201) | falling | 464 | ratchet |
+| 7.1 print() in library code (T201) | falling | 459 | ratchet |
 | 7.9 restated Python version != the build image | 0 | 0 | ✓ |
 | 8.3 typing syntax (UP*, RUF013) | falling | 0 | ratchet |
 | 8.3 missing annotations (ANN*, RUF012) | falling | 443 | ratchet |
-| 8.4 pyflakes findings (F) | falling | 153 | ratchet |
+| 8.4 pyflakes findings (F) | falling | 151 | ratchet |
 | 8.4 bugbear findings (B) | falling | 133 | ratchet |
 
 <!-- check_standards:auto:end -->

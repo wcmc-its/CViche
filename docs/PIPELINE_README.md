@@ -643,19 +643,20 @@ See `config/field_schemas_v1.json` for complete field definitions.
     "degrees": "MD, PhD"
   },
   "research_summary": {
-    "existing_m1_score": 0.45,
-    "used_existing": false,
-    "generated_summary": "Dr. Smith's research program focuses on precision oncology and translational cancer therapeutics. His laboratory has pioneered novel approaches to understanding drug resistance mechanisms in solid tumors, with particular emphasis on breast and lung cancers. Key achievements include: (1) identification of biomarkers predictive of immunotherapy response (Nature Medicine, 2023), (2) development of combination therapies now in Phase II clinical trials, and (3) training of 12 postdoctoral fellows who have established independent research careers. His work is supported by R01 grants from NCI totaling $4.5M in active funding.",
+    "text": "...",
     "word_count": 89,
-    "generation_cost": 0.012
+    "char_count": 612,
+    "generation_method": "existing_content",
+    "generation_timestamp": "..."
   },
-  "entries": [...]  // All entries passed through from Stage 4
+  "context_used": {"entry_count": 0, "top_codes": []},
+  "total_cost": 0.0
 }
 ```
 
-**M1 scoring criteria (0-1 scale):**
-- Score ≥ 0.8: Use existing M1 content from CV
-- Score < 0.8: Generate new biosketch-style summary from CV content
+**Which summary:**
+- The CV has M1 (research activities) text: every M1 entry is kept verbatim, in CV order, and no LLM call is made (`generation_method: "existing_content"`). Stage 6 renders those M1 entries, one paragraph each.
+- No M1 text: a biosketch-style summary is generated from the CV (`"llm_generated"`), or left empty (`"skipped_empty_context"`, `"refused_by_model"`, `"llm_call_failed"`, `"non_prose_reply"`).
 
 ### Stage 5 Output (`_enriched.json`) — PubMed Enrichment
 ```json
