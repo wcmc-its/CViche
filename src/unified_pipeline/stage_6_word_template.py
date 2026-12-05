@@ -4880,8 +4880,9 @@ Now analyze the text above:"""
         Each copy is receipted, so its section counts it `elsewhere`, and is
         returned for the Appendix-diversion warning (recovered unrendered).
         Off with `recover_unrendered_records`, like the #221 safety net. M1
-        is not read: `_m1_appendix_entries` decides which M1 entries reach
-        the Appendix, and a generated summary stands in for the rest."""
+        is not read: the research summary owns it (verbatim since #2232),
+        and `_m1_appendix_entries` decides which M1 entries reach the
+        Appendix."""
         if not self.recover_unrendered_records:
             return []
         lost = [entry for section, entries in self._row_receipts.lost_entries(given_by_section).items()

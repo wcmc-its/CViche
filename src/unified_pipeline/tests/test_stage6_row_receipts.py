@@ -347,3 +347,17 @@ def test_2237_cells_run_together_from_printed_words_are_printed_but_an_unprinted
     npi = _entry(10, "NPI number: 1023076593", "F1")
     _gen, lines = _route({"licensure": [npi]}, page_lines=["NPI number 102 307 6593"])
     assert lines == [RecoveredLine("F1", "NPI number: 1023076593")]
+
+
+def test_2237_a_lost_m1_entry_is_left_to_the_research_summary():
+    lost = _entry(11, "Invented research program on pretend enzymes since 2012", "M1")
+    gen, lines = _route({"research_summary": [lost]})
+    assert lines == [] and "T. APPENDIX" not in _texts(gen)
+
+
+def test_2237_routing_is_off_with_recover_unrendered_records():
+    gen = WCMTemplateGenerator(verbose=False, emit_comments=True, recover_unrendered_records=False)
+    gen.doc = Document(gen.template_path)
+    lost = _entry(12, "Invented Lecture Series, Pretend Medical School, 2011", "K1")
+    assert gen._route_unrendered_entries({"teaching": [lost]}, cv_owner=None) == []
+    assert "T. APPENDIX" not in _texts(gen)

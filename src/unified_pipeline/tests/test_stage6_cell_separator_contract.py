@@ -63,11 +63,18 @@ _CALL_SITES = {
         "a re-routed appendix segment, and _recover_unrendered_records, "
         "which passes a dateless multi-cell row here on purpose rather "
         "than leave the record unrendered",
+    ("stage_6_word_template.py", "_route_unrendered_entries"):
+        "an entry no section rendered (#2237); a lost multi-cell row is "
+        "joined back into prose on purpose, the same choice "
+        "_recover_unrendered_records makes, rather than drop the record",
     ("stage_6_word_template.py", "_unconsumed_personal_data_batch"):
         "A entries no Personal Data slot consumed; its PII scan reads the "
         "RAW text, because this call destroys the fragment boundaries",
     ("stage6/sections/appendix.py", "_filter_unmapped_entries"):
         "entries no section renderer claimed -- no table by construction",
+    ("stage6/sections/appendix.py", "is_appendix_furniture"):
+        "reads an entry's text for the Appendix drop filter only; it "
+        "writes nothing",
     ("stage6/sections/mentoring.py", "_insert_mentoring_summaries"):
         "N3A/N3B are what _is_mentee_record rejected; N4 is unscreened, "
         "the template having no N4 table to screen against",
