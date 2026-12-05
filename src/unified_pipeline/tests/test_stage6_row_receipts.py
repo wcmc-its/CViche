@@ -316,9 +316,11 @@ def test_2237_a_lost_entry_whose_words_the_page_prints_is_not_copied():
 
 def test_2237_furniture_is_not_copied():
     """Empty section notes, a bare label (#2174's shape), a column-header row,
-    a header 3b's T-validation named, and text with no word of three letters."""
-    furniture = [_entry(1, "N/A", "S5"), _entry(2, "None", "M2C"), _entry(3, "Previous:", "K1"),
-                 _entry(4, "Name\tInstitution\tYear", "B2"), _entry(5, "46", "M2D"),
+    a header 3b's T-validation named, and text with under two words of three
+    letters ("Appl. No.")."""
+    furniture = [_entry(1, "N/A", "S5"), _entry(2, "Not applicable", "M2C"),
+                 _entry(3, "Prior Positions:", "K1"), _entry(4, "Name\tInstitution\tYear", "B2"),
+                 _entry(5, "Appl. No.", "M2D"),
                  {**_entry(6, "Refereed Invented Abstracts", "S8"),
                   "classification_reasoning": _RECLASSIFIED_HEADER}]
     gen, lines = _route({"bibliography": furniture})
@@ -331,3 +333,17 @@ def test_2237_two_lost_entries_with_one_wording_are_copied_once_and_both_receipt
     gen, lines = _route({"positions": [first, second]})
     assert len(lines) == 1
     assert _counts(_only(gen._row_receipts.receipts({"positions": [first, second]}))) == (2, 0, 2, 0)
+
+
+def test_2237_cells_run_together_from_printed_words_are_printed_but_an_unprinted_number_is_not():
+    """EH4XXA's shape: a source row whose cells joined with no space
+    ("BoneChief") holds no word the page lacks, so it is not copied. A number
+    is never split: an NPI the page does not print stays unprinted."""
+    run_together = _entry(9, "Chief of BoneChief of Bone PathologyDirector of Imaginary "
+                             "LaboratoryDirector of Imaginary Laboratory 2010", "L3")
+    page = ["Chief of Bone Pathology | Director of Imaginary Laboratory | 2010"]
+    gen, lines = _route({"clinical_practice": [run_together]}, page_lines=page)
+    assert lines == []
+    npi = _entry(10, "NPI number: 1023076593", "F1")
+    _gen, lines = _route({"licensure": [npi]}, page_lines=["NPI number 102 307 6593"])
+    assert lines == [RecoveredLine("F1", "NPI number: 1023076593")]

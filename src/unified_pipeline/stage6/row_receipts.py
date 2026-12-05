@@ -27,7 +27,10 @@ generator also ends the cursor after every section, so a row written outside
 an entry loop is never attributed to a stale entry.
 
 The lint over these receipts lives in the doctor (`doctor/lints/render.py`,
-`lint_renderer_row_receipts`); this module only produces them. No docx
+`lint_renderer_row_receipts`); this module only produces them. Before it
+saves, stage 6 reads the lost entries (`lost_entries`) and copies the ones
+the page provably lacks into the Appendix (#2237), so those count as
+elsewhere. No docx
 import: an element is anything with `iterancestors()` and a `tag`.
 """
 from __future__ import annotations

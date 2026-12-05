@@ -2085,6 +2085,10 @@ UNRENDERED_WORD_MIN_CHARS = 3
 UNRENDERED_PRINTED_SHARE = 0.8
 # #2237: the section label `generate` dispatches M1 under.
 _RESEARCH_SUMMARY_SECTION = 'research_summary'
+# #2237: fewer words than this prove no record absent. On the 454-run farm
+# every lost entry with one such word is furniture: a label ("Current:"),
+# an empty section's note ("None"), a header cell ("Appl. No.", AXZDIK).
+UNRENDERED_MIN_WORDS = 2
 # #2237: the reviewer comment on an entry copied into the Appendix because its
 # section rendered no row for it.
 UNRENDERED_ENTRY_COMMENT = ("Recovered: this entry from the source CV was classified {code}, but its "
@@ -2092,12 +2096,30 @@ UNRENDERED_ENTRY_COMMENT = ("Recovered: this entry from the source CV was classi
                             "section or delete it.")
 
 
+def _printed_as_run(word: str, printed: set[str]) -> bool:
+    """True when *word*, all letters, is two or more printed words of
+    `UNRENDERED_WORD_MIN_CHARS` letters or more run together: source table
+    cells joined with no space ("andchief", "laboratorydirector", EH4XXA,
+    #2237). Digits never split, so an unprinted number stays unprinted."""
+    if not word.isalpha():
+        return False
+    reachable = {0}  # prefix lengths that split into printed words
+    for end in range(UNRENDERED_WORD_MIN_CHARS, len(word) + 1):
+        if any(word[start:end] in printed for start in reachable
+               if end - start >= UNRENDERED_WORD_MIN_CHARS and (start or end < len(word))):
+            reachable.add(end)
+    return len(word) in reachable
+
+
 def _provably_unrendered(text: str | None, printed: set[str]) -> bool:
     """True when fewer than `UNRENDERED_PRINTED_SHARE` of *text*'s words of
-    `UNRENDERED_WORD_MIN_CHARS` or more are in *printed*, the words on the
-    page (#2237). Text with no such word is never provably absent."""
+    `UNRENDERED_WORD_MIN_CHARS` or more are printed, each in *printed* (the
+    words on the page) or run together from them (`_printed_as_run`)
+    (#2237). Text with fewer than `UNRENDERED_MIN_WORDS` such words is
+    never provably absent."""
     words = [word for word in _words(text) if len(word) >= UNRENDERED_WORD_MIN_CHARS]
-    return sum(word in printed for word in words) < UNRENDERED_PRINTED_SHARE * len(words)
+    shown = sum(word in printed or _printed_as_run(word, printed) for word in words)
+    return len(words) >= UNRENDERED_MIN_WORDS and shown < UNRENDERED_PRINTED_SHARE * len(words)
 
 
 def _printed_by(dropped: Mapping[str, Any], elements: Sequence[Any]) -> bool:
