@@ -358,7 +358,7 @@ def test_a_header_row_with_dates_on_their_own_line_stays_a_label():
     """ZXVGAC 18: column names on one line, a date range on the next; and a
     bare year divider. Neither line has a year beside three title words."""
     for text in (
-        "Description | Institution, city and state | Dates attended\n03/2019 - 06/2019",
+        "Course | Site, town and region | Years held\n09/2011 - 12/2011",
         "2007",
         "Fall 2019",
     ):
@@ -369,6 +369,81 @@ def test_a_header_row_with_dates_on_their_own_line_stays_a_label():
         merge_fragment_text(entries)
         assert entries[0][SKIPPED_FIELD] == SKIP_LABEL, text
         assert entries[1]["text"] == "Course in Example Studies | Example University | 2022"
+
+
+def _merge_header_reasoned(text):
+    """Merge `text` as a fragment the reasoning calls a header, before a record."""
+    entries = [
+        _fragment(text, 1, reasoning="a header for the next entry"),
+        _entry("Presenter. Led a discussion."),
+    ]
+    merge_fragment_text(entries)
+    return entries
+
+
+def test_a_dated_line_needs_three_title_words_to_be_a_title():
+    """MIN_TITLE_WORDS is 3: two words beside a year stay a label, three merge."""
+    two = _merge_header_reasoned("Spring Retreat 2019")
+    assert two[0][SKIPPED_FIELD] == SKIP_LABEL
+    assert two[1]["text"] == "Presenter. Led a discussion."
+    three = _merge_header_reasoned("Spring Retreat Talk 2019")
+    assert MERGED_FLAG in three[0] and SKIPPED_FIELD not in three[0]
+    assert three[1]["text"] == "Spring Retreat Talk 2019 Presenter. Led a discussion."
+
+
+def test_a_title_word_has_three_letters_or_more():
+    """One- and two-letter words do not count; three- and four-letter ones do."""
+    short = _merge_header_reasoned("Ward Rota of an A 2019")
+    assert short[0][SKIPPED_FIELD] == SKIP_LABEL
+    counted = _merge_header_reasoned("Lab Day Tour 2019")
+    assert counted[0][MERGED_FLAG] is True
+    assert counted[1]["text"].startswith("Lab Day Tour 2019 ")
+
+
+def test_digits_that_are_no_year_do_not_make_a_dated_title():
+    """Only 19xx or 20xx is a year: a room number or a code beside title
+    words leaves the line a label."""
+    for number in ("5", "12", "195", "3150", "201234"):
+        entries = _merge_header_reasoned(f"Ward Rota Plan {number}")
+        assert entries[0][SKIPPED_FIELD] == SKIP_LABEL, number
+        assert entries[1]["text"] == "Presenter. Led a discussion.", number
+
+
+def test_one_dated_title_line_is_enough_among_several():
+    """A fragment is a dated title when any one of its lines is, even if the
+    others are not."""
+    entries = _merge_header_reasoned("Example Seminar Series Talk 2021\nRoom B")
+    assert entries[0][MERGED_FLAG] is True
+    assert entries[1]["text"].startswith("Example Seminar Series Talk 2021\nRoom B ")
+
+
+def test_a_line_released_for_another_reason_claims_no_side():
+    """Only a line released because both sides claimed its parent keeps
+    claiming a side; a released list item or repeated label does not, so the
+    parent's own fragment on the other side still joins it."""
+    for reason in (SKIP_LIST_ITEM, SKIP_REPEATED_FIELD):
+        entries = [
+            _entry("7. Example item", "S8", fragment_of=1, **{RELEASED_FIELD: reason}),
+            _entry("Poster titled: One", "S8"),
+            _fragment("June 2-4, 2004, Springfield", 1, "S8"),
+        ]
+        assert merge_skip_reason(entries, 2) is None, reason
+
+
+def test_an_empty_line_is_held_by_no_record():
+    """An empty string is inside every text, so emptiness is checked first:
+    a blank fragment of a parent claimed from both sides is released, not
+    kept out as a copy of some record."""
+    entries = [
+        _fragment("   ", 1, "S8"),
+        _entry("Poster titled: An Example", "S8"),
+        _fragment("May 9-12, 2003 Shelbyville", 1, "S8"),
+    ]
+    _, stats = merge_fragment_text(entries)
+    assert entries[0]["is_fragment"] is False
+    assert entries[0][RELEASED_FIELD] == SKIP_BOTH_SIDES
+    assert stats["fragments_released"] == {SKIP_BOTH_SIDES: 2}
+    assert stats["fragments_not_merged"] == {}
 
 
 def test_a_replay_over_joined_and_released_output_changes_nothing():
