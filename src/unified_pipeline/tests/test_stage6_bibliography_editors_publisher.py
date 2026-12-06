@@ -1593,11 +1593,12 @@ def test_a_series_issue_with_no_volume_is_cited_alone():
 def test_pubmed_matched_to_another_chapter_keeps_the_journal_citation():
     """farm 2054 396: one CV line held two chapters. PubMed matched
     the first and stage 4 read the second's book, so the book shape would
-    join one chapter's title to another's book."""
+    join one chapter's title to another's book. The title is the CV's
+    (Unit E); PubMed still supplies the venue."""
     citation, _, _ = _format_citation(
         _series_chapter(pubmed_title='Targeted formation of example lesions'), 4)
 
-    assert citation == ('4. Targeted formation of example lesions. Methods Example Sci. '
+    assert citation == ('4. Dissecting example helicases. Methods Example Sci. '
                         '2012;511:289-321. PMID:123.')
 
 
@@ -1626,7 +1627,6 @@ _BASE_ENRICHMENT_FIELDS = {
 
 @pytest.mark.parametrize('enrichment_key,enriched_value,expected', [
     ('pubmed_authors', 'Enriched A', '1. Enriched A. Extracted Title. Extracted Journal. 2021;11(22):33-44.'),
-    ('pubmed_title', 'Enriched Title', '1. Extracted A. Enriched Title. Extracted Journal. 2021;11(22):33-44.'),
     ('pubmed_journal', 'Enriched Journal', '1. Extracted A. Extracted Title. Enriched Journal. 2021;11(22):33-44.'),
     ('pubmed_volume', '99', '1. Extracted A. Extracted Title. Extracted Journal. 2021;99(22):33-44.'),
     ('pubmed_issue', '88', '1. Extracted A. Extracted Title. Extracted Journal. 2021;11(88):33-44.'),
@@ -1635,7 +1635,8 @@ _BASE_ENRICHMENT_FIELDS = {
 def test_enriched_pubmed_value_wins_over_the_extracted_one(
     enrichment_key, enriched_value, expected
 ):
-    """Each of the six enrichment keys the citation reads, one row each:
+    """Five of the six enrichment keys the citation reads, one row each (the
+    title is the CV's unless broken, Unit E):
     the PubMed value replaces the extracted one and nothing else moves."""
     entry = _entry(dict(_BASE_ENRICHMENT_FIELDS), {enrichment_key: enriched_value})
 
@@ -2076,11 +2077,11 @@ def test_presentation_type_note_keeps_the_type_of_one_presentation(text, expecte
 
 
 def test_pubmed_title_question_keeps_its_mark_without_a_period():
-    """#2069 through the enrichment path: the PubMed title outranks the
-    extracted one, and its "?" is not followed by a "."."""
-    entry = _entry({'authors': 'Doe J', 'year': '2021', 'journal': 'Glade Rev',
-                    'title': 'Fern Habitats'},
-                   {'pubmed_title': 'Is the Fern a Moss?'})
+    """#2069 through the enrichment path: an untitled line that names the
+    PMID renders PubMed's title, and its "?" is not followed by a "."."""
+    entry = _entry({'authors': 'Doe J', 'year': '2021', 'journal': 'Glade Rev'},
+                   {'pubmed_title': 'Is the Fern a Moss?', 'pubmed_pmid': '4242'})
+    entry['text'] = 'Doe J. Glade Rev. 2021. PMID: 4242'
 
     citation, _, _ = _format_citation(entry, 1)
 

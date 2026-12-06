@@ -265,15 +265,14 @@ def test_an_extracted_title_outranks_the_chapter_title(title):
     assert resolved.title == title
 
 
-def test_a_pubmed_title_still_outranks_a_chapter_title():
-    """Precedence order is unchanged: enrichment, then extracted, then the
-    schema-specific name."""
+def test_the_cv_chapter_title_outranks_a_pubmed_title():
+    """Unit E: the CV's wording renders; dedup still compares PubMed's."""
     resolved = resolve_publication({
         'extracted_fields': {'chapter_title': 'The Chapter Title'},
         'enrichment_data': {'pubmed_title': 'The PubMed Title'},
     })
 
-    assert resolved.title == 'The PubMed Title'
+    assert (resolved.title, resolved.identity_title) == ('The Chapter Title', 'The PubMed Title')
 
 
 @pytest.mark.parametrize('value', _NON_TEXT_VALUES)
@@ -302,7 +301,6 @@ def test_an_empty_title_of_any_shape_falls_through_to_the_chapter_title(title):
 
 _PRECEDENCE_PAIRS = (
     ('pubmed_authors', 'authors'),
-    ('pubmed_title', 'title'),
     ('pubmed_journal', 'journal'),
     ('pubmed_volume', 'volume'),
     ('pubmed_issue', 'issue'),
@@ -982,4 +980,80 @@ def test_the_pubmed_enrichment_type_lists_exactly_the_keys_that_are_read():
     of the same fact; pin them together."""
     assert set(PubMedEnrichment.__annotations__) == {
         key for key, _ in _PRECEDENCE_PAIRS
-    }
+    } | {'pubmed_title', 'pubmed_pmid', 'pubmed_pmcid', 'pubmed_doi'}
+
+
+# ---------------------------------------------------------------------------
+# Unit E: the CV's title wins unless it is clearly broken and the line names
+# the record (owner decision 2026-12-04). Names invented.
+# ---------------------------------------------------------------------------
+
+_PUBMED_TITLE = 'Widget flux in quenby cells: a cohort study.'
+
+
+def _titled(title, text, **enrichment):
+    return resolve_publication({
+        'text': text,
+        'extracted_fields': {'title': title},
+        'enrichment_data': {'pubmed_title': _PUBMED_TITLE, **enrichment},
+    })
+
+
+@pytest.mark.parametrize('title,text,enrichment,expected', [
+    # The CV's own wording, PMID in the line: the CV's.
+    ('Quenby cell widget flux', 'Doe J. Quenby cell widget flux. J Ex. 2020. PMID: 123',
+     {'pubmed_pmid': '123'}, 'Quenby cell widget flux'),
+    # Untitled, PMID in the line: PubMed's.
+    ('', 'Doe J. J Ex. 2020. PMID: 123', {'pubmed_pmid': '123'}, _PUBMED_TITLE),
+    # Untitled, PMCID or DOI (any case) in the line: PubMed's.
+    ('', 'J Ex. 2020. PMCID: PMC777', {'pubmed_pmcid': 'PMC777'}, _PUBMED_TITLE),
+    ('', 'J Ex. 2020. doi:10.1/AbC', {'pubmed_doi': '10.1/abc'}, _PUBMED_TITLE),
+    # Untitled, no identifier in the line: nothing.
+    ('', 'Doe J. J Ex. 2020.', {'pubmed_pmid': '123'}, ''),
+    # The PMID only inside a longer number is not the PMID.
+    ('', 'Doe J. J Ex. 2020;1234:5.', {'pubmed_pmid': '123'}, ''),
+    ('', 'Doe J. J Ex. 2020;9:4123.', {'pubmed_pmid': '123'}, ''),
+    # An identifier in another case is the identifier.
+    ('', 'J Ex. 2020. pmcid: pmc777', {'pubmed_pmcid': 'PMC777'}, _PUBMED_TITLE),
+    # Stage 4 cut the subtitle the line carries: PubMed's.
+    ('Widget flux in quenby cells',
+     'Doe J. Widget flux in quenby cells: a cohort study. J Ex. 2020. PMID: 123',
+     {'pubmed_pmid': '123'}, _PUBMED_TITLE),
+    # The same cut, no identifier in the line: the CV's.
+    ('Widget flux in quenby cells',
+     'Doe J. Widget flux in quenby cells: a cohort study. J Ex. 2020.',
+     {'pubmed_pmid': '123'}, 'Widget flux in quenby cells'),
+    # The line does not carry PubMed's longer title: the CV's.
+    ('Widget flux in quenby cells', 'Doe J. Widget flux in quenby cells. J Ex. 2020. PMID: 123',
+     {'pubmed_pmid': '123'}, 'Widget flux in quenby cells'),
+    # The line holds PubMed's last word only inside a longer one: no cut-down.
+    ('Widget flux in quenby cells',
+     'Doe J. Widget flux in quenby cells: a cohort studying. J Ex. 2020. PMID: 123',
+     {'pubmed_pmid': '123'}, 'Widget flux in quenby cells'),
+    # A part-word match ("quenby cell" in "quenby cells") is no cut-down.
+    ('Widget flux in quenby cell',
+     'Doe J. Widget flux in quenby cells: a cohort study. J Ex. 2020. PMID: 123',
+     {'pubmed_pmid': '123'}, 'Widget flux in quenby cell'),
+    # A placeholder stage 4 wrote is no title: PubMed's with an identifier,
+    # none without.
+    ('[Title not available]', 'Doe J. J Ex. 2020. PMID: 123', {'pubmed_pmid': '123'}, _PUBMED_TITLE),
+    ('[Title not available]', 'Doe J. J Ex. 2020.', {'pubmed_pmid': '123'}, ''),
+    # Same words, PubMed's casing: the CV's.
+    ('WIDGET FLUX IN QUENBY CELLS: A COHORT STUDY',
+     'Doe J. WIDGET FLUX IN QUENBY CELLS: A COHORT STUDY. PMID: 123',
+     {'pubmed_pmid': '123'}, 'WIDGET FLUX IN QUENBY CELLS: A COHORT STUDY'),
+])
+def test_the_cv_title_wins_unless_clearly_broken(title, text, enrichment, expected):
+    resolved = _titled(title, text, **enrichment)
+
+    assert resolved.title == expected
+    assert resolved.identity_title == _PUBMED_TITLE
+
+
+def test_a_placeholder_title_with_no_pubmed_record_renders_as_before():
+    """Unit E reads a placeholder as no title only where PubMed's title used
+    to hide it; an entry with no record is untouched."""
+    resolved = resolve_publication({'text': 'Doe J. J Ex. 2020.',
+                                    'extracted_fields': {'title': '[Title not available]'}})
+
+    assert resolved.title == '[Title not available]'

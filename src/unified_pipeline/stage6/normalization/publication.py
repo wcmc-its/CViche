@@ -46,6 +46,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, NamedTuple, TypedDict
 
+from unified_pipeline.core.text_norm import is_placeholder_title
 from unified_pipeline.stage3b.io import GROUP_YEAR_KEY
 
 from ..parsing.dates import _MONTH_NAME_TO_NUM, _parse_date_components
@@ -115,7 +116,10 @@ class PublicationFields(TypedDict, total=False):
 
 
 class PubMedEnrichment(TypedDict, total=False):
-    """The `enrichment_data` keys that outrank their extracted counterparts.
+    """The `enrichment_data` keys read here. All but the title and the three
+    identifiers outrank their extracted counterparts; the title is the CV's
+    unless broken, and the identifiers say whether the line names the record
+    (`_resolved_title`).
 
     Stage 5 writes these from PubMed (`stage_5_pubmed_enrichment.py:655`);
     an entry PubMed could not match carries none of them, which is why the
@@ -127,6 +131,9 @@ class PubMedEnrichment(TypedDict, total=False):
     pubmed_volume: str
     pubmed_issue: str
     pubmed_pages: str
+    pubmed_pmid: str
+    pubmed_pmcid: str
+    pubmed_doi: str
 
 
 class WrittenDate(NamedTuple):
@@ -167,6 +174,10 @@ class ResolvedPublication:
     """
     authors: str = ''
     title: str = ''
+    #: The title dedup compares copies by: PubMed's when there is one, so two
+    #: copies of one paper the CV words differently still meet. `title` is the
+    #: rendered one, and the CV's wording wins there (Unit E).
+    identity_title: str = ''
     journal: str = ''
     book_title: str = ''
     editors: str = ''
@@ -532,6 +543,54 @@ def _chapter_series(fields: dict, enrichment: dict) -> str:
     return series if _same_work(_text(enrichment.get('pubmed_title')), cv_title) else ''
 
 
+def _id_in_line(enrichment: dict, source_text: str) -> bool:
+    """Whether the CV's own line names the record's PMID, PMCID or DOI.
+
+    Read from the line, not from `extracted_fields`: stage 5 writes the
+    record's `pmid` and `doi` back into the fields of every accepted entry."""
+    for key in ('pubmed_pmid', 'pubmed_pmcid'):
+        value = _scalar_text(enrichment.get(key))
+        if value and re.search(rf'(?<![\w.]){re.escape(value)}(?!\w)', source_text, re.IGNORECASE):
+            return True
+    doi = _scalar_text(enrichment.get('pubmed_doi'))
+    return bool(doi) and doi.casefold() in source_text.casefold()
+
+
+def _resolved_title(fields: dict, enrichment: dict, source_text: str) -> str:
+    """The title a citation renders: the CV's, unless it is clearly broken.
+
+    Unit E (owner decision, 2026-12-04): the CV's wording wins. Until then
+    PubMed's title always won, so 2,493 of the farm's 14,902 accepted
+    records rendered a title the CV never wrote -- 943 of them differing
+    in substance, and 42 of the hand-labelled ones a different paper.
+
+    PubMed's title is used only when the line names the record's PMID,
+    PMCID or DOI and stage 4's title is clearly broken. Broken is:
+    - no title at all (a line that is only a citation tail and a PMCID,
+      `CKDDEG`); 11 farm records. On an entry with a PubMed record, a
+      bracketed placeholder stage 4 wrote for a title the line lacks
+      counts as none (#446); 0 farm records, but PubMed's title used to
+      hide one. An entry with no record renders as it did;
+    - a cut-down of PubMed's title, which the line carries word for word:
+      stage 4 dropped a subtitle or a trailing "Case report." (`CQXGKG`,
+      `NHM`); 6 farm records, 3 with an identifier in the line.
+    That second rule renders the CV's own words. A stage-4 title the line
+    does not carry never occurs on the farm with a PubMed title that it
+    does, so nothing else counts as broken."""
+    cv_title = _text(fields.get('title')) or _text(fields.get('chapter_title'))
+    pubmed_title = _text(enrichment.get('pubmed_title'))
+    if pubmed_title and is_placeholder_title(cv_title, source_text):
+        cv_title = ''
+    if not pubmed_title or not _id_in_line(enrichment, source_text):
+        return cv_title
+    if not cv_title:
+        return pubmed_title
+    cv, pubmed = _title_words(cv_title), _title_words(pubmed_title)
+    cut_down = (cv != pubmed and f' {cv} ' in f' {pubmed} '
+                and f' {pubmed} ' in f' {_title_words(source_text)} ')
+    return pubmed_title if cut_down else cv_title
+
+
 def resolve_publication(entry: dict[str, Any]) -> ResolvedPublication:
     """Read one raw bibliography entry and return the record a renderer prints.
 
@@ -563,7 +622,8 @@ def resolve_publication(entry: dict[str, Any]) -> ResolvedPublication:
     single explicit null would raise `AttributeError` out of the first `.get`
     on the web path, which has no handler.
 
-    Precedence: a PubMed value outranks the extracted one, and absent, `None`
+    Precedence: a PubMed value outranks the extracted one (except the title,
+    where the CV's wins: `_resolved_title`), and absent, `None`
     and `''` all fall through to the extracted value -- an empty enrichment
     field is what stage 5 writes when PubMed had no such field, not an
     instruction to render nothing. `''` is the live one of those three: the
@@ -621,12 +681,12 @@ def resolve_publication(entry: dict[str, Any]) -> ResolvedPublication:
         # citation branch above, so this fall-through cannot double-render:
         # `chapter_title` is read only when there is no title to render.
         #
-        # 53 lost it; 49 change. The four that do not: one carries
-        # `chapter_title: null`, and three already had a PubMed title, which
-        # outranks both extracted names and always did.
-        title=(_text(enrichment.get('pubmed_title'))
-               or _text(fields.get('title'))
-               or _text(fields.get('chapter_title'))),
+        # 53 lost it; 49 change. The CV's title outranks PubMed's (Unit E):
+        # see `_resolved_title`.
+        title=_resolved_title(fields, enrichment, source_text),
+        identity_title=(_text(enrichment.get('pubmed_title'))
+                        or _text(fields.get('title'))
+                        or _text(fields.get('chapter_title'))),
         journal=_text(enrichment.get('pubmed_journal')) or _text(fields.get('journal')),
         book_title=_text(fields.get('book_title')),
         series=_chapter_series(fields, enrichment),

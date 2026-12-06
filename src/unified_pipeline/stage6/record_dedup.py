@@ -213,7 +213,7 @@ def _lists_disagree(kind: str, first: tuple[dict, ResolvedPublication],
     (_first_entry, first_pub), (_second_entry, second_pub) = first, second
     authors = _first_author(first_pub), _first_author(second_pub)
     return ((all(authors) and authors[0] != authors[1])
-            or _part_numbers(first_pub.title) != _part_numbers(second_pub.title))
+            or _part_numbers(first_pub.identity_title) != _part_numbers(second_pub.identity_title))
 
 
 def _agreeing_kinds(first: tuple[dict, ResolvedPublication],
@@ -233,7 +233,7 @@ def _agreeing_kinds(first: tuple[dict, ResolvedPublication],
     if any(entry.get(FANNED_OUT_FROM) or entry.get('in_press_superseded') is True
            for entry, _pub in (first, second)):
         return set()
-    if not (first[1].title and second[1].title):
+    if not (first[1].identity_title and second[1].identity_title):
         return set()
     first_keys, second_keys = ({key for key in _citation_identity_keys(*copy) if key[0] in kinds}
                                for copy in (first, second))

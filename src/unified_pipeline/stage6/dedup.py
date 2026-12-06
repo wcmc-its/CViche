@@ -2092,8 +2092,8 @@ def _citation_identity_keys(entry: dict, pub: ResolvedPublication) -> set[tuple[
     keys = {('pmid', pmid) for pmid in (_citation_pmid(pub),) if pmid}
     keys |= {('doi', doi) for doi in (_citation_doi(pub),) if doi}
     keys |= {('pmcid', pmcid) for pmcid in (_citation_pmcid(entry, pub),) if pmcid}
-    title = _alnum(pub.title)
-    if not title or is_placeholder_title(pub.title, entry.get('text') or ''):
+    title = _alnum(pub.identity_title)
+    if not title or is_placeholder_title(pub.identity_title, entry.get('text') or ''):
         return keys
     journal = _alnum(pub.journal or pub.book_title)
     year = _citation_year(pub)
@@ -2207,11 +2207,11 @@ _TITLE_PART_NUMBER_RE = re.compile(
 
 def _part_numbers_differ(first: tuple[dict, ResolvedPublication],
                          second: tuple[dict, ResolvedPublication]) -> bool:
-    """Both printed titles, or both of the CV's own titles, name a part number
+    """Both identity titles, or both of the CV's own titles, name a part number
     (`_TITLE_PART_NUMBER_RE`), and the numbers differ: a Part I and a Part II
     under one DOI. A title that names no part says nothing about which part it is."""
     (first_entry, first_pub), (second_entry, second_pub) = first, second
-    titles = ((first_pub.title, second_pub.title),
+    titles = ((first_pub.identity_title, second_pub.identity_title),
               (_source_title(first_entry), _source_title(second_entry)))
     return any(a and b and a != b for a, b in (
         (_part_numbers(one, _TITLE_PART_NUMBER_RE), _part_numbers(other, _TITLE_PART_NUMBER_RE))
@@ -2271,10 +2271,11 @@ def _titles_disagree(first: set[str], second: set[str], forgive_slips: bool = Fa
 
 def _titles_apart(first: tuple[dict, ResolvedPublication], second: tuple[dict, ResolvedPublication],
                   forgive_slips: bool) -> bool:
-    """The printed titles disagree (`_titles_disagree`), or the CV's own do."""
+    """The identity titles disagree (`_titles_disagree`; PubMed's when there is
+    one), or the CV's own do."""
     (first_entry, first_pub), (second_entry, second_pub) = first, second
-    return (_titles_disagree(_significant_words(first_pub.title), _significant_words(second_pub.title),
-                             forgive_slips)
+    return (_titles_disagree(_significant_words(first_pub.identity_title),
+                             _significant_words(second_pub.identity_title), forgive_slips)
             or _titles_disagree(_source_title_words(first_entry), _source_title_words(second_entry),
                                 forgive_slips))
 
@@ -2360,7 +2361,9 @@ def _citations_conflict(kind: str, first: tuple[dict, ResolvedPublication],
 
 def _citation_fullness(entry: dict, pub: ResolvedPublication) -> tuple[bool, int, int]:
     """Sort key for which copy of a citation to keep: a PubMed-enriched copy,
-    then the one filling more fields, then the longer source text."""
+    then the one filling more fields, then the longer source text. The
+    title counted is the one the row prints (Unit E), so a copy whose line
+    names no title or identifier, and prints none, is not the fuller one."""
     filled = (pub.authors, pub.title, pub.journal, pub.book_title, pub.year, pub.volume,
               pub.issue, pub.pages, pub.doi, pub.pmid, pub.pmcid)
     return (entry.get('enrichment_status') == 'enriched', sum(map(bool, filled)),
@@ -2372,9 +2375,9 @@ def _citation_identity_text(kind: str, pub: ResolvedPublication) -> str:
     title and year (the 5d citation or the authors when there is no title).
     Venue and authors are left out because each copy spells them its own way
     (an abbreviated journal, an "et al." cut)."""
-    if kind == 'citation' or not pub.title:
+    if kind == 'citation' or not pub.identity_title:
         return pub.formatted_citation or pub.authors
-    return '. '.join(part for part in (pub.title, _citation_year(pub)) if part)
+    return '. '.join(part for part in (pub.identity_title, _citation_year(pub)) if part)
 
 
 def _citation_decision(kind: str, dropped: dict, kept: dict, code: str | None) -> dict:
