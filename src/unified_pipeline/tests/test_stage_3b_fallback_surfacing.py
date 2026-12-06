@@ -382,6 +382,74 @@ def test_run_survives_partial_failure_and_reports_stats(monkeypatch, tmp_path):
     assert sources == ["fallback", "llm"]
 
 
+def test_run_totals_the_cut_off_calls_of_every_group(monkeypatch, tmp_path):
+    """#2241: each group's cut-off classification call is split in half, and
+    the run's stats sum the cut-off calls over the groups. One membership is
+    still cut off alone, so the run also counts one truncated entry."""
+    from unified_pipeline.llm.bedrock import LLMTruncatedError
+
+    def cut_off_above_one(**kwargs):
+        user = kwargs["messages"][1]["content"]
+        indices = [int(i) for i in re.findall(r"^\[(\d+)\]", user, re.MULTILINE)]
+        if len(indices) > 1 or "Example Society" in user:
+            raise LLMTruncatedError("cut", stop_reason="max_tokens", result={
+                "content": "{", "prompt_tokens": 10, "completion_tokens": 10, "cost": 0.002,
+                "model": "test-model", "finish_reason": "length"})
+        code = "I" if "MEMBERSHIPS" in user else "H"
+        return _ok_response(indices, code=code)
+
+    monkeypatch.setattr(stage3b_classify, "call_llm", cut_off_above_one)
+    entries = _RUN_ENTRIES + [
+        {"element_type": "text", "text": "Teaching Award, 2018", "hierarchy": ["HONORS AND AWARDS"]},
+        {"element_type": "text", "text": "Example Society, 2012-present", "hierarchy": ["MEMBERSHIPS"]},
+    ]
+    stage_2, stage_3a = _write_run_fixtures(tmp_path, entries, _MAPPINGS)
+
+    result = stage_3b.run_stage_3b("9999_Doe_Jane_CV", stage_2_path=str(stage_2),
+                                   stage_3a_path=str(stage_3a), output_dir=str(tmp_path / "out"))
+
+    output = json.loads(Path(result["output_path"]).read_text(encoding="utf-8"))
+    stats = output["meta"]["stats"]
+    # Awards: the pair is cut off (1). Memberships: the pair and then the
+    # Example Society entry alone are cut off (2), and that entry falls back.
+    assert (stats["truncated_calls"], stats["truncated_entries"]) == (3, 1)
+    assert output["meta"]["classification_stats"]["llm_classified"] == 3
+
+
+def test_a_cut_off_block_coherence_verdict_does_not_fail_the_run(monkeypatch, tmp_path):
+    """#2241: the block-coherence judge (CVICHE_BLOCK_COHERENCE_REPAIR=1) asks
+    for a cut-off verdict rather than the raise, so the corrector gets the
+    partial text, which fails to parse as before, and the run completes."""
+    from unified_pipeline.llm.bedrock import LLMTruncatedError
+
+    cut_off = {"content": '{"coherent": tr', "prompt_tokens": 5, "completion_tokens": 3,
+               "cost": 0.001, "finish_reason": "length"}
+
+    def judge(**kwargs):
+        if kwargs.get("keep_truncated"):
+            return cut_off
+        raise LLMTruncatedError("cut", stop_reason="max_tokens", result=cut_off)
+
+    replies = []
+
+    def corrector(entries, llm, **_kwargs):
+        replies.append(llm("synthetic punt"))
+        return entries, {"entries_checked": len(entries), "blocks_flagged": 1, "corrections_made": 0, "flagged": []}
+
+    monkeypatch.setenv("CVICHE_BLOCK_COHERENCE_REPAIR", "1")
+    monkeypatch.setattr(stage3b_classify, "call_llm", lambda **kw: _ok_response(
+        [int(i) for i in re.findall(r"^\[(\d+)\]", kw["messages"][1]["content"], re.MULTILINE)]))
+    monkeypatch.setattr(stage_3b, "call_llm", judge)
+    monkeypatch.setattr(stage_3b, "apply_block_coherence_corrections", corrector)
+    stage_2, stage_3a = _write_run_fixtures(tmp_path, _RUN_ENTRIES, _MAPPINGS)
+
+    result = stage_3b.run_stage_3b("9999_Doe_Jane_CV", stage_2_path=str(stage_2),
+                                   stage_3a_path=str(stage_3a), output_dir=str(tmp_path / "out"))
+
+    assert replies == ['{"coherent": tr']
+    assert Path(result["output_path"]).exists()
+
+
 def test_run_folds_fragment_text_into_the_written_artifact(monkeypatch, tmp_path):
     """#1256: `merge_fragment_text` runs on the final entry list and what it
     returns is what the artifact holds, with its stats under meta.stats."""

@@ -18,7 +18,7 @@ import os
 import re
 import sys
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
@@ -48,8 +48,9 @@ from unified_pipeline.core.batch_pool import (
     map_in_order,
     workers_from_config,
 )
+from unified_pipeline.llm.bedrock import LLMTruncatedError
 from unified_pipeline.llm.retry import LLMOutageError
-from unified_pipeline.llm_client import call_llm
+from unified_pipeline.llm_client import call_llm, split_on_truncation
 from unified_pipeline.log_redaction import redacted_error_label
 
 logger = logging.getLogger(__name__)
@@ -907,7 +908,10 @@ class BatchCarryCounts:
     that re-listed them failed, or replied without claiming any of their lines.
     ``gap_filled_entries`` and ``gap_filled_attached`` count the content lines
     a batch's reply left unclaimed, put back as their own entries or appended
-    to the entry they continue (``_gap_fill``).
+    to the entry they continue (``_gap_fill``). ``truncated_calls`` counts
+    replies cut off at the token cap, each answered by splitting its lines in
+    half (``_run_batch``); ``truncated_single_lines`` counts lines whose
+    one-line call was still cut off, so no reply claims them.
     """
     edges: int = 0
     carried: int = 0
@@ -919,11 +923,14 @@ class BatchCarryCounts:
     restored_unclaimed: int = 0
     gap_filled_entries: int = 0
     gap_filled_attached: int = 0
+    truncated_calls: int = 0
+    truncated_single_lines: int = 0
 
     def any(self) -> bool:
-        """True when there is anything to report: an edge, a failed batch or a
-        gap-filled line."""
-        return bool(self.edges or self.failed_batches or self.gap_filled_entries or self.gap_filled_attached)
+        """True when there is anything to report: an edge, a failed batch, a
+        gap-filled line or a cut-off reply."""
+        return bool(self.edges or self.failed_batches or self.gap_filled_entries or self.gap_filled_attached
+                    or self.truncated_calls)
 
     def record(self, skip_reason: str | None) -> None:
         self.edges += 1
@@ -949,6 +956,8 @@ class BatchCarryCounts:
         self.restored_unclaimed += other.restored_unclaimed
         self.gap_filled_entries += other.gap_filled_entries
         self.gap_filled_attached += other.gap_filled_attached
+        self.truncated_calls += other.truncated_calls
+        self.truncated_single_lines += other.truncated_single_lines
 
 
 class _CarrySplit(NamedTuple):
@@ -1550,18 +1559,59 @@ class _BatchUsage:
         self.completion_tokens += llm_result["completion_tokens"]
 
 
-def _run_batch(
+class _BatchContext(NamedTuple):
+    """What every call of one section's batches shares."""
+    full_hierarchy: str
+    start_elem_idx: int
+    end_elem_idx: int
+    element_index_map: dict
+    usage: _BatchUsage
+    counts: BatchCarryCounts
+
+
+def _run_batch(batch_elements: list[dict], batch_no: int, context: _BatchContext) -> list[dict]:
+    """One batch's validated entries, in line order. A reply cut off at the
+    token cap is not read: the batch's lines are split in half and each half
+    sent on its own, down to one line (``split_on_truncation``), so the same
+    lines are never re-sent at the same cap. The split falls on a record edge
+    where the layout shows one (_record_aligned_middle). A line whose one-line
+    call is still cut off, or every line once both halves of a split are cut
+    off, gets no entry: like a failed batch's lines, no reply claims it. Every
+    cut-off call is billed into ``context.usage`` and counted in
+    ``context.counts``. Raises on any other failure."""
+    def on_truncated(error: LLMTruncatedError) -> None:
+        context.usage.add(error.result)
+        context.counts.truncated_calls += 1
+        logger.warning("    ⚠ Batch %d reply cut off at the token cap (%s); splitting it in half",
+                       batch_no, error.stop_reason)
+
+    def on_single_truncated(_elements: Sequence[dict], _error: LLMTruncatedError) -> list[dict]:
+        context.counts.truncated_single_lines += 1
+        return []
+
+    parts = split_on_truncation(
+        batch_elements, lambda elements: _run_call(list(elements), batch_no, context),
+        on_truncated=on_truncated, on_single_truncated=on_single_truncated,
+        split_at=_record_aligned_middle)
+    return [entry for part in parts for entry in part]
+
+
+def _record_aligned_middle(elements: Sequence[dict]) -> int:
+    """Where a cut-off batch splits: half way, moved back to a record edge
+    when one sits in the BATCH_CUT_LOOKBACK lines before it, as a batch's own
+    edge is (#1226), so a record is not cut in two by the split."""
+    return _record_aligned_end(list(elements), 0, len(elements) // 2)
+
+
+def _run_call(
     batch_elements: list[dict],
-    full_hierarchy: str,
     batch_no: int,
-    start_elem_idx: int,
-    end_elem_idx: int,
-    element_index_map: dict,
-    usage: _BatchUsage,
+    context: _BatchContext,
 ) -> list[dict]:
-    """One batch's validated entries: the model-attested ones, then any
+    """One call's validated entries: the model-attested ones, then any
     #420-recovered rows. Raises on any failure; the call's cost is added to
-    ``usage`` once it returns, before the reply is read."""
+    ``context.usage`` once it returns, before the reply is read."""
+    full_hierarchy, start_elem_idx, end_elem_idx, element_index_map, usage, _counts = context
     llm_result = call_llm(
         stage="stage_2",
         messages=_batch_messages(batch_elements, full_hierarchy),
@@ -1614,6 +1664,8 @@ def _detect_in_batches(
     pending = []  # the previous batch's tail, which this batch's reply replaces
     usage = _BatchUsage()
     carry_counts = BatchCarryCounts()
+    batch_context = _BatchContext(full_hierarchy, start_elem_idx, end_elem_idx, element_index_map,
+                                  usage, carry_counts)
     multi_batch = len(section_elements) > STAGE2_BATCH_SIZE
     gap_context = _GapFillContext(_repeated_lines(section_elements), unlocated_headings, end_elem_idx)
     start = 0
@@ -1628,8 +1680,7 @@ def _detect_in_batches(
             logger.info(f"    Processing batch {batch_no} (elements {start + 1}-{end} of {len(section_elements)})")
 
         try:
-            batch_entries = _run_batch(batch_elements, full_hierarchy, batch_no,
-                                       start_elem_idx, end_elem_idx, element_index_map, usage)
+            batch_entries = _run_batch(batch_elements, batch_no, batch_context)
         except LLMOutageError:  # provider down past the outage budget (#810): fail the run, don't degrade
             raise
         except Exception as e:

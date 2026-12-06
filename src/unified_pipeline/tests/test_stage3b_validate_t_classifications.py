@@ -679,3 +679,84 @@ def test_the_waiver_keeps_the_other_merge_guards(monkeypatch):
 
     assert {"is_fragment", "fragment_of", "fragment_reasoning"}.isdisjoint(updated[1])
     assert updated[0]["text"] == row
+
+
+
+# ---------------------------------------------------------------------------
+# #2241: a reply cut off at the token cap splits the T entries in half
+# ---------------------------------------------------------------------------
+
+def _truncating_t_validator(cap, calls):
+    """A classify.call_llm stub whose reply is cut off when it is asked about
+    more than `cap` entries; otherwise it moves every entry to S1."""
+    import re
+
+    from unified_pipeline.llm.bedrock import LLMTruncatedError
+
+    def fake(**kw):
+        indices = [int(i) for i in re.findall(r"^Entry (\d+):", kw["messages"][1]["content"], re.MULTILINE)]
+        calls.append(indices)
+        if len(indices) > cap:
+            raise LLMTruncatedError("cut", stop_reason="max_tokens", result={
+                "content": "[", "prompt_tokens": 30, "completion_tokens": 20, "cost": 0.004,
+                "finish_reason": "length"})
+        return _llm_response(None) | {"content": json.dumps([
+            {"entry_index": i, "new_code": "S1", "confidence": 0.9, "reasoning": "r"} for i in indices])}
+    return fake
+
+
+def test_a_cut_off_reply_reviews_the_t_entries_in_halves(monkeypatch):
+    calls = []
+    monkeypatch.setattr(classify, "call_llm", _truncating_t_validator(2, calls))
+    entries = [_t_entry(f"Item {i}") for i in range(5)]
+
+    updated, stats = classify.validate_t_classifications(entries, _taxonomy())
+
+    assert calls == [[0, 1, 2, 3, 4], [0, 1], [2, 3, 4], [2], [3, 4]]
+    assert [e["taxonomy_code"] for e in updated] == ["S1"] * 5
+    assert stats["t_entries_reclassified"] == 5
+    assert (stats["truncated_calls"], stats["truncated_entries"]) == (2, 0)
+    assert stats["cost"] == pytest.approx(2 * 0.004 + 3 * 0.001)
+    assert "error" not in stats
+
+
+def test_a_t_entry_still_cut_off_alone_keeps_t_and_the_rest_apply(monkeypatch):
+    calls = []
+    monkeypatch.setattr(classify, "call_llm", _truncating_t_validator(0, calls))
+    entries = [_t_entry("Item A"), _t_entry("Item B")]
+
+    updated, stats = classify.validate_t_classifications(entries, _taxonomy())
+
+    assert calls == [[0, 1], [0], [1]]
+    assert [e["taxonomy_code"] for e in updated] == ["T", "T"]
+    assert (stats["t_entries_reclassified"], stats["truncated_calls"], stats["truncated_entries"]) == (0, 3, 2)
+    assert "error" not in stats  # a cut-off entry is counted, not a pass failure
+
+
+def test_a_failure_after_a_split_applies_nothing(monkeypatch):
+    """The pass's contract on failure holds across halves: nothing applied.
+    The calls already billed are still reported: the cut-off one and both
+    answered halves (the last one's reply failed to parse after billing)."""
+    from unified_pipeline.llm.bedrock import LLMTruncatedError
+
+    calls = []
+
+    def fake(**kw):
+        calls.append(kw)
+        if len(calls) == 1:
+            raise LLMTruncatedError("cut", stop_reason="max_tokens", result={
+                "content": "[", "prompt_tokens": 30, "completion_tokens": 20, "cost": 0.004})
+        if len(calls) == 2:
+            return _llm_response(None) | {"content": json.dumps(
+                [{"entry_index": 0, "new_code": "S1", "confidence": 0.9}])}
+        return _llm_response(None) | {"content": "not json"}
+    monkeypatch.setattr(classify, "call_llm", fake)
+    entries = [_t_entry("Item A"), _t_entry("Item B")]
+
+    updated, stats = classify.validate_t_classifications(entries, _taxonomy())
+
+    assert updated is entries
+    assert [e["taxonomy_code"] for e in updated] == ["T", "T"]
+    assert "error" in stats
+    assert stats["cost"] == pytest.approx(0.004 + 2 * 0.001)
+    assert (stats["input_tokens"], stats["output_tokens"], stats["truncated_calls"]) == (30 + 2 * 10, 20 + 2 * 5, 1)

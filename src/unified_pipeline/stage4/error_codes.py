@@ -17,6 +17,9 @@ cycle.
 LLM_RESPONSE_INVALID = "llm_response_invalid"
 LLM_TIMEOUT = "llm_timeout"
 LLM_PROVIDER_ERROR = "llm_provider_error"
+#: The reply for this entry, extracted alone, was still cut off at the token
+#: cap: its group was split in half down to one entry first (#2241).
+LLM_TRUNCATED = "llm_truncated"
 
 #: The one `extraction_error` that is not a failed LLM call. The call for the
 #: entry's taxonomy group succeeded; its reply simply held no item for this

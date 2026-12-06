@@ -2279,3 +2279,53 @@ def test_a_cviche_box_spans_the_column_with_padding_and_its_own_type_scale():
     assert removed.paragraph_format.space_after.pt == 0 and removed.paragraph_format.keep_with_next
     assert kept.paragraph_format.space_after.pt == 3
     assert removed.paragraph_format.first_line_indent < 0  # the quote hangs under its opening mark
+
+
+
+# ---- #2241: a reply cut off at the token cap ----
+
+def _cut_off_llm(content, answers=None):
+    """call_llm on a cut-off reply: the partial reply only with
+    keep_truncated=True, as the real one; `answers` maps a system prompt to a
+    whole reply for the calls that are not cut off."""
+    from unified_pipeline.llm.bedrock import LLMTruncatedError
+
+    result = {'content': content, 'cost': 0.004, 'prompt_tokens': 9, 'completion_tokens': 5,
+              'finish_reason': 'length'}
+
+    def fake(*args, **kwargs):
+        whole = (answers or {}).get(kwargs['messages'][0]['content'])
+        if whole is not None:
+            return {'content': whole, 'cost': 0.001}
+        if kwargs.get('keep_truncated'):
+            return result
+        raise LLMTruncatedError('cut', stop_reason='max_tokens', result=result)
+    return fake
+
+
+def test_a_cut_off_reclassify_reply_keeps_the_entry_whole_as_before(monkeypatch):
+    """The partial reply covers too little of the source, so the entry stays
+    whole and the reply is counted, as before call_llm raised on it."""
+    cut = '\n'.join(f'KEEP: {line}' for line in _FUSED_LINES[:3]) + '\nKEEP: Doe J, Ro'
+    monkeypatch.setattr(s6, 'call_llm', _cut_off_llm(cut))
+    gen = WCMTemplateGenerator(verbose=False)
+
+    assert gen._reclassify_entry_segments(_FUSED_TEXT, 'T') is None
+    assert gen.stats[RECLASSIFY_FAILURE_STAT] == 1
+    assert (gen.llm_usage.truncated_calls, gen.llm_usage.cost) == (1, pytest.approx(0.004))
+
+
+def test_a_cut_off_named_reach_reply_files_national_and_is_billed(monkeypatch):
+    gen = _reach_generator(monkeypatch, _cut_off_llm('{"reach": "Inter'))
+
+    assert gen._classify_geographic_scope(_PRESENTATION) == 'National'
+    assert gen.stats[GEO_SCOPE_FAILURE_STAT] == 1
+    assert gen.llm_usage.truncated_calls == 1
+
+
+def test_a_cut_off_distance_reply_files_national_and_is_billed(monkeypatch):
+    llm = _cut_off_llm('{"scope": "Regi', answers={NAMED_REACH_SYSTEM_PROMPT: json.dumps({'reach': 'none'})})
+    gen = _reach_generator(monkeypatch, llm)
+
+    assert gen._classify_geographic_scope(_PRESENTATION) == 'National'
+    assert gen.llm_usage.truncated_calls == 1

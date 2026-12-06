@@ -400,7 +400,9 @@ def test_call_llm_bedrock_system_message_separation():
 
 
 def test_call_llm_bedrock_stop_reason_mapping():
-    """Bedrock stopReason values are mapped to OpenAI finish_reason equivalents."""
+    """Bedrock stopReason values are mapped to OpenAI finish_reason equivalents.
+    A max_tokens reply raises (#2241); the result it carries is mapped too."""
+    from unified_pipeline.llm.bedrock import LLMTruncatedError
     from unified_pipeline.llm_client import call_llm
 
     mock_response = _make_bedrock_response(stop_reason="max_tokens")
@@ -412,9 +414,10 @@ def test_call_llm_bedrock_stop_reason_mapping():
         mock_client.converse.return_value = mock_response
         mock_get_client.return_value = mock_client
 
-        result = call_llm("stage_2", [{"role": "user", "content": "test"}])
+        with pytest.raises(LLMTruncatedError) as caught:
+            call_llm("stage_2", [{"role": "user", "content": "test"}])
 
-    assert result["finish_reason"] == "length"  # mapped from max_tokens
+    assert caught.value.result["finish_reason"] == "length"  # mapped from max_tokens
 
 
 def test_call_llm_bedrock_retry_on_throttle():
@@ -1344,3 +1347,189 @@ def test_llm_usage_is_exact_under_concurrent_adds():
 
     assert usage.cost == 4000.0
     assert usage.prompt_tokens == 4000
+
+
+
+# ---------------------------------------------------------------------------
+# #2241: a reply cut off at the token cap
+# ---------------------------------------------------------------------------
+
+def _call_truncated(**kwargs):
+    """call_llm on a Bedrock reply cut off at max_tokens; returns (outcome,
+    log_prompt_response mock, models_used delta). outcome is the result, or
+    the raised LLMTruncatedError."""
+    from unified_pipeline.llm.bedrock import LLMTruncatedError
+    from unified_pipeline.llm_client import call_llm, models_used
+
+    before = models_used().get(_bedrock_config()["model"], 0)
+    with patch("unified_pipeline.llm_client.get_stage_config", return_value=_bedrock_config()), \
+         patch("unified_pipeline.llm.bedrock._get_bedrock_client") as mock_get_client, \
+         patch("unified_pipeline.llm_client.log_prompt_response") as logged:
+        mock_get_client.return_value.converse.return_value = _make_bedrock_response(
+            content="cut sho", stop_reason="max_tokens")
+        try:
+            outcome = call_llm("stage_2", [{"role": "user", "content": "hi"}], **kwargs)
+        except LLMTruncatedError as e:
+            outcome = e
+    return outcome, logged, models_used().get(_bedrock_config()["model"], 0) - before
+
+
+def test_call_llm_logs_and_counts_a_truncated_reply_before_raising():
+    from unified_pipeline.llm.bedrock import LLMTruncatedError
+
+    error, logged, counted = _call_truncated()
+
+    assert isinstance(error, LLMTruncatedError)
+    assert logged.call_count == 1
+    assert logged.call_args.kwargs["response"] is error.result  # cost and tokens in the prompt log
+    assert error.result["cost"] > 0
+    assert counted == 1
+
+
+def test_call_llm_keep_truncated_returns_the_partial_reply(caplog):
+    import logging
+
+    with caplog.at_level(logging.WARNING, logger="unified_pipeline.llm_client"):
+        result, logged, counted = _call_truncated(keep_truncated=True)
+
+    assert (result["content"], result["finish_reason"]) == ("cut sho", "length")
+    assert logged.call_count == 1
+    assert counted == 1
+    assert any("stage_2" in r.getMessage() and "max_tokens" in r.getMessage() for r in caplog.records)
+    assert all("cut sho" not in r.getMessage() for r in caplog.records)
+
+
+def test_keep_truncated_is_not_forwarded_to_the_provider():
+    from unified_pipeline.llm_client import _resolve_call_config
+
+    with patch("unified_pipeline.llm_client.get_stage_config", return_value=_bedrock_config()):
+        cfg = _resolve_call_config("stage_2", {"keep_truncated": True})
+
+    assert cfg["keep_truncated"] is True
+    assert "keep_truncated" not in cfg["extra_kwargs"]
+
+
+def test_llm_usage_counts_truncated_results():
+    from unified_pipeline.llm_client import LlmUsage
+
+    usage = LlmUsage()
+    usage.add({"cost": 0.1, "finish_reason": "stop"})
+    usage.add({"cost": 0.2, "finish_reason": "length"})
+    usage.add({"cost": 0.3})
+
+    assert usage.truncated_calls == 1
+    assert usage.cost == pytest.approx(0.6)
+
+
+def _truncation(n_items):
+    from unified_pipeline.llm.bedrock import LLMTruncatedError
+
+    return LLMTruncatedError("cut", stop_reason="max_tokens",
+                             result={"content": "", "cost": float(n_items)})
+
+
+def _splitting_run(items, cut, **kwargs):
+    """split_on_truncation over a stub call whose reply is cut off when
+    `cut(part)` holds."""
+    from unified_pipeline.llm_client import split_on_truncation
+
+    calls, cut_off, singles = [], [], []
+
+    def call(part):
+        calls.append(list(part))
+        if cut(part):
+            raise _truncation(len(part))
+        return [item * 10 for item in part]
+
+    outcomes = split_on_truncation(
+        items, call, on_truncated=lambda e: cut_off.append(e.cost),
+        on_single_truncated=lambda part, e: singles.append(list(part)) or ["fallback"], **kwargs)
+    return outcomes, calls, cut_off, singles
+
+
+def _above(cap):
+    return lambda part: len(part) > cap
+
+
+def _holding(item):
+    """Cut off whenever the part holds `item`: one entry whose reply runs away."""
+    return lambda part: item in part
+
+
+def test_split_on_truncation_returns_one_call_when_nothing_is_cut_off():
+    outcomes, calls, cut_off, singles = _splitting_run([1, 2, 3], _above(3))
+
+    assert outcomes == [[10, 20, 30]]
+    assert (calls, cut_off, singles) == ([[1, 2, 3]], [], [])
+
+
+def test_split_on_truncation_halves_until_each_part_fits():
+    outcomes, calls, cut_off, singles = _splitting_run(
+        list(range(1, 9)), lambda part: 8 in part and len(part) > 1)
+
+    assert outcomes == [[10, 20, 30, 40], [50, 60], [70], [80]]  # every item, in order
+    assert calls == [[1, 2, 3, 4, 5, 6, 7, 8], [1, 2, 3, 4], [5, 6, 7, 8], [5, 6], [7, 8], [7], [8]]
+    assert cut_off == [8.0, 4.0, 2.0]  # every cut-off call reaches on_truncated
+    assert singles == []
+
+
+def test_split_on_truncation_never_resends_the_same_items():
+    _outcomes, calls, _cut_off, _singles = _splitting_run(list(range(7)), _holding(6))
+
+    sent = [tuple(call) for call in calls]
+    assert len(sent) == len(set(sent))
+
+
+def test_split_on_truncation_gives_one_item_still_cut_off_to_the_failure_path():
+    outcomes, calls, cut_off, singles = _splitting_run([1, 2, 3, 4], _holding(4))
+
+    assert outcomes == [[10, 20], [30], ["fallback"]]
+    assert singles == [[4]]
+    assert calls == [[1, 2, 3, 4], [1, 2], [3, 4], [3], [4]]
+    assert cut_off == [4.0, 2.0, 1.0]
+
+
+def test_split_on_truncation_stops_when_both_halves_are_still_cut_off():
+    """A reply cut off whatever the batch's size (a repetition loop) costs
+    three calls, not 2n - 1: every item then takes the failure path."""
+    items = list(range(50))
+    outcomes, calls, cut_off, singles = _splitting_run(items, lambda part: True)
+
+    assert calls == [items, items[:25], items[25:]]
+    assert cut_off == [50.0, 25.0, 25.0]
+    assert singles == [[item] for item in items]
+    assert outcomes == [["fallback"]] * 50
+
+
+def test_split_on_truncation_stops_below_the_top_when_both_halves_are_cut_off():
+    outcomes, calls, _cut_off, singles = _splitting_run(
+        list(range(1, 9)), lambda part: bool({5, 8} & set(part)))
+
+    assert calls == [[1, 2, 3, 4, 5, 6, 7, 8], [1, 2, 3, 4], [5, 6, 7, 8], [5, 6], [7, 8]]
+    assert singles == [[5], [6], [7], [8]]
+    assert outcomes == [[10, 20, 30, 40]] + [["fallback"]] * 4
+
+
+def test_split_on_truncation_splits_where_split_at_says():
+    outcomes, calls, _cut_off, _singles = _splitting_run(
+        [1, 2, 3, 4, 5], _above(3), split_at=lambda part: 1)
+
+    assert calls == [[1, 2, 3, 4, 5], [1], [2, 3, 4, 5], [2], [3, 4, 5]]
+    assert outcomes == [[10], [20], [30, 40, 50]]
+
+
+@pytest.mark.parametrize("bad", [0, 3])
+def test_split_on_truncation_refuses_a_split_with_an_empty_half(bad):
+    with pytest.raises(ValueError, match="empty"):
+        _splitting_run([1, 2, 3], _above(1), split_at=lambda part: bad)
+
+
+def test_split_on_truncation_lets_other_errors_through():
+    from unified_pipeline.llm_client import split_on_truncation
+
+    def call(_part):
+        raise ValueError("not a truncation")
+
+    with pytest.raises(ValueError):
+        split_on_truncation([1, 2], call, on_truncated=lambda e: None,
+                            on_single_truncated=lambda part, e: None)

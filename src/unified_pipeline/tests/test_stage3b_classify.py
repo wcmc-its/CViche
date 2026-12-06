@@ -1279,3 +1279,128 @@ def test_shared_prompt_cache_flag_decides_the_cache_point(monkeypatch, cache, kw
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+
+# ---------------------------------------------------------------------------
+# #2241: a classification reply cut off at the token cap splits the batch
+# ---------------------------------------------------------------------------
+
+def _truncating_classifier(cut, calls, code="H"):
+    """A classify.call_llm stub whose reply is cut off when `cut(indices, user)`
+    holds for the batch's entry indices (0-based in each call) and its user
+    message; otherwise every entry gets `code`."""
+    import re
+
+    from unified_pipeline.llm.bedrock import LLMTruncatedError
+
+    def fake(**kw):
+        user = kw["messages"][1]["content"]
+        indices = [int(i) for i in re.findall(r"^\[(\d+)\]", user, re.MULTILINE)]
+        calls.append(indices)
+        if cut(indices, user):
+            raise LLMTruncatedError("cut", stop_reason="max_tokens", result={
+                "content": '{"classifications": [', "prompt_tokens": 30, "completion_tokens": 20,
+                "cost": 0.004, "model": "test-model", "finish_reason": "length"})
+        return _llm_response([{"index": i, "code": code, "confidence": 0.9} for i in indices])
+    return fake
+
+
+def _more_than(cap):
+    return lambda indices, _user: len(indices) > cap
+
+
+def test_a_cut_off_batch_is_classified_in_halves(monkeypatch):
+    calls = []
+    monkeypatch.setattr(classify, "call_llm",
+                        _truncating_classifier(lambda ix, user: "number 7" in user and len(ix) > 1, calls))
+    entries = [_entry(f"Award number {i}, 2015") for i in range(8)]
+
+    results, stats = classify.classify_entries_batch(entries, _context(["S1"]), _taxonomy())
+
+    assert [len(c) for c in calls] == [8, 4, 4, 2, 2, 1, 1]
+    # Every entry has a real classification, in order, none on the fallback code.
+    assert [r["text"] for r in results] == [e["text"] for e in entries]
+    assert {(r["taxonomy_code"], r["classification_source"]) for r in results} == {("H", "llm")}
+    assert (stats["llm_batches"], stats["failed_batches"], stats["fallback_entries"]) == (7, 0, 0)
+    assert (stats["truncated_calls"], stats["truncated_entries"]) == (3, 0)
+    assert stats["cost"] == pytest.approx(3 * 0.004 + 4 * 0.001)  # the cut-off calls were billed
+    assert stats["input_tokens"] == 3 * 30 + 4 * 10
+
+
+def test_an_entry_still_cut_off_alone_falls_back_and_is_counted(monkeypatch, caplog):
+    calls = []
+    monkeypatch.setattr(classify, "call_llm", _truncating_classifier(_more_than(0), calls))
+    entries = [_entry("Award one, 2015"), _entry("Award two, 2016")]
+
+    with caplog.at_level(logging.WARNING, logger=classify.logger.name):
+        results, stats = classify.classify_entries_batch(entries, _context(["S1"]), _taxonomy())
+
+    assert [len(c) for c in calls] == [2, 1, 1]
+    assert [(r["taxonomy_code"], r["classification_source"], r["taxonomy_confidence"]) for r in results] == [
+        ("S1", "fallback", 0.5), ("S1", "fallback", 0.5)]  # the failed-batch path, as before
+    assert (stats["truncated_calls"], stats["truncated_entries"]) == (3, 2)
+    assert (stats["llm_batches"], stats["failed_batches"], stats["fallback_entries"]) == (3, 2, 2)
+    assert not any("Award" in r.getMessage() for r in caplog.records)  # no CV text in the log (§4.7)
+
+
+def test_empty_entries_in_a_cut_off_batch_cost_no_call(monkeypatch):
+    calls = []
+    monkeypatch.setattr(classify, "call_llm", _truncating_classifier(_more_than(1), calls))
+    entries = [_entry("Award one, 2015"), _entry("Award two, 2016"), _entry(""), _entry("")]
+
+    results, stats = classify.classify_entries_batch(entries, _context(["S1"]), _taxonomy())
+
+    assert [len(c) for c in calls] == [2, 1, 1]  # the empty half makes no call
+    assert [r["classification_source"] for r in results] == ["llm", "llm", "empty_entry", "empty_entry"]
+    assert stats["truncated_calls"] == 1
+
+
+def test_an_entry_and_its_empty_neighbour_are_never_sent_twice_at_the_same_cap(monkeypatch):
+    """An empty entry rides with the entry before it: split apart, the entry's
+    half would re-send the very prompt that was just cut off."""
+    calls = []
+    monkeypatch.setattr(classify, "call_llm", _truncating_classifier(lambda ix, user: True, calls))
+
+    results, stats = classify.classify_entries_batch(
+        [_entry("Award one, 2015"), _entry("")], _context(["S1"]), _taxonomy())
+
+    assert calls == [[0]]
+    assert [r["classification_source"] for r in results] == ["fallback", "empty_entry"]
+    assert (stats["truncated_calls"], stats["truncated_entries"]) == (1, 1)
+
+
+def test_the_model_that_answered_after_a_cut_off_call_is_the_one_reported(monkeypatch):
+    """A cut-off call served by one model, then its halves answered by another
+    (as after the content-filter fallback): the stats report the later model."""
+    import re
+
+    from unified_pipeline.llm.bedrock import LLMTruncatedError
+
+    def fake(**kw):
+        user = kw["messages"][1]["content"]
+        indices = [int(i) for i in re.findall(r"^\[(\d+)\]", user, re.MULTILINE)]
+        if len(indices) > 1:
+            raise LLMTruncatedError("cut", stop_reason="max_tokens", result={
+                "content": '{"classifications": [', "prompt_tokens": 30, "completion_tokens": 20,
+                "cost": 0.004, "model": "model-a", "finish_reason": "length"})
+        return _llm_response([{"index": i, "code": "H", "confidence": 0.9} for i in indices],
+                             model="model-b")
+
+    monkeypatch.setattr(classify, "call_llm", fake)
+    entries = [_entry("Award one, 2015"), _entry("Award two, 2016")]
+
+    _results, stats = classify.classify_entries_batch(entries, _context(["S1"]), _taxonomy())
+
+    assert (stats["truncated_calls"], stats["model"]) == (1, "model-b")
+
+
+def test_the_stats_sum_the_cut_off_calls_of_every_batch(monkeypatch):
+    calls = []
+    monkeypatch.setattr(classify, "call_llm", _truncating_classifier(lambda ix, user: True, calls))
+    entries = [_entry(f"Award number {i}, 2015") for i in range(4)]
+
+    _results, stats = classify.classify_entries_batch(entries, _context(["S1"]), _taxonomy(), batch_size=2)
+
+    assert [len(c) for c in calls] == [2, 1, 1, 2, 1, 1]
+    assert (stats["truncated_calls"], stats["truncated_entries"]) == (6, 4)

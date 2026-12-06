@@ -164,6 +164,10 @@ _LABEL_CALLS = frozenset({"type", "redacted_error_label", "_redacted_error_label
 _ALLOWED = {
     ("web_interface/backend/app/services/inbound_autorun.py", "_run_item"):
         "logs HTTPException.detail['error'], a fixed error code, or the status code",
+    ("src/unified_pipeline/llm_client.py", "call_llm"):
+        "logs LLMTruncatedError.stop_reason, a Converse stopReason value (#2241)",
+    ("src/unified_pipeline/segmentation/signature_based_segmentation.py", "normalize_hierarchy_with_llm"):
+        "logs LLMTruncatedError.stop_reason, a Converse stopReason value (#2241)",
 }
 
 

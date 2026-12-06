@@ -693,7 +693,8 @@ def test_handle_bedrock_text_path_maps_finish_reason_and_tokens(monkeypatch: pyt
     [
         ("guardrail_intervened", "content_filter"),  # was "guard_intervened" -- never matched (#628)
         ("content_filtered", "content_filter"),
-        ("model_context_window_exceeded", "length"),
+        # model_context_window_exceeded -> "length" raises LLMTruncatedError:
+        # test_truncated_text_reply_raises_with_partial_text_and_usage.
         ("malformed_model_output", "error"),  # decided on #628
         ("malformed_tool_use", "error"),
     ],
@@ -2265,7 +2266,7 @@ def test_each_fallback_hop_logs_one_warning_naming_its_model(
 
 
 @pytest.mark.parametrize(
-    "stop_reason", ["guardrail_intervened", "max_tokens", "malformed_model_output"])
+    "stop_reason", ["guardrail_intervened", "malformed_model_output"])
 def test_other_stop_reasons_never_fall_back(
     monkeypatch: pytest.MonkeyPatch, stop_reason: str,
 ) -> None:
@@ -2351,3 +2352,147 @@ def test_haiku_5_5_is_priced_and_a_long_prompt_bills_at_the_long_rates() -> None
     long = pipeline_config.calculate_cost(
         10_000, 1_000, model=HAIKU_5_5, provider="bedrock", cache_read_tokens=95_000)
     assert long == pytest.approx((10_000 * 0.55 + 1_000 * 2.75 + 95_000 * 0.55 * 0.1) / 1_000_000)
+
+
+
+# ---------------------------------------------------------------------------
+# #2241: a reply cut off at a token limit raises instead of being returned
+# ---------------------------------------------------------------------------
+
+_TRUNCATED_STOP_REASONS = ["max_tokens", "model_context_window_exceeded"]
+
+
+@pytest.mark.parametrize("stop_reason", _TRUNCATED_STOP_REASONS)
+def test_truncated_text_reply_raises_with_partial_text_and_usage(
+    monkeypatch: pytest.MonkeyPatch, stop_reason: str,
+) -> None:
+    fake = _FakeBedrockClient([_converse_response(
+        "partial outl", stop_reason=stop_reason, input_tokens=100, output_tokens=20)])
+    monkeypatch.setattr(bedrock, "_get_bedrock_client", lambda: fake)
+
+    with pytest.raises(bedrock.LLMTruncatedError) as caught:
+        bedrock._handle_bedrock([{"role": "user", "content": "hi"}], response_format=None,
+                                cfg=_bedrock_cfg(max_tokens=20, stage="stage_x"))
+
+    error = caught.value
+    assert error.stop_reason == stop_reason
+    assert error.partial_text == "partial outl"
+    assert (error.result["prompt_tokens"], error.result["completion_tokens"]) == (100, 20)
+    assert error.result["finish_reason"] == "length"
+    assert error.cost == error.result["cost"] == pipeline_config.calculate_cost(
+        100, 20, model=BEDROCK_MODEL, provider="bedrock")
+    assert error.cost > 0
+    assert "partial outl" not in str(error)  # the message names no reply text (§4.7)
+    assert f"stopReason={stop_reason!r} at maxTokens=20" in str(error)
+    assert len(fake.calls) == 1
+
+
+@pytest.mark.parametrize("stop_reason", _TRUNCATED_STOP_REASONS)
+def test_truncated_json_reply_is_not_resent_for_repair(
+    monkeypatch: pytest.MonkeyPatch, stop_reason: str,
+) -> None:
+    """The JSON repair would re-send the same prompt at the same cap, so it is
+    never sent for a cut-off reply; a fence is stripped as on a returned one."""
+    fake = _FakeBedrockClient([
+        _converse_response('```json\n{"entries": [{"entry_index": 0', stop_reason=stop_reason),
+        _converse_response('{"entries": []}'),  # never requested
+    ])
+    monkeypatch.setattr(bedrock, "_get_bedrock_client", lambda: fake)
+
+    with pytest.raises(bedrock.LLMTruncatedError) as caught:
+        bedrock._handle_bedrock([{"role": "user", "content": "hi"}], response_format=_JSON_FORMAT,
+                                cfg=_bedrock_cfg())
+
+    assert len(fake.calls) == 1
+    assert caught.value.partial_text == '```json\n{"entries": [{"entry_index": 0'
+
+
+def test_a_fenced_truncated_json_reply_is_unfenced_as_a_returned_one_is(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cut-off JSON reply whose whole text is one fenced block reaches the
+    caller (keep_truncated reads result["content"]) without the fence."""
+    fake = _FakeBedrockClient([_converse_response('```json\n{"entries": [\n```', stop_reason="max_tokens")])
+    monkeypatch.setattr(bedrock, "_get_bedrock_client", lambda: fake)
+
+    with pytest.raises(bedrock.LLMTruncatedError) as caught:
+        bedrock._handle_bedrock(_USER_MSG, _JSON_FORMAT, _bedrock_cfg())
+
+    assert caught.value.partial_text == caught.value.result["content"] == '{"entries": ['
+
+
+def test_truncated_empty_reply_raises_without_a_repair_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = _FakeBedrockClient([_empty_response("max_tokens"), _converse_response("never")])
+    monkeypatch.setattr(bedrock, "_get_bedrock_client", lambda: fake)
+
+    with pytest.raises(bedrock.LLMTruncatedError) as caught:
+        bedrock._handle_bedrock(_USER_MSG, None, _bedrock_cfg())
+
+    assert caught.value.partial_text == ""
+    assert len(fake.calls) == 1
+
+
+def test_truncated_repair_reply_raises_billed_for_both_calls(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = _FakeBedrockClient([
+        _converse_response("not json", input_tokens=10, output_tokens=5),
+        _converse_response('{"a": [1, 2', stop_reason="max_tokens", input_tokens=40, output_tokens=30),
+    ])
+    monkeypatch.setattr(bedrock, "_get_bedrock_client", lambda: fake)
+
+    with pytest.raises(bedrock.LLMTruncatedError) as caught:
+        bedrock._handle_bedrock(_USER_MSG, _JSON_FORMAT, _bedrock_cfg())
+
+    result = caught.value.result
+    assert (result["prompt_tokens"], result["completion_tokens"]) == (50, 35)
+    assert result["content"] == '{"a": [1, 2'
+    assert len(fake.calls) == 2
+
+
+@pytest.mark.parametrize("stop_reason", ["end_turn", "stop_sequence"])
+def test_a_reply_that_finished_is_returned_as_before(monkeypatch: pytest.MonkeyPatch, stop_reason: str) -> None:
+    fake = _FakeBedrockClient([_converse_response('{"ok": true}', stop_reason=stop_reason)])
+    monkeypatch.setattr(bedrock, "_get_bedrock_client", lambda: fake)
+
+    result = bedrock._handle_bedrock(_USER_MSG, _JSON_FORMAT, _bedrock_cfg())
+
+    assert (result["content"], result["finish_reason"]) == ('{"ok": true}', "stop")
+
+
+def test_truncated_reply_on_sonnet_5_never_falls_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = _FakeBedrockClient([_empty_response("max_tokens"), _empty_response("max_tokens")])
+    monkeypatch.setattr(bedrock, "_get_bedrock_client", lambda: fake)
+
+    with pytest.raises(bedrock.LLMTruncatedError):
+        bedrock._handle_bedrock(_USER_MSG, None, _bedrock_cfg(model=SONNET_5))
+
+    assert _model_ids(fake) == [SONNET_5]
+
+
+def test_truncated_reply_on_a_content_filter_fallback_carries_the_filtered_cost(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unified_pipeline.llm_provenance import FALLBACK_SERVED_KEY
+
+    filtered = _converse_response("x", stop_reason="content_filtered", input_tokens=100, output_tokens=1)
+    fake = _FakeBedrockClient([filtered, _converse_response("cut", stop_reason="max_tokens")])
+    monkeypatch.setattr(bedrock, "_get_bedrock_client", lambda: fake)
+
+    with pytest.raises(bedrock.LLMTruncatedError) as caught:
+        bedrock._handle_bedrock(_USER_MSG, None, _bedrock_cfg(model=SONNET_5))
+
+    filtered_cost = pipeline_config.calculate_cost(100, 1, model=SONNET_5, provider="bedrock")
+    fallback_cost = pipeline_config.calculate_cost(
+        10, 5, model=bedrock.CONTENT_FILTER_FALLBACK_MODEL, provider="bedrock")
+    assert caught.value.cost == pytest.approx(filtered_cost + fallback_cost)
+    assert caught.value.result[FALLBACK_SERVED_KEY] == bedrock.CONTENT_FILTER_FALLBACK_MODEL
+
+
+def test_forced_tool_cut_off_still_raises_tool_call_did_not_fire(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The json_schema path already refused a cut-off call; it keeps doing so,
+    with the stop reason on the error."""
+    fake = _FakeBedrockClient([_converse_response("", stop_reason="max_tokens")])
+    monkeypatch.setattr(bedrock, "_get_bedrock_client", lambda: fake)
+    response_format = {"type": "json_schema", "json_schema": {"name": "extract", "schema": {"type": "object"}}}
+
+    with pytest.raises(bedrock.BedrockToolCallDidNotFireError) as caught:
+        bedrock._handle_bedrock(_USER_MSG, response_format, _bedrock_cfg())
+
+    assert caught.value.stop_reason == "max_tokens"

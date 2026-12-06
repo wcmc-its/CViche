@@ -566,6 +566,116 @@ def test_batch_exception_is_swallowed_and_later_batch_still_succeeds(monkeypatch
     assert cost_info["tokens"] == 10
 
 
+def _truncating_llm(cut, calls):
+    """A stage-2 call_llm stub whose reply is cut off (#2241) when `cut(indices)`
+    holds for the batch's line indices; otherwise every line is its own entry."""
+    from unified_pipeline.llm.bedrock import LLMTruncatedError
+
+    def fake(**kw):
+        indices = [int(i) for i in re.findall(r"^\[(\d+)\]", kw["messages"][1]["content"], re.MULTILINE)]
+        calls.append(indices)
+        if cut(indices):
+            raise LLMTruncatedError("cut", stop_reason="max_tokens", result={
+                "content": '{"delimiters": [', "cost": 0.005, "total_tokens": 7,
+                "prompt_tokens": 5, "completion_tokens": 2, "finish_reason": "length"})
+        return _llm_result({"delimiters": [
+            {"element_idx_start": i, "element_idx_end": i, "element_type": "paragraph", "confidence": 0.9}
+            for i in indices]})
+    return fake
+
+
+def _above(cap):
+    return lambda indices: len(indices) > cap
+
+
+def test_a_cut_off_batch_is_split_in_half_until_each_half_fits(monkeypatch):
+    elements = [_para(100 + i, f"Line {i}") for i in range(8)]
+    calls = []
+    monkeypatch.setattr(stage2, "call_llm", _truncating_llm(lambda ix: 107 in ix and len(ix) > 1, calls))
+
+    entries, cost_info = stage2.detect_entries_for_section(
+        ["Talks"], elements, 100, 108, element_index_map=_idx_map(elements))
+
+    assert [len(c) for c in calls] == [8, 4, 4, 2, 2, 1, 1]  # halves, never the same lines twice
+    assert [(e["element_idx_start"], e["text"]) for e in entries] == [(100 + i, f"Line {i}") for i in range(8)]
+    assert not any(e.get("gap_filled") for e in entries)  # every line has a model-attested entry
+    assert cost_info["cost"] == pytest.approx(3 * 0.005 + 4 * 0.001)  # the cut-off calls were billed
+    carry = cost_info["batch_carry"]
+    assert (carry.truncated_calls, carry.truncated_single_lines, carry.failed_batches) == (3, 0, 0)
+
+
+def test_one_line_still_cut_off_alone_is_left_to_the_gap_fill_and_counted(monkeypatch):
+    elements = [_para(100, "Visiting lecture on synthetic widget dynamics, Example University, 2019"),
+                _para(101, "Keynote address on synthetic widget regulation, Example Society, 2021")]
+    calls = []
+    monkeypatch.setattr(stage2, "call_llm", _truncating_llm(_above(0), calls))
+
+    entries, cost_info = stage2.detect_entries_for_section(
+        ["Talks"], elements, 100, 102, element_index_map=_idx_map(elements))
+
+    assert [len(c) for c in calls] == [2, 1, 1]
+    carry = cost_info["batch_carry"]
+    assert (carry.truncated_calls, carry.truncated_single_lines) == (3, 2)
+    # No reply claims either line: like a failed batch's lines, they are put back unattested.
+    assert [(e["element_idx_start"], e.get("gap_filled")) for e in entries] == [(100, True), (101, True)]
+
+
+def test_a_batch_cut_off_whatever_its_size_stops_after_three_calls(monkeypatch):
+    """A runaway reply (cut off at any size) makes three calls, not 2n - 1.
+    Every line is then put back by the gap fill, one entry each, and counted.
+    The cut replies' complete delimiters are not read: before #2241 such a
+    reply failed to parse and the batch's lines got no entry at all."""
+    from unified_pipeline.llm.bedrock import LLMTruncatedError
+
+    elements = [_para(100 + i, f"Invited lecture {i} on synthetic widget dynamics, Example University, 2019")
+                for i in range(50)]
+    calls = []
+
+    def runaway(**kw):
+        indices = [int(i) for i in re.findall(r"^\[(\d+)\]", kw["messages"][1]["content"], re.MULTILINE)]
+        calls.append(indices)
+        complete = ", ".join(json.dumps({"element_idx_start": i, "element_idx_end": i,
+                                         "element_type": "paragraph", "confidence": 0.9})
+                             for i in indices[:5])
+        raise LLMTruncatedError("cut", stop_reason="max_tokens", result={
+            "content": '{"delimiters": [' + complete + ', {"element_idx_st', "cost": 0.005,
+            "total_tokens": 7, "prompt_tokens": 5, "completion_tokens": 2, "finish_reason": "length"})
+
+    monkeypatch.setattr(stage2, "call_llm", runaway)
+
+    entries, cost_info = stage2.detect_entries_for_section(
+        ["Talks"], elements, 100, 150, element_index_map=_idx_map(elements))
+
+    assert [len(c) for c in calls] == [50, 25, 25]
+    carry = cost_info["batch_carry"]
+    assert (carry.truncated_calls, carry.truncated_single_lines, carry.gap_filled_entries) == (3, 50, 50)
+    assert cost_info["cost"] == pytest.approx(3 * 0.005)
+    assert [(e["element_idx_start"], e.get("gap_filled")) for e in entries] == [(100 + i, True) for i in range(50)]
+
+
+def test_a_cut_off_batch_splits_on_a_record_edge(monkeypatch):
+    """#1226's record edge applies to the split too: with a record opening at
+    line 3, the batch splits there, not half way through that record."""
+    texts = ["Agency: A", "Detail a1", "Detail a2", "Agency: B", "Detail b1", "Detail b2", "Detail b3", "Detail b4"]
+    elements = [_para(100 + i, text) for i, text in enumerate(texts)]
+    calls = []
+    monkeypatch.setattr(stage2, "call_llm", _truncating_llm(_above(5), calls))
+
+    stage2.detect_entries_for_section(["Grants"], elements, 100, 108, element_index_map=_idx_map(elements))
+
+    assert calls == [list(range(100, 108)), [100, 101, 102], list(range(103, 108))]
+
+
+def test_batch_carry_report_sums_the_cut_off_counts_of_every_section():
+    counts = [stage2.BatchCarryCounts(truncated_calls=1, truncated_single_lines=2),
+              stage2.BatchCarryCounts(truncated_calls=3, truncated_single_lines=4)]
+
+    total, _per_section = stage2._batch_carry_report(
+        [{"batch_carry": c} for c in counts], [(["A"], 0, 1), (["B"], 1, 2)])
+
+    assert (total["truncated_calls"], total["truncated_single_lines"]) == (4, 6)
+
+
 def test_remove_subset_delimiters_collapses_subset_keeps_larger_span(monkeypatch):
     elements = [_para(10 + i, f"P{i}") for i in range(6)]  # idx 10..15
     monkeypatch.setattr(stage2, "call_llm", lambda **kw: _llm_result({"delimiters": [
@@ -2476,7 +2586,7 @@ def test_run_stage_2_writes_the_batch_carry_counts_to_the_artifact(tmp_path, mon
 
     counts = {"edges": 1, "carried": 1, "skipped_no_entry": 0, "skipped_no_progress": 0, "skipped_over_max": 0,
               "failed_batches": 0, "restored_after_failure": 0, "restored_unclaimed": 0,
-              "gap_filled_entries": 0, "gap_filled_attached": 0}
+              "gap_filled_entries": 0, "gap_filled_attached": 0, "truncated_calls": 0, "truncated_single_lines": 0}
     assert output_data["batch_carry"] == counts
     assert output_data["batch_carry_sections"] == [
         {"hierarchy": ["Mentoring"], "element_idx_start": 0, **counts}]

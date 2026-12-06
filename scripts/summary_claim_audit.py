@@ -340,7 +340,8 @@ def audit_run(run: RunInput, batch: str, call: LlmCall) -> tuple[dict, dict]:
 def bedrock_call(prompt: str) -> dict:
     """PAID: one call_llm call on the audit stage's configured model."""
     return call_llm(stage=STAGE, messages=[{"role": "user", "content": prompt}],
-                    temperature=0, max_tokens=MAX_OUTPUT_TOKENS, enable_prompt_caching=False)
+                    temperature=0, max_tokens=MAX_OUTPUT_TOKENS, enable_prompt_caching=False,
+                    keep_truncated=True)  # a cut-off reply is recorded unparsed, as before
 
 
 _LOG_ID_RE = re.compile(rf"_{CALIBRATION_STAGE}_([0-9a-f]{{12}})(_RESPONSE)?\.json$")

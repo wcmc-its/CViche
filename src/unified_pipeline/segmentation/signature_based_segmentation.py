@@ -24,6 +24,7 @@ from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.shared import Pt, RGBColor
 
+from unified_pipeline.llm.bedrock import LLMTruncatedError
 from unified_pipeline.llm.retry import LLMOutageError
 from unified_pipeline.llm_client import LlmUsage, call_llm
 
@@ -1285,9 +1286,24 @@ No commentary."""
 
     except LLMOutageError:  # provider down past the outage budget (#810): fail the run, don't degrade
         raise
+    except LLMTruncatedError as e:
+        return _original_after_cut_off(e, headers, usage)
     except Exception:
         logger.exception("GPT normalization failed; using original hierarchy")
         return headers
+
+
+def _original_after_cut_off(error: LLMTruncatedError, headers: list[dict],
+                            usage: LlmUsage | None) -> list[dict]:
+    """normalize_hierarchy_with_llm's answer to a reply cut off at the token
+    cap (#2241): ``headers`` unchanged, as on any other failure there. A cut-off
+    outline is not parsed: parse_normalized_hierarchy keeps only the lines it is
+    given, so every header after the cut would be dropped. The call is billed."""
+    if usage is not None:
+        usage.add(error.result)
+    logger.warning("Hierarchy normalization reply cut off (stopReason=%s); using original hierarchy",
+                   error.stop_reason)
+    return headers
 
 
 def _llm_dropped_indentation(lines: list[str]) -> bool:
@@ -1641,12 +1657,12 @@ Do NOT add extra commentary."""
     logger.info("  Input: %d headers to validate", len(input_lines))
 
     try:
-        llm_result = call_llm(
+        llm_result = call_llm(  # keep_truncated: a cut-off reply still filters the lines it rated
             stage="segmentation_signature",
             messages=[
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": input_text}
-            ]
+            ], keep_truncated=True,
         )
 
         if usage is not None:

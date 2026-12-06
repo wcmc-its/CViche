@@ -195,6 +195,28 @@ def test_map_headers_to_taxonomy_malformed_json_falls_back_to_empty_mappings(mon
     assert stats["total_tokens"] == 133
 
 
+def test_a_cut_off_mapping_reply_falls_back_to_empty_mappings_as_before(monkeypatch):
+    """#2241: call_llm raises on a cut-off reply unless asked for it; stage 3a
+    asks, so the cut JSON takes the parse-error path it always took."""
+    from unified_pipeline.llm.bedrock import LLMTruncatedError
+
+    result_dict = {"content": '{"mappings": [{"header": "EDU', "model": "m", "prompt_tokens": 100,
+                   "completion_tokens": 33, "total_tokens": 133, "cost": 0.01, "latency_ms": 5,
+                   "finish_reason": "length"}
+
+    def cut_off(**kwargs):
+        if kwargs.get("keep_truncated"):
+            return result_dict
+        raise LLMTruncatedError("cut", stop_reason="max_tokens", result=result_dict)
+
+    monkeypatch.setattr(mod, "call_llm", cut_off)
+    result, stats = mod.map_headers_to_taxonomy(_HIERARCHY, _small_taxonomy())
+
+    assert result["mappings"] == []
+    assert "error" in result
+    assert (stats["total_tokens"], stats["cost"]) == (133, 0.01)
+
+
 def test_map_headers_to_taxonomy_partial_json_missing_mappings_key_passes_through_raw(monkeypatch):
     # Valid JSON, but the LLM didn't follow the required top-level shape --
     # json.loads succeeds so no fallback triggers, and the function does

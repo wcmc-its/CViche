@@ -425,3 +425,21 @@ if __name__ == "__main__":
     test_score_counts_runs_per_cell_and_by_the_high_or_medium_threshold()
     test_score_exits_2_when_it_cannot_score()
     print("ok")
+
+
+
+def test_bedrock_call_returns_a_cut_off_reply_for_the_unparsed_record(monkeypatch):
+    """#2241: call_llm raises on a cut-off reply unless asked for it; the audit
+    asks, so the reply is recorded unparsed rather than ending the run."""
+    from unified_pipeline.llm.bedrock import LLMTruncatedError
+
+    result = {"content": '[{"sentence": 0, "verd', "cost": 0.001, "finish_reason": "length"}
+
+    def cut_off(**kwargs):
+        if kwargs.get("keep_truncated"):
+            return result
+        raise LLMTruncatedError("cut", stop_reason="max_tokens", result=result)
+
+    monkeypatch.setattr(sca, "call_llm", cut_off)
+
+    assert sca.bedrock_call("prompt") is result

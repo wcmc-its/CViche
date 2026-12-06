@@ -492,3 +492,38 @@ def test_location_response_null_city_and_state_read_as_empty():
     assert parsed.primary_location.city == "" and parsed.primary_location.state == ""
     assert parsed.locations[0].state == ""
     assert parsed.primary_location.country == "UK"
+
+
+
+# ---------------------------------------------------------------------------
+# #2241: a reply cut off at the token cap degrades as an unparseable one did
+# ---------------------------------------------------------------------------
+
+def _cut_off(content):
+    from unified_pipeline.llm.bedrock import LLMTruncatedError
+
+    result = {"content": content, "total_tokens": 10, "prompt_tokens": 7, "completion_tokens": 3,
+              "cost": 0.002, "finish_reason": "length"}
+
+    def fake(**kwargs):
+        if kwargs.get("keep_truncated"):
+            return result
+        raise LLMTruncatedError("cut", stop_reason="max_tokens", result=result)
+    return fake
+
+
+def test_a_cut_off_owner_name_reply_degrades_to_none_and_is_billed(monkeypatch):
+    usage = owner_name.LlmUsage()
+    monkeypatch.setattr(owner_name, "call_llm", _cut_off('{"first_name": "Ja'))
+
+    assert owner_name._run_owner_name_llm(["synthetic line"], usage) is None
+    assert (usage.cost, usage.truncated_calls) == (pytest.approx(0.002), 1)
+
+
+def test_a_cut_off_location_reply_finds_no_location(monkeypatch):
+    monkeypatch.setattr(owner_name, "call_llm", _cut_off('{"locations": [{"institution": "Weill'))
+
+    result = owner_name.infer_cv_owner_location([_POSITION_ENTRY])
+
+    assert result["inference_success"] is False
+    assert result["locations"] == []

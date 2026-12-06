@@ -16,7 +16,7 @@ import json
 import logging
 import re
 from collections import defaultdict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from typing import Any, NamedTuple, NotRequired, TypedDict
 
 from botocore.exceptions import ConnectTimeoutError, ReadTimeoutError
@@ -29,8 +29,9 @@ from unified_pipeline.core.batch_pool import (
     workers_from_config,
 )
 from unified_pipeline.core.honor_lines import PROGRAM_LINE_RE, names_award
+from unified_pipeline.llm.bedrock import LLMTruncatedError
 from unified_pipeline.llm.retry import LLMOutageError
-from unified_pipeline.llm_client import LlmUsage, call_llm
+from unified_pipeline.llm_client import LlmUsage, call_llm, split_on_truncation
 from unified_pipeline.log_redaction import redacted_error_label
 from unified_pipeline.llm_provenance import (
     FALLBACK_SERVED_KEY,
@@ -54,6 +55,7 @@ from unified_pipeline.stage4.error_codes import (
     LLM_PROVIDER_ERROR,
     LLM_RESPONSE_INVALID,
     LLM_TIMEOUT,
+    LLM_TRUNCATED,
     NO_MATCHING_EXTRACTION,
 )
 from unified_pipeline.stage4.grounding import GroupGrounding, ground_group
@@ -151,6 +153,7 @@ class BatchExtractionResult(TypedDict):
     cache_write_tokens: int
     success: bool
     failed_groups: int
+    truncated_calls: int
 
 
 class ExtractionStats(TypedDict):
@@ -169,6 +172,7 @@ class ExtractionStats(TypedDict):
     cache_write_tokens: int
     invalid_code_entries: int
     invalid_taxonomy_codes: dict[str, int]
+    truncated_calls: int
 
 
 class ExtractionResult(TypedDict):
@@ -745,6 +749,8 @@ def attempt_llm_recovery(
 
     llm_result = None
     try:
+        # A cut-off reply fails json.loads below, as it did before truncation
+        # raised: every entry keeps its text, marked LLM_RESPONSE_INVALID.
         llm_result = call_llm(
             stage="stage_4",
             messages=[
@@ -754,6 +760,7 @@ def attempt_llm_recovery(
             temperature=0.0,
             response_format={"type": "json_object"},
             cancel_check=cancel_check,
+            keep_truncated=True,
         )
 
         result_text = llm_result["content"]
@@ -1171,15 +1178,23 @@ class _CallSpend(NamedTuple):
     def plus(self, other: _CallSpend) -> _CallSpend:
         return _CallSpend(*(mine + theirs for mine, theirs in zip(self, other, strict=True)))
 
+    @classmethod
+    def of(cls, llm_result: dict) -> _CallSpend:
+        """What one call_llm result was billed."""
+        return cls(llm_result["cost"], llm_result["total_tokens"],
+                   llm_result.get("cache_read_tokens", 0), llm_result.get("cache_write_tokens", 0))
+
 
 class _GroupExtraction(NamedTuple):
     """One taxonomy-code group's extraction: one result entry per input entry,
-    in the group's order, what its calls cost, and whether the call failed
-    outright (counted into the batch's `failed_groups`)."""
+    in the group's order, what its calls cost, whether a call failed outright
+    (counted into the batch's `failed_groups`), and how many of its calls
+    were cut off at the token cap."""
 
     entries: list[dict[str, Any]]
     spend: _CallSpend
     failed: bool
+    truncated_calls: int = 0
 
 
 def _failed_entries(code_entries: list[dict[str, Any]], error: str) -> list[dict[str, Any]]:
@@ -1260,8 +1275,7 @@ def _extract_code_group(
             cancel_check=cancel_check,
         )
         result = json.loads(llm_result["content"])
-        spend = _CallSpend(llm_result["cost"], llm_result["total_tokens"],
-                           llm_result.get("cache_read_tokens", 0), llm_result.get("cache_write_tokens", 0))
+        spend = _CallSpend.of(llm_result)
         logger.info(
             "[%s] %d entries | %s tokens | $%.4f",
             code, len(code_entries), f"{llm_result['total_tokens']:,}", spend.cost,
@@ -1286,9 +1300,47 @@ def _extract_code_group(
         return _GroupExtraction(_failed_entries(code_entries, LLM_RESPONSE_INVALID), spend, failed=True)
     except LLMOutageError:  # provider down past the outage budget (#810): fail the run, don't degrade
         raise
+    except LLMTruncatedError:  # the reply ran out of room: _extract_code_group_splitting halves the group
+        raise
     except Exception:
         logger.exception("Stage 4 extraction failed for code %s", code)
         return _GroupExtraction(_failed_entries(code_entries, LLM_PROVIDER_ERROR), spend, failed=True)
+
+
+def _extract_code_group_splitting(
+    code: str,
+    code_entries: list[dict[str, Any]],
+    cv_owner_name: dict[str, str] | None,
+    cancel_check: Callable[[], None] | None,
+) -> _GroupExtraction:
+    """_extract_code_group, except that a reply cut off at the token cap is
+    answered by extracting each half of the group on its own, down to one
+    entry (split_on_truncation): the same entries are never re-sent at the
+    same cap. One entry still cut off, or each entry once both halves of a
+    split are cut off, takes the failed-group path, with LLM_TRUNCATED as its
+    error. Every cut-off call's cost is in the spend."""
+    cut_off = _GroupExtraction([], _CallSpend(), failed=False)
+
+    def on_truncated(error: LLMTruncatedError) -> None:
+        nonlocal cut_off
+        cut_off = _GroupExtraction([], cut_off.spend.plus(_CallSpend.of(error.result)), False,
+                                   cut_off.truncated_calls + 1)
+        logger.warning("Stage 4 extraction reply for %s cut off at the token cap (%s); "
+                       "splitting the group", code, error.stop_reason)
+
+    def on_single_truncated(part: Sequence[dict[str, Any]], _error: LLMTruncatedError) -> _GroupExtraction:
+        logger.warning("Stage 4 extraction reply for one %s entry alone was cut off; "
+                       "the entry is marked %s", code, LLM_TRUNCATED)
+        return _GroupExtraction(_failed_entries(list(part), LLM_TRUNCATED), _CallSpend(), failed=True)
+
+    parts = split_on_truncation(
+        code_entries, lambda part: _extract_code_group(code, list(part), cv_owner_name, cancel_check),
+        on_truncated=on_truncated, on_single_truncated=on_single_truncated)
+    spend = cut_off.spend
+    for part in parts:
+        spend = spend.plus(part.spend)
+    return _GroupExtraction([entry for part in parts for entry in part.entries], spend,
+                            failed=any(part.failed for part in parts), truncated_calls=cut_off.truncated_calls)
 
 
 def _reextract_borrowed_alone(
@@ -1309,20 +1361,22 @@ def _reextract_borrowed_alone(
     """
     entries = list(group.entries)
     spend = group.spend
+    truncated_calls = group.truncated_calls
     for i, (entry, merged) in enumerate(zip(code_entries, group.entries, strict=True)):
         borrowed = merged.get(STAGE4_BORROWED_FIELDS_KEY)
         if not borrowed:
             continue
         if cancel_check is not None:
             cancel_check()
-        alone = _extract_code_group(code, [entry], cv_owner_name, cancel_check)
+        alone = _extract_code_group_splitting(code, [entry], cv_owner_name, cancel_check)
         spend = spend.plus(alone.spend)
+        truncated_calls += alone.truncated_calls
         [result] = alone.entries
         if result.get("extraction_success"):
             entries[i] = {**result, STAGE4_BORROWED_FIELDS_KEY: borrowed}
         else:
             entries[i] = {**merged, STAGE4_REEXTRACT_ERROR_KEY: result.get("extraction_error")}
-    return _GroupExtraction(entries, spend, group.failed)
+    return _GroupExtraction(entries, spend, group.failed, truncated_calls)
 
 
 def extract_fields_batch(
@@ -1364,13 +1418,14 @@ def extract_fields_batch(
     # this batch's "success"/"failed_groups" so the caller can tell a batch
     # that silently lost an entire code group from one that fully succeeded.
     failed_groups = 0
+    truncated_calls = 0  # calls cut off at the token cap (_extract_code_group_splitting)
 
     for code, code_entries in entries_by_code.items():
         # Outside _extract_code_group's try/except: a raised cancel must
         # propagate, not be caught as a generic provider failure.
         if cancel_check is not None:
             cancel_check()
-        group = _extract_code_group(code, code_entries, cv_owner_name, cancel_check)
+        group = _extract_code_group_splitting(code, code_entries, cv_owner_name, cancel_check)
         group = _reextract_borrowed_alone(code, code_entries, group, cv_owner_name, cancel_check)
         all_extracted.extend(group.entries)
         total_cost += group.spend.cost
@@ -1378,6 +1433,7 @@ def extract_fields_batch(
         total_cache_read_tokens += group.spend.cache_read_tokens
         total_cache_write_tokens += group.spend.cache_write_tokens
         failed_groups += int(group.failed)
+        truncated_calls += group.truncated_calls
 
     # ==========================================================================
     # LLM RECOVERY PASS: Re-process entries with poor extraction coverage
@@ -1441,6 +1497,7 @@ def extract_fields_batch(
         "cache_write_tokens": total_cache_write_tokens,
         "success": failed_groups == 0,
         "failed_groups": failed_groups,
+        "truncated_calls": truncated_calls,
     }
 
 
@@ -1647,6 +1704,7 @@ def extract_fields_from_mapped_entries(
     # a degraded run is visible in the artifact rather than reading identical
     # to a clean one.
     failed_batches = 0
+    truncated_calls = 0
 
     results = _extract_batches(valid_entries, batch_size, cv_owner_name, cancel_check, workers)
     for batch_idx, result in enumerate(results):
@@ -1660,6 +1718,7 @@ def extract_fields_from_mapped_entries(
         total_tokens += result.get("tokens", 0)
         total_cache_read_tokens += result.get("cache_read_tokens", 0)
         total_cache_write_tokens += result.get("cache_write_tokens", 0)
+        truncated_calls += result.get("truncated_calls", 0)
 
         if not result.get("success", True):
             failed_batches += 1
@@ -1768,6 +1827,9 @@ def extract_fields_from_mapped_entries(
             "cache_write_tokens": total_cache_write_tokens,
             "invalid_code_entries": sum(invalid_codes.values()),
             "invalid_taxonomy_codes": invalid_codes,
+            # Replies cut off at the token cap, each answered by splitting
+            # its group; an entry still cut off alone is marked LLM_TRUNCATED.
+            "truncated_calls": truncated_calls,
         },
         "success": True,
         "partial_success": failed_batches > 0,

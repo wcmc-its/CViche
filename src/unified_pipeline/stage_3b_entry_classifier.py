@@ -132,6 +132,11 @@ STAGE3B_GROUP_WORKERS = workers_from_config("CVICHE_STAGE3B_GROUP_WORKERS")
 # model sees, and needs a live classification A/B before it is turned on.
 PER_CV_PROMPT_FLAG = "CVICHE_STAGE3B_PER_CV_PROMPT"
 
+# The per-group classification stats run_stage_3b sums into its totals.
+_GROUP_STATS_SUMMED = ("input_tokens", "output_tokens", "total_tokens", "cost", "entries_classified",
+                       "llm_batches", "failed_batches", "llm_classified", "fallback_entries",
+                       "empty_entries", "truncated_calls", "truncated_entries")
+
 
 _GroupResult = tuple[list[dict], ClassificationStats, list[str]]
 
@@ -368,6 +373,8 @@ def run_stage_3b(
         "llm_classified": 0,
         "fallback_entries": 0,
         "empty_entries": 0,
+        "truncated_calls": 0,
+        "truncated_entries": 0,
         "model": None
     }
 
@@ -381,17 +388,9 @@ def run_stage_3b(
         all_classified.extend(classified)
 
         # Update totals
-        total_stats["input_tokens"] += stats["input_tokens"]
-        total_stats["output_tokens"] += stats["output_tokens"]
-        total_stats["total_tokens"] += stats["total_tokens"]
-        total_stats["cost"] += stats["cost"]
-        total_stats["entries_classified"] += stats["entries_classified"]
+        for key in _GROUP_STATS_SUMMED:
+            total_stats[key] += stats[key]
         total_stats["groups_processed"] += 1
-        total_stats["llm_batches"] += stats["llm_batches"]
-        total_stats["failed_batches"] += stats["failed_batches"]
-        total_stats["llm_classified"] += stats["llm_classified"]
-        total_stats["fallback_entries"] += stats["fallback_entries"]
-        total_stats["empty_entries"] += stats["empty_entries"]
         total_stats["model"] = stats.get("model") or total_stats.get("model")
 
     print()
@@ -692,6 +691,7 @@ def run_stage_3b(
                 response_format={"type": "json_object"},
                 temperature=0.0,
                 max_tokens=1500,
+                keep_truncated=True,  # a cut-off verdict fails to parse, as before
             )["content"]
 
         all_classified, block_coherence_stats = apply_block_coherence_corrections(

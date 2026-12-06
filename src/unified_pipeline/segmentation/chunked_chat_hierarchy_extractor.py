@@ -213,6 +213,8 @@ Do not add any explanatory text, just the outline."""
 CHUNK CONTENT:
 {chunk_text}"""
 
+    # A cut-off outline keeps the headers it holds, as before truncation
+    # raised; usage counts it in truncated_calls.
     result = call_llm(
         stage="segmentation_chunked_hierarchy",
         messages=[
@@ -220,6 +222,7 @@ CHUNK CONTENT:
             {"role": "user", "content": user_prompt}
         ],
         temperature=0.0,
+        keep_truncated=True,
     )
     if usage is not None:
         usage.add(result)
@@ -361,6 +364,8 @@ def get_cv_hierarchy_chunked(cv_path: str, max_chunk_tokens: int = 10000) -> tup
         'extraction_cache_read_tokens': usage.cache_read_tokens,
         'extraction_cache_write_tokens': usage.cache_write_tokens,
         'extraction_cost': usage.cost,
+        # Outline, normalization and validation replies cut off at the token cap.
+        'extraction_truncated_calls': usage.truncated_calls,
         'raw_headers': len(combined_hierarchy),
         'after_pass1': len(normalized_pass1),
         'after_validation': len(validated_hierarchy),
