@@ -547,13 +547,26 @@ def _id_in_line(enrichment: dict, source_text: str) -> bool:
     """Whether the CV's own line names the record's PMID, PMCID or DOI.
 
     Read from the line, not from `extracted_fields`: stage 5 writes the
-    record's `pmid` and `doi` back into the fields of every accepted entry."""
+    record's `pmid` and `doi` back into the fields of every accepted entry.
+    Each must stand as a whole token: a PMID glued to its label
+    ("PMID23529896", 9 farm lines) counts, the same digits inside a longer
+    number or a DOI ("10.123/...") do not, nor does a DOI inside a longer one."""
     for key in ('pubmed_pmid', 'pubmed_pmcid'):
         value = _scalar_text(enrichment.get(key))
-        if value and re.search(rf'(?<![\w.]){re.escape(value)}(?!\w)', source_text, re.IGNORECASE):
+        if value and _id_token_re(value).search(source_text):
             return True
     doi = _scalar_text(enrichment.get('pubmed_doi'))
-    return bool(doi) and doi.casefold() in source_text.casefold()
+    return bool(doi) and _doi_token_re(doi).search(source_text) is not None
+
+
+def _id_token_re(value: str) -> re.Pattern[str]:
+    """`value` as a whole token, or straight after a "PMID"/"PMCID" label."""
+    return re.compile(rf'(?:(?<![\w.])|(?<=pmid)|(?<=pmcid)){re.escape(value)}(?!\w)', re.IGNORECASE)
+
+
+def _doi_token_re(doi: str) -> re.Pattern[str]:
+    """`doi` as a whole token: no DOI character runs on before or after it."""
+    return re.compile(rf'(?<![\w.]){re.escape(doi)}(?![\w/-]|\.\w)', re.IGNORECASE)
 
 
 def _resolved_title(fields: dict, enrichment: dict, source_text: str) -> str:
@@ -567,27 +580,32 @@ def _resolved_title(fields: dict, enrichment: dict, source_text: str) -> str:
     PubMed's title is used only when the line names the record's PMID,
     PMCID or DOI and stage 4's title is clearly broken. Broken is:
     - no title at all (a line that is only a citation tail and a PMCID,
-      `CKDDEG`); 11 farm records. On an entry with a PubMed record, a
-      bracketed placeholder stage 4 wrote for a title the line lacks
-      counts as none (#446); 0 farm records, but PubMed's title used to
-      hide one. An entry with no record renders as it did;
+      `CKDDEG`); 11 farm records. A blank title is none, and so, on an
+      entry with a PubMed record, is a bracketed placeholder stage 4 wrote
+      for a title the line lacks (#446; 0 farm records, but PubMed's title
+      used to hide one): the chapter title, if any, renders instead. An
+      entry with no record renders as it did;
     - a cut-down of PubMed's title, which the line carries word for word:
       stage 4 dropped a subtitle or a trailing "Case report." (`CQXGKG`,
       `NHM`); 6 farm records, 3 with an identifier in the line.
     That second rule renders the CV's own words. A stage-4 title the line
     does not carry never occurs on the farm with a PubMed title that it
     does, so nothing else counts as broken."""
-    cv_title = _text(fields.get('title')) or _text(fields.get('chapter_title'))
     pubmed_title = _text(enrichment.get('pubmed_title'))
-    if pubmed_title and is_placeholder_title(cv_title, source_text):
-        cv_title = ''
+    cv_title = next((title for title in (_text(fields.get('title')),
+                                         _text(fields.get('chapter_title')))
+                     if title.strip() and not (pubmed_title
+                                               and is_placeholder_title(title, source_text))), '')
     if not pubmed_title or not _id_in_line(enrichment, source_text):
         return cv_title
     if not cv_title:
         return pubmed_title
     cv, pubmed = _title_words(cv_title), _title_words(pubmed_title)
+    line = f' {_title_words(source_text)} '
+    # The CV's title appears once, inside PubMed's: a line that also quotes
+    # another paper's longer title ("Comment on: ...") is not a cut-down.
     cut_down = (cv != pubmed and f' {cv} ' in f' {pubmed} '
-                and f' {pubmed} ' in f' {_title_words(source_text)} ')
+                and f' {pubmed} ' in line and line.count(f' {cv} ') == 1)
     return pubmed_title if cut_down else cv_title
 
 

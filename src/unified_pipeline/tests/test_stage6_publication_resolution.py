@@ -1013,6 +1013,26 @@ def _titled(title, text, **enrichment):
     # The PMID only inside a longer number is not the PMID.
     ('', 'Doe J. J Ex. 2020;1234:5.', {'pubmed_pmid': '123'}, ''),
     ('', 'Doe J. J Ex. 2020;9:4123.', {'pubmed_pmid': '123'}, ''),
+    ('', 'Doe J. J Ex. doi:10.123/x', {'pubmed_pmid': '123'}, ''),
+    # A PMID glued to its label, or stored as a number, is the PMID.
+    ('', 'Doe J. J Ex. 2020. PMID123', {'pubmed_pmid': '123'}, _PUBMED_TITLE),
+    ('', 'Doe J. J Ex. 2020. PMID: 123', {'pubmed_pmid': 123}, _PUBMED_TITLE),
+    # A DOI: absent, in another case, or inside a longer one.
+    ('', 'Doe J. J Ex. 2020.', {'pubmed_doi': '10.1/abc'}, ''),
+    ('', 'J Ex. 2020. doi:10.1/abc.', {'pubmed_doi': '10.1/ABC'}, _PUBMED_TITLE),
+    ('', 'J Ex. 2020. doi:10.1/abcd', {'pubmed_doi': '10.1/abc'}, ''),
+    ('', 'J Ex. 2020. doi:10.1/abc.d', {'pubmed_doi': '10.1/abc'}, ''),
+    ('', 'J Ex. 2020. doi:110.1/abc', {'pubmed_doi': '10.1/abc'}, ''),
+    # A blank title is no title.
+    ('   ', 'Doe J. J Ex. 2020. PMID: 123', {'pubmed_pmid': '123'}, _PUBMED_TITLE),
+    # A bracketed title the line itself carries is the CV's, not a placeholder.
+    ('[Title not available]', 'Doe J. [Title not available]. J Ex. 2020. PMID: 123',
+     {'pubmed_pmid': '123'}, '[Title not available]'),
+    # A line that quotes another paper's longer title is no cut-down.
+    ('Widget flux in quenby cells',
+     'Doe J. Widget flux in quenby cells. Comment on: Widget flux in quenby cells: '
+     'a cohort study. J Ex. 2020. PMID: 123', {'pubmed_pmid': '123'},
+     'Widget flux in quenby cells'),
     # An identifier in another case is the identifier.
     ('', 'J Ex. 2020. pmcid: pmc777', {'pubmed_pmcid': 'PMC777'}, _PUBMED_TITLE),
     # Stage 4 cut the subtitle the line carries: PubMed's.
@@ -1057,3 +1077,19 @@ def test_a_placeholder_title_with_no_pubmed_record_renders_as_before():
                                     'extracted_fields': {'title': '[Title not available]'}})
 
     assert resolved.title == '[Title not available]'
+
+
+def test_a_placeholder_title_gives_way_to_the_chapter_title():
+    resolved = resolve_publication({
+        'text': 'Doe J. In: Widget Methods. Ex Press; 2020.',
+        'extracted_fields': {'title': '[Title not available]', 'chapter_title': 'Widget flux'},
+        'enrichment_data': {'pubmed_title': _PUBMED_TITLE},
+    })
+
+    assert resolved.title == 'Widget flux'
+
+
+def test_an_unenriched_chapter_is_identified_by_its_chapter_title():
+    resolved = resolve_publication({'extracted_fields': {'chapter_title': 'Widget flux'}})
+
+    assert (resolved.title, resolved.identity_title) == ('Widget flux', 'Widget flux')

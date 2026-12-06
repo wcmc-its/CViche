@@ -2364,6 +2364,23 @@ def test_the_copy_that_prints_a_title_is_the_fuller_one():
     assert deduplicate_entries([untitled, titled], code="S1") == [titled]
 
 
+def test_a_bracketed_pubmed_title_makes_no_title_key_whatever_the_cv_says():
+    # Unit E: the copies render the CV's title, but PubMed's "[Not
+    # Available]." is still what dedup reads, and a placeholder names no
+    # paper, so the title + journal + year key is not built (as on dev);
+    # the copies meet by containment instead.
+    def copy(text):
+        return _enriched(text, "", "[Not Available].", title="Gizmo outcomes in a toy cohort",
+                         journal="J Imag Stud", year=2019, authors="Quill A")
+    decisions = []
+    kept = deduplicate_entries([copy("Quill A. Gizmo outcomes in a toy cohort. J Imag Stud. 2019. "
+                                     "Presented at the winter toy meeting, oral session two."),
+                                copy("Gizmo outcomes in a toy cohort (Quill A), J Imag Stud 2019")],
+                               decisions=decisions, code="S1")
+    assert len(kept) == 1
+    assert decisions[0]["metric"] == "containment=1.00"
+
+
 def test_two_parts_only_pubmed_titles_keep_both():
     # No CV title on either copy; the PubMed titles name Part I and Part II.
     # Seven words beside the numeral, so the titles still agree (Jaccard 7/8).

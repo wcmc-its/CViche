@@ -38,6 +38,7 @@ from typing import NamedTuple
 
 from unified_pipeline.quality_score import cv_owner_name_missing
 from unified_pipeline.stage6.normalization.institutions import words_beyond_location
+from unified_pipeline.stage6.normalization.publication import resolve_publication
 from unified_pipeline.stage_5_pubmed_enrichment import NOTICE_PUBTYPES
 
 from ..shared import TABLE_ROW_JOINER, _finding
@@ -149,8 +150,10 @@ def _entry_label(entry: dict) -> str:
 
 def lint_pubmed_title_truncated(stage5e: dict) -> list[dict]:
     """An accepted PubMed title that ends without terminal punctuation: it
-    was cut at inline markup, and stage 6 renders the cut title in place of
-    the CV's full one (QNZADH-02, AKPQEB-01). WARN, one per citation.
+    was cut at inline markup (QNZADH-02, AKPQEB-01). WARN, one per citation,
+    and only where stage 6 renders that title: since Unit E the CV's own
+    title wins unless it is broken (`resolve_publication`), and a cut title
+    that does not render is no defect.
 
     An empty title is not reported: stage 6 then falls back to the CV's
     title (`stage6/normalization/publication.py`), so nothing cut renders.
@@ -161,6 +164,8 @@ def lint_pubmed_title_truncated(stage5e: dict) -> list[dict]:
     for entry, data in _accepted_pubmed_records(stage5e):
         title = str(data.get("pubmed_title") or "").rstrip()
         if not title or title[-1] in TITLE_TERMINAL_CHARS:
+            continue
+        if resolve_publication(entry).title != data.get("pubmed_title"):
             continue
         findings.append(_finding(
             "pubmed_title_truncated", "WARN",
@@ -174,7 +179,8 @@ def lint_pubmed_title_truncated(stage5e: dict) -> list[dict]:
 def lint_enrichment_pubtype_mismatch(stage5e: dict) -> list[dict]:
     """An accepted PubMed record that is a notice about a paper (an erratum,
     a retraction, an expression of concern) where the CV lists the paper:
-    the citation then renders the notice's title, authors and pages
+    the citation then renders the notice's authors and pages, and its title
+    when the CV's is broken (Unit E)
     (QNZADH-01). WARN, one per citation. A CV entry that itself names a
     correction or retraction is the notice by the CV's own choice."""
     findings = []
@@ -191,7 +197,7 @@ def lint_enrichment_pubtype_mismatch(stage5e: dict) -> list[dict]:
         findings.append(_finding(
             "enrichment_pubtype_mismatch", "WARN",
             f"{_entry_label(entry)}: stage 5 accepted a PubMed notice ({why}) "
-            f"for a paper the CV lists, so the citation renders the notice "
+            f"for a paper the CV lists, so the citation renders the notice's record "
             f"(EBYSBC E19, #1358)",
             [f"publication_types: {', '.join(pubtypes) or 'none'}; "
              f"enrichment_source: {entry.get('enrichment_source') or 'unknown'}"]))
