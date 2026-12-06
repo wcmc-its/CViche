@@ -969,3 +969,13 @@ def test_two_lists_pair_a_copy_titled_only_by_pubmed(untitled_code: str) -> None
     grouped, _, _ = _run([_enriched_article(titled_code, 1, "Widget flux in quenby cells"),
                           _enriched_article(untitled_code, 2, "")])
     assert len(_indexes(grouped)) == 1
+
+
+def test_a_year_only_the_cv_title_prints_keeps_both_copies() -> None:
+    """Unit E: the row prints the CV's own title, so a year inside it is a
+    date the row prints and its PubMed-titled twin does not; dropping the
+    copy would lose it (`_drops_a_printed_date`). Dev printed PubMed's title
+    and dropped it."""
+    grouped, _, _ = _run([_enriched_article("S1", 1, "Widget flux in quenby cells"),
+                          _enriched_article("S3", 2, "Widget flux in quenby cells, 2029")])
+    assert _indexes(grouped) == [1, 2]

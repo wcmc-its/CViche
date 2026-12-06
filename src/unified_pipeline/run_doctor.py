@@ -264,7 +264,7 @@ Lints, ranked by the severity of the failure class they catch:
                           about a paper (Published Erratum, a retraction, an
                           expression of concern, or a title opening
                           "Correction:") where the CV lists the paper itself,
-                          so the citation renders the notice's record (EBYSBC E19:
+                          so the citation renders the notice's authors and venue (EBYSBC E19:
                           QNZADH-01). WARN, one per citation
 14r. section_consistency  a stage-3b code that contradicts the entry's own
                           heading, text or siblings: intern and resident rows

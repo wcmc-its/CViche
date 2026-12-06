@@ -179,8 +179,8 @@ def lint_pubmed_title_truncated(stage5e: dict) -> list[dict]:
 def lint_enrichment_pubtype_mismatch(stage5e: dict) -> list[dict]:
     """An accepted PubMed record that is a notice about a paper (an erratum,
     a retraction, an expression of concern) where the CV lists the paper:
-    the citation then renders the notice's authors and pages, and its title
-    when the CV's is broken (Unit E)
+    the citation then renders the notice's authors, journal, volume, issue
+    and pages, and its title only when the CV's is broken (Unit E)
     (QNZADH-01). WARN, one per citation. A CV entry that itself names a
     correction or retraction is the notice by the CV's own choice."""
     findings = []
@@ -197,7 +197,7 @@ def lint_enrichment_pubtype_mismatch(stage5e: dict) -> list[dict]:
         findings.append(_finding(
             "enrichment_pubtype_mismatch", "WARN",
             f"{_entry_label(entry)}: stage 5 accepted a PubMed notice ({why}) "
-            f"for a paper the CV lists, so the citation renders the notice's record "
+            f"for a paper the CV lists, so the citation renders the notice's authors and venue "
             f"(EBYSBC E19, #1358)",
             [f"publication_types: {', '.join(pubtypes) or 'none'}; "
              f"enrichment_source: {entry.get('enrichment_source') or 'unknown'}"]))

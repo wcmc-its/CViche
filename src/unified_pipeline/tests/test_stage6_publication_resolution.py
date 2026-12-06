@@ -1016,6 +1016,7 @@ def _titled(title, text, **enrichment):
     ('', 'Doe J. J Ex. doi:10.123/x', {'pubmed_pmid': '123'}, ''),
     # A PMID glued to its label, or stored as a number, is the PMID.
     ('', 'Doe J. J Ex. 2020. PMID123', {'pubmed_pmid': '123'}, _PUBMED_TITLE),
+    ('', 'Doe J. J Ex. 2020 (?). PMID: 123', {'pubmed_pmid': '123'}, _PUBMED_TITLE),
     ('', 'Doe J. J Ex. 2020. PMID: 123', {'pubmed_pmid': 123}, _PUBMED_TITLE),
     # A DOI: absent, in another case, or inside a longer one.
     ('', 'Doe J. J Ex. 2020.', {'pubmed_doi': '10.1/abc'}, ''),
@@ -1033,6 +1034,32 @@ def _titled(title, text, **enrichment):
      'Doe J. Widget flux in quenby cells. Comment on: Widget flux in quenby cells: '
      'a cohort study. J Ex. 2020. PMID: 123', {'pubmed_pmid': '123'},
      'Widget flux in quenby cells'),
+    ('', 'Doe J. J Ex. doi:10.1002/123.x', {'pubmed_pmid': '123'}, ''),
+    ('', 'Doe J. J Ex. doi:10.1002/123', {'pubmed_pmid': '123'}, ''),
+    ('', 'Doe J. J Ex. 2020;9:123.4', {'pubmed_pmid': '123'}, ''),
+    ('', 'J Ex. 2020. PMCIDPMC777', {'pubmed_pmcid': 'PMC777'}, _PUBMED_TITLE),
+    ('', 'J Ex. 2020. doi:5.10.1/abc', {'pubmed_doi': '10.1/abc'}, ''),
+    ('', 'J Ex. 2020. doi:10.1/abc/def', {'pubmed_doi': '10.1/abc'}, ''),
+    ('', 'J Ex. 2020. doi:10.1/abc-2', {'pubmed_doi': '10.1/abc'}, ''),
+    ('', 'Lancet. 2020. doi:10.1016/S0140-6736(12)61345-6',
+     {'pubmed_doi': '10.1016/S0140-6736(12)61345-6'}, _PUBMED_TITLE),
+    # The CV's title also stands alone in the line: no cut-down.
+    ('Quenby cell', 'Quenby cell. Widget flux in quenby cells: a cohort study. PMID 123',
+     {'pubmed_pmid': '123'}, 'Quenby cell'),
+    # The "?" the line ends the title with, which stage 4 dropped, is kept,
+    # through curly quotes and a line break earlier in the title.
+    ('Is widget flux real', 'Doe J. Is widget flux real? J Ex. 2020.', {}, 'Is widget flux real?'),
+    ('Widget flux: is the \u201cflux\u201d really real.',
+     'Doe J. Wid-\nget flux: is the "flux" really real? J Ex.', {},
+     'Widget flux: is the \u201cflux\u201d really real?'),
+    ('Is widget flux real', 'Doe J. Is widget flux real. J Ex. 2020.', {}, 'Is widget flux real'),
+    ('Widget flux: is the "flux" really real', 'Doe J. Widget flux: is the \u201cflux\u201d really real? J Ex.',
+     {}, 'Widget flux: is the "flux" really real?'),
+    ('Widget flux is real', 'Doe J. Widget flux is real! J Ex.', {}, 'Widget flux is real!'),
+    ('Is widget flux real', 'Doe J. Is widget flux real ? J Ex.', {}, 'Is widget flux real?'),
+    ('Is Widget Flux Real', 'Doe J. is widget flux real? J Ex.', {}, 'Is Widget Flux Real?'),
+    # Only the title's last words running into a mark count, not its last word alone.
+    ('Is widget flux real', 'Doe J. Is widget flux real. Is it real? J Ex.', {}, 'Is widget flux real'),
     # An identifier in another case is the identifier.
     ('', 'J Ex. 2020. pmcid: pmc777', {'pubmed_pmcid': 'PMC777'}, _PUBMED_TITLE),
     # Stage 4 cut the subtitle the line carries: PubMed's.
@@ -1087,6 +1114,15 @@ def test_a_placeholder_title_gives_way_to_the_chapter_title():
     })
 
     assert resolved.title == 'Widget flux'
+
+
+@pytest.mark.parametrize('title', ['   ', 'Widget flux'])
+def test_an_unenriched_entry_renders_its_title_as_before(title):
+    """No PubMed record: stage 4's title, even blank, as on dev; no "?" added."""
+    resolved = resolve_publication({'text': f'Doe J. {title}? J Ex.',
+                                    'extracted_fields': {'title': title, 'chapter_title': 'C'}})
+
+    assert (resolved.title, resolved.identity_title) == (title, title)
 
 
 def test_an_unenriched_chapter_is_identified_by_its_chapter_title():

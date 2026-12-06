@@ -560,8 +560,31 @@ def _id_in_line(enrichment: dict, source_text: str) -> bool:
 
 
 def _id_token_re(value: str) -> re.Pattern[str]:
-    """`value` as a whole token, or straight after a "PMID"/"PMCID" label."""
-    return re.compile(rf'(?:(?<![\w.])|(?<=pmid)|(?<=pmcid)){re.escape(value)}(?!\w)', re.IGNORECASE)
+    """`value` as a whole token, or straight after a "PMID"/"PMCID" label;
+    not inside a DOI ("10.1002/12345678.x")."""
+    return re.compile(rf'(?:(?<![\w./])|(?<=pmid)|(?<=pmcid)){re.escape(value)}(?!\w|\.\w)',
+                      re.IGNORECASE)
+
+
+#: How many of a title's last words must run straight into the line's mark.
+_MARK_TAIL_WORDS = 4
+#: Curly quotes as straight ones: stage 4 writes either for the line's.
+_STRAIGHT_QUOTES = str.maketrans('\u2018\u2019\u201c\u201d', "''\"\"")
+
+
+def _with_line_mark(title: str, source_text: str) -> str:
+    """`title` with the "?" or "!" the CV line puts straight after it, where
+    stage 4 dropped it: PubMed's title kept it, so taking the CV's title
+    would have cost 261 farm titles in 99 runs their question mark (#2069)."""
+    bare = title.rstrip().rstrip('.').rstrip()
+    if not bare:
+        return title
+    # The title's last words, not all of them: a PDF line break or hyphen
+    # earlier in the line would hide a whole-title match.
+    words = r'\s+'.join(map(re.escape, bare.translate(_STRAIGHT_QUOTES).split()[-_MARK_TAIL_WORDS:]))
+    mark = re.search(rf'(?<!\w){words}\s*([?!])', source_text.translate(_STRAIGHT_QUOTES),
+                     re.IGNORECASE)
+    return bare + mark.group(1) if mark else title
 
 
 def _doi_token_re(doi: str) -> re.Pattern[str]:
@@ -589,14 +612,19 @@ def _resolved_title(fields: dict, enrichment: dict, source_text: str) -> str:
       stage 4 dropped a subtitle or a trailing "Case report." (`CQXGKG`,
       `NHM`); 6 farm records, 3 with an identifier in the line.
     That second rule renders the CV's own words. A stage-4 title the line
-    does not carry never occurs on the farm with a PubMed title that it
-    does, so nothing else counts as broken."""
+    does not carry, beside a PubMed title it does, occurs once on the farm
+    (UVZNIC, where stage 4 un-glued words the line runs together), so
+    nothing else counts as broken.
+
+    An entry with no PubMed record renders exactly as before."""
+    titles = (_text(fields.get('title')), _text(fields.get('chapter_title')))
     pubmed_title = _text(enrichment.get('pubmed_title'))
-    cv_title = next((title for title in (_text(fields.get('title')),
-                                         _text(fields.get('chapter_title')))
-                     if title.strip() and not (pubmed_title
-                                               and is_placeholder_title(title, source_text))), '')
-    if not pubmed_title or not _id_in_line(enrichment, source_text):
+    if not pubmed_title:
+        return titles[0] or titles[1]
+    cv_title = _with_line_mark(next((title for title in titles if title.strip()
+                                     and not is_placeholder_title(title, source_text)), ''),
+                               source_text)
+    if not _id_in_line(enrichment, source_text):
         return cv_title
     if not cv_title:
         return pubmed_title
