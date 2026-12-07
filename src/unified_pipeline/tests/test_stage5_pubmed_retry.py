@@ -3820,3 +3820,82 @@ _CHAPTER_FIELDS = {'chapter_title': GUIDE_TITLE, 'pages': '101-109', 'target_nam
 ], ids=['item-on-the-paper', 'record-without-a-title', 'item-on-a-chapter', 'chapter-under-its-own-title'])
 def test_record_is_another_item_on_the_paper(fields, record, another):
     assert stage5.record_is_another_item_on_the_paper(fields, record) is another
+
+
+# ---- #2246: a title-search hit that is the reply twin of the CV's item. The
+# CAZIMU shapes, synthetic: the authors' reply to letters on their article, by
+# the same authors in the same journal, under a title that holds the
+# article's, so the overlap is 1.0 either way and every author is shared.
+REPLY_TO_LETTERS_TITLE = f"Authors' response to letters on: {SHARED_TITLE}"
+IN_REPLY_TITLE = f'In Reply: {SHARED_TITLE}'
+
+
+def _paged_article_entry(title=SHARED_TITLE, pages='e1001'):
+    return _article_entry(10, title=title, pages=pages)
+
+
+def _twin_record(title=REPLY_TO_LETTERS_TITLE, pages='e1050', vernacular=None):
+    return _article(PAPER_PMID, title, pages=pages, vernacular=vernacular)
+
+
+@pytest.mark.parametrize('entry, record', [
+    (_paged_article_entry(), _twin_record()),
+    (_paged_article_entry(title=f'Response re: {SHARED_TITLE}', pages='e1050'), _twin_record(SHARED_TITLE, 'e1001')),
+    (_paged_article_entry(title=IN_REPLY_TITLE, pages='972-973'), _twin_record(SHARED_TITLE, '2060-7')),
+    (_paged_article_entry(), _twin_record(f'Rebuttal: {SHARED_TITLE}')),
+], ids=['article-matched-to-the-reply-to-its-letters', 'response-matched-to-the-article',
+        'in-reply-letter-matched-to-the-replied-article', 'article-matched-to-a-rebuttal'])
+def test_title_hit_that_is_the_reply_twin_of_the_cv_item_is_refused(tmp_path, monkeypatch, entry, record):
+    cited = dict(entry['extracted_fields'])
+    [result], _, enricher = _run_entries(tmp_path, monkeypatch, [entry], [_hits(PAPER_PMID), _article_set(record)])
+    assert result['enrichment_status'] == 'no_identifier'  # the CV's citation, as written
+    assert 'enrichment_data' not in result
+    assert result['extracted_fields'] == cited
+    assert enricher.stats['enriched'] == 0
+
+
+@pytest.mark.parametrize('entry, record', [
+    # A reply word on both sides, or on neither: the CV's own reply or paper.
+    (_paged_article_entry(title=IN_REPLY_TITLE, pages='e1050'), _twin_record(f'Reply: {SHARED_TITLE}', 'e1060')),
+    (_paged_article_entry(title='Dose-response of heron migration to spring light'),
+     _twin_record('Dose-Response of heron migration to spring light.')),
+    (_paged_article_entry(), _twin_record(SHARED_TITLE)),
+    # A reply word on one side only, the pages agreeing: the CV's own paper
+    # under a plural or a dropped phrase ("responses" is no reply word).
+    (_paged_article_entry(title=f'Immune responses in {SHARED_TITLE}', pages='101-109'),
+     _twin_record(f'Immune response in {SHARED_TITLE}', '101-9')),
+    (_paged_article_entry(pages='e1050'), _twin_record()),
+    # Pages unknown on either side.
+    (_paged_article_entry(pages=None), _twin_record()),
+    (_paged_article_entry(), _twin_record(pages=None)),
+], ids=['reply-on-both-sides', 'dose-response-on-both-sides', 'no-reply-word', 'pages-agree-plural-response',
+        'pages-agree-reply-word-on-the-record-only', 'no-cv-pages', 'no-record-pages'])
+def test_title_hit_is_kept_unless_reply_word_and_pages_both_say_reply_twin(tmp_path, monkeypatch, entry, record):
+    [result], _, _ = _run_entries(tmp_path, monkeypatch, [entry], [_hits(PAPER_PMID), _article_set(record)])
+    assert (result['enrichment_status'], result['enrichment_source']) == ('enriched', 'title_search')
+
+
+def test_pubmed_record_of_crossrefs_doi_that_is_the_replied_article_is_refused(tmp_path, monkeypatch):
+    enricher, _, _ = _make(monkeypatch, [_hits(), _hits(PAPER_PMID), _article_set(_twin_record(SHARED_TITLE, '2060-7'))],
+                           crossref=[_crossref_items(_crossref_hit())])
+    path = tmp_path / 's4.json'
+    path.write_text(json.dumps({'document_uid': 'x', 'entries': [
+        _paged_article_entry(title=IN_REPLY_TITLE, pages='972-973')]}))
+    [result] = enricher.enrich_stage4_output(str(path))['entries']
+    assert result['enrichment_status'] == 'no_identifier'
+    assert 'enrichment_data' not in result
+
+
+@pytest.mark.parametrize('fields, record, twin', [
+    ({'title': SHARED_TITLE, 'pages': 'e1001'}, {'title': REPLY_TO_LETTERS_TITLE, 'pages': 'e1050'}, True),
+    ({'title': IN_REPLY_TITLE, 'pages': '972'}, {'title': SHARED_TITLE, 'pages': '2060-7'}, True),
+    ({'title': SHARED_TITLE, 'pages': 'e1001'},
+     {'title': SHARED_TITLE, 'vernacular_title': REPLY_TO_LETTERS_TITLE, 'pages': 'e1050'}, True),
+    ({'chapter_title': IN_REPLY_TITLE, 'pages': '972'}, {'title': SHARED_TITLE, 'pages': '2060-7'}, True),
+    ({'title': IN_REPLY_TITLE, 'pages': '972'}, {'title': IN_REPLY_TITLE, 'pages': '980'}, False),
+    ({'title': SHARED_TITLE, 'pages': 'e1001'}, {'title': REPLY_TO_LETTERS_TITLE, 'pages': 'e1001'}, False),
+    ({'title': SHARED_TITLE, 'pages': None}, {'title': REPLY_TO_LETTERS_TITLE, 'pages': 'e1050'}, False),
+], ids=['article-and-reply-to-letters', 'in-reply-and-replied-article', 'reply-word-in-vernacular-title',
+        'reply-under-a-chapter-title', 'reply-word-on-both-sides', 'pages-agree', 'no-cv-pages'])
+def test_record_is_the_reply_twin(fields, record, twin):
+    assert stage5.record_is_the_reply_twin(fields, record) is twin
