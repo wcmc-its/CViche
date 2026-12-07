@@ -85,15 +85,31 @@ S8_PATTERNS_COMPILED = [re.compile(p, re.IGNORECASE) for p in S8_PATTERNS]
 # model had coded it S8 ("still an abstract-driven conference contribution").
 # A plenary or keynote slot names where an abstract was presented, not that the
 # owner was invited. So when the CV's own heading names abstracts, the line
-# carries an author list, and Keynote/Plenary is the only invited cue, the
-# model's S8 stands. Any other cue ("Invited Talk", "Grand Rounds") still flips.
+# opens with an author list, and Keynote/Plenary is the only invited cue, the
+# model's S8 stands. Any other cue ("Invited Talk", "Grand Rounds", or just
+# "invited plenary") still flips.
 SESSION_ONLY_CUES = frozenset({r'\bKeynote\b', r'\bPlenary\b'})
+SESSION_CUE = re.compile(r'\b(?:Keynote|Plenary)\b', re.IGNORECASE)
+INVITED_WORD = re.compile(r'\binvited\b', re.IGNORECASE)
 ABSTRACTS_HEADING = re.compile(r'\babstracts?\b', re.IGNORECASE)
-# One author: "Doe, J.A." / "Doe J." / "Doe JA," (the stage-3b header pin's
+# Upper-case letters, Latin-1 included ("Ñ", "É", "Å").
+_UPPER = 'A-Z\u00c0-\u00d6\u00d8-\u00de'
+_NAME_WORD = rf"[{_UPPER}][^\W\d_]*(?:['\u2019-][^\W\d_]+)*"
+_NAME_TOKEN = (rf"(?:[{_UPPER}]\.(?:\s?[{_UPPER}]\.)*|{_NAME_WORD}\.?"
+               r"|(?:van|von|de|der|del|da|di|du|la|le|et\s+al)\.?)")
+_NAME_CHUNK = rf"{_NAME_TOKEN}(?:\s+{_NAME_TOKEN}){{0,5}}"
+# The run of comma-separated names a line opens with, after any numbering
+# ("12.", "54.*"). Session names and places later in the line ("<City> NY,",
+# "<Society> ESC,") are not a byline (#2250 review).
+LEADING_NAMES = re.compile(
+    rf"[\s\d.*#()\[\]-]*{_NAME_CHUNK}"
+    rf"(?:\s*(?:[,;&]|\band\b)\s*(?:and\s+)?{_NAME_CHUNK})*"
+)
+# One author: "Doe, J.A." / "Doe J." / "Doe JA" (the stage-3b header pin's
 # _AUTHOR_LIST shape; "Washington, D.C." is a place, removed first).
 BYLINE_AUTHOR = re.compile(
-    r"\b[A-Z][A-Za-z'\u2019-]+,?\s+(?:[A-Z]\.\s?){1,3}(?=[,;.\s*]|$)"
-    r"|\b[A-Z][A-Za-z'\u2019-]+\s+[A-Z]{1,3},"
+    rf"\b{_NAME_WORD},?\s+(?:[{_UPPER}]\.\s?){{1,3}}(?=[,;.\s*]|$)"
+    rf"|\b{_NAME_WORD}\s+[{_UPPER}]{{1,3}}(?=[,;.]|$)"
 )
 PLACE_INITIALS = re.compile(r'\bD\.\s?C\.')
 ET_AL = re.compile(r'\bet\s+al\b', re.IGNORECASE)
@@ -115,10 +131,19 @@ def matched_invited_cues(text: str) -> set[str]:
     return {p.pattern for p in INVITED_PATTERNS_COMPILED if p.search(text)}
 
 
+def leading_byline(line: str) -> str:
+    """The names a line opens with, up to its first Keynote/Plenary cue."""
+    run = LEADING_NAMES.match(line)
+    names = run.group() if run else ''
+    cue = SESSION_CUE.search(names)
+    return names[:cue.start()] if cue else names
+
+
 def has_multi_author_byline(line: str) -> bool:
-    """Whether a line names two authors or more, or "et al"."""
-    names = BYLINE_AUTHOR.findall(PLACE_INITIALS.sub('', line))
-    return len(names) >= MIN_BYLINE_AUTHORS or bool(ET_AL.search(line))
+    """Whether a line opens with two authors or more, or "et al"."""
+    byline = leading_byline(line)
+    names = BYLINE_AUTHOR.findall(PLACE_INITIALS.sub('', byline))
+    return len(names) >= MIN_BYLINE_AUTHORS or bool(ET_AL.search(byline))
 
 
 def is_abstract_at_session(text: str, hierarchy: list[str]) -> bool:
@@ -126,11 +151,9 @@ def is_abstract_at_session(text: str, hierarchy: list[str]) -> bool:
     the session it was given in (Keynote/Plenary): the model's S8 stands."""
     if not any(ABSTRACTS_HEADING.search(str(level)) for level in hierarchy):
         return False
-    cues = matched_invited_cues(text)
-    if not cues <= SESSION_ONLY_CUES:
+    if INVITED_WORD.search(text) or not matched_invited_cues(text) <= SESSION_ONLY_CUES:
         return False
-    cue_lines = [line for line in text.splitlines()
-                 if any(re.search(cue, line, re.IGNORECASE) for cue in cues)]
+    cue_lines = [line for line in text.splitlines() if SESSION_CUE.search(line)]
     return all(has_multi_author_byline(line) for line in cue_lines)
 
 

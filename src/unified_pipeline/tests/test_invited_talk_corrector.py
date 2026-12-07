@@ -73,3 +73,71 @@ def test_the_byline_must_be_on_the_cue_line():
 def test_a_non_s8_entry_is_left_alone():
     entry = {"taxonomy_code": "S1", "text": AUTHORED_PLENARY, "hierarchy": TALKS}
     assert correct_invited_talk(entry) is entry
+
+
+def test_a_dotted_byline_of_exactly_two_authors_keeps_s8():
+    text = ("54.* Doe, J.A. and Roe, K.B. Marker X in Children. Pediat. Res. 14:582, 1980. "
+            "Presented at the Combined Plenary Session, Example City, 1980.")
+    assert correct_invited_talk(_s8(text, ["Abstract"]))["taxonomy_code"] == "S8"
+
+
+def test_an_accented_two_author_byline_keeps_s8():
+    text = "Ñúñez JA, Éclair KB. Marker X. Plenary Presentation, Example Symposium, 2015."
+    assert correct_invited_talk(_s8(text, ABSTRACTS))["taxonomy_code"] == "S8"
+
+
+def test_a_full_name_byline_with_middle_initials_keeps_s8():
+    text = ("Jan Doe, Kim B. Roe, Lee C. Poe. “Marker X.” Example Week 2016, "
+            "Presidential Plenary presentation.")
+    assert correct_invited_talk(_s8(text, ABSTRACTS))["taxonomy_code"] == "S8"
+
+
+def test_an_abstract_body_line_without_a_cue_does_not_need_a_byline():
+    text = AUTHORED_PLENARY + "\nBackground: marker X was measured in every arm."
+    assert correct_invited_talk(_s8(text, ABSTRACTS))["taxonomy_code"] == "S8"
+
+
+def test_every_cue_line_needs_a_byline():
+    text = AUTHORED_PLENARY + "\nPlenary Lecture, Example Society, 2016."
+    assert correct_invited_talk(_s8(text, ABSTRACTS))["taxonomy_code"] == "R"
+
+
+def test_an_entry_without_a_hierarchy_still_flips():
+    entry = correct_invited_talk({"taxonomy_code": "S8", "text": AUTHORED_PLENARY})
+    assert entry["taxonomy_code"] == "R"
+
+
+def test_places_after_the_cue_are_not_a_byline():
+    text = ("Plenary Lecture: Marker X. Example Society, Boston MA, 2015; "
+            "Example Society, Chicago IL, 2016.")
+    assert correct_invited_talk(_s8(text, ABSTRACTS))["taxonomy_code"] == "R"
+
+
+def test_society_acronyms_after_the_cue_are_not_a_byline():
+    text = "Plenary Speaker, Example Congress ESC, Annual Meeting AAN, 2015."
+    assert correct_invited_talk(_s8(text, ABSTRACTS))["taxonomy_code"] == "R"
+
+
+def test_moderators_named_after_the_cue_are_not_a_byline():
+    text = "Keynote Speaker: Marker X in Practice. Example Symposium. Moderators: Roe KB, Poe M."
+    assert correct_invited_talk(_s8(text, ABSTRACTS))["taxonomy_code"] == "R"
+
+
+def test_an_invited_plenary_still_flips():
+    text = "Doe JA, Roe KB, Poe M. Marker X. Example Symposium, 2015. Invited plenary presentation."
+    assert correct_invited_talk(_s8(text, ABSTRACTS))["taxonomy_code"] == "R"
+
+
+def test_places_before_the_cue_but_after_the_opening_names_are_not_a_byline():
+    text = "Example Society, Boston MA, 2015 and Chicago IL, 2016: Plenary Lecture on Marker X."
+    assert correct_invited_talk(_s8(text, ABSTRACTS))["taxonomy_code"] == "R"
+
+
+def test_a_dc_place_in_the_opening_names_is_not_a_second_author():
+    text = "Doe JA, Washington, D.C. Plenary Lecture, Example Symposium, 2015."
+    assert correct_invited_talk(_s8(text, ABSTRACTS))["taxonomy_code"] == "R"
+
+
+def test_grand_rounds_beside_a_plenary_still_flips():
+    text = "Doe JA, Roe KB, Poe M. Marker X. Plenary Grand Rounds, Example Hospital, 2015."
+    assert correct_invited_talk(_s8(text, ABSTRACTS))["taxonomy_code"] == "R"
