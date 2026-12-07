@@ -898,7 +898,8 @@ def untitled_citation_agrees_with_record(fields: dict, record: dict) -> bool:
     authors, one of the record's author surnames is among them
     (`shares_an_author`), the CV's volume, when it gives one, is the
     record's (`volume_number`), and the CV's year is the record's
-    (`cv_year_is`; a CV with no year does not agree). The year may be one off
+    (both read by `cv_publication_year`, so a record's year given as text is
+    compared too; a CV with no year does not agree). The year may be one off
     (online one year, print the next) only when the CV's volume is the
     record's: with no title, year, volume and authors are the only check that
     the identifier is the CV's paper."""
@@ -908,11 +909,11 @@ def untitled_citation_agrees_with_record(fields: dict, record: dict) -> bool:
             and shares_an_author(cv_authors, record.get('authors') or [])
             and (cv_volume is None or cv_volume == volume_number(record.get('volume')))):
         return False
-    if cv_year_is(fields.get('year'), record.get('year')):
-        return True
-    cv_year, record_year = cv_publication_year(fields.get('year')), record.get('year')
-    return (cv_volume is not None and cv_year is not None and bool(record_year)
-            and abs(cv_year - record_year) == UNTITLED_YEAR_GAP_WITH_VOLUME)
+    cv_year, record_year = cv_publication_year(fields.get('year')), cv_publication_year(record.get('year'))
+    if cv_year is None or record_year is None:
+        return False
+    gap = abs(cv_year - record_year)
+    return gap == 0 or (cv_volume is not None and gap == UNTITLED_YEAR_GAP_WITH_VOLUME)
 
 
 # A title-search hit whose title only CONTAINS the CV's scores 1.0 against the

@@ -871,6 +871,13 @@ def test_untitled_entry_is_refused_unless_its_citation_agrees(fields, record):
     assert entry['enrichment_status'] == stage5.NO_CV_TITLE_STATUS
 
 
+@pytest.mark.parametrize('record_year, kept', [('2021', True), ('2020', True), ('2022', False)])
+def test_untitled_entry_reads_a_record_year_given_as_text(record_year, kept):
+    accepted, _ = _accepts({'authors': 'Lopez J, Garcia M', 'year': '2020', 'volume': '19'},
+                           _author_record(year=record_year))
+    assert accepted is kept
+
+
 @pytest.mark.parametrize('volume, number', [
     ('19 Suppl 1', 19), (' 7', 7), (42, 42), ('Suppl 2', None), ('', None), (None, None),
     ('00', None), (0, None)])  # #2153: a placeholder, not a volume to compare
