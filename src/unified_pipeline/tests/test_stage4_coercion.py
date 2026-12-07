@@ -1443,7 +1443,7 @@ def test_a_record_dated_by_neither_the_min_max_nor_one_span_is_left_alone():
     assert _listed("Fern Panel 2003, 2007, 2013", start_date="2005", end_date="2013") == (None, {})
 
 
-@pytest.mark.parametrize("code", ["H", "B2", "I", "M2B", "C", "F1", "N3B", "N2", ""])
+@pytest.mark.parametrize("code", ["H", "B2", "I", "M2B", "C2", "F1", "N3B", "N2", ""])
 def test_a_code_whose_date_cell_shows_no_further_span_is_left_alone(code):
     assert _listed("Fern Award 2003, 2007, 2013", code,
                    start_date="2003", end_date="2013") == (None, {})
@@ -1549,6 +1549,9 @@ def test_the_listed_span_vocabulary_matches_stage_6s():
     ("Fern Panel 1990-1995, 2001", "1990", "1995", "P", "1990-1995", "1990-1995, 2001"),
     ("Glade Board 2005-2008; 2015-present", "2005", "present", "Q3", "2005-Present",
      "2005-2008, 2015-Present"),
+    # KYRYIJ 34 (#1342): a residency stored as its spans' min-max.
+    ("1993-96,99 Fern Residency, Glade Hospital", "1993", "1999", "C", "1993-1999",
+     "1993-1996, 1999"),
 ])
 def test_stage_6_shows_the_listed_spans_in_the_date_cell(text, start, end, code, own_range, cell):
     from unified_pipeline.stage6.formatting.dates import with_extra_date_spans
@@ -1579,6 +1582,16 @@ def test_stage_6_shows_the_listed_spans_in_the_date_cell(text, start, end, code,
     ("2001-06, -091 Glade Society", [(2001, 2006)]),
     ("2001-06, -09/15 Glade Society", [(2001, 2006)]),
     ("2001-present, -09", [(2001, 10_000)]),
+    # A comma with the two digits straight after it, no dash (KYRYIJ 34).
+    ("1993-96,99 Fern Residency", [(1993, 1996), (1999, 1999)]),
+    ("1993-96,99,01 Fern Residency", [(1993, 1996), (1999, 1999), (2001, 2001)]),
+    # Not after a space ("1993-96, 25 lectures"), a semicolon, a long end or a
+    # lone year, nor with a third digit.
+    ("1993-96, 99 Fern Residency", [(1993, 1996)]),
+    ("1993-96;99 Fern Residency", [(1993, 1996)]),
+    ("1993-1996,99 Fern Residency", [(1993, 1996)]),
+    ("1993,99 Fern Residency", [(1993, 1993)]),
+    ("1993-96,991 Fern Residency", [(1993, 1996)]),
 ])
 def test_a_list_item_without_its_century_is_read_after_a_short_span(text, spans):
     from unified_pipeline.stage4.coercion import _span_source, _written_spans
