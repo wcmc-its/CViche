@@ -829,13 +829,17 @@ def _author_record(year=2020, volume='19', authors=('Garcia M', 'Lopez J')):
 
 
 # An untitled entry that lists authors is checked by the rest of its
-# citation (Unit A, 2026-12-04: 5PSTCW e61, MLPBFE e106, RUPGMT e462 and
-# YIXQFB e2973 are author lists whose record is the right paper).
+# citation (Unit A, 2026-12-04: 5PSTCW e61, MLPBFE e106, RUPGMT e462,
+# YIXQFB e2973 and e3028 are author lists whose record is the right paper;
+# e3028 gives 2024, the online year, for a 2025 record with its volume).
 @pytest.mark.parametrize('fields', [
     {'authors': 'Lopez J, Garcia M', 'year': '2020', 'volume': '19'},
     {'authors': 'Lopez J, Garcia M', 'year': '2020'},
     {'authors': ['Garcia M', 'Kim S'], 'year': 2020, 'volume': '19 Suppl 1'},
-], ids=['author-year-volume', 'no-cv-volume', 'list-authors'])
+    {'authors': 'Lopez J, Garcia M', 'year': '2019', 'volume': '19'},
+    {'authors': 'Lopez J, Garcia M', 'year': '2021', 'volume': '19'},
+], ids=['author-year-volume', 'no-cv-volume', 'list-authors', 'year-one-before-same-volume',
+        'year-one-after-same-volume'])
 @pytest.mark.parametrize('source', ['pmid', 'doi_search'])
 def test_untitled_entry_takes_a_record_its_authors_year_and_volume_agree_with(fields, source):
     accepted, entry = _accepts(fields, _author_record(), source)
@@ -844,18 +848,22 @@ def test_untitled_entry_takes_a_record_its_authors_year_and_volume_agree_with(fi
 
 
 # The split-citation tails (CKDDEG e1201, CQXGKG e198 and e448, MDQXIP e268,
-# NDXXAD e247, RGUNJV e448) list no authors; YIXQFB e3028 gives 2024 for a
-# 2025 record.
+# NDXXAD e247, RGUNJV e448) list no authors. A year one off is allowed only
+# with the record's volume, so it refuses when the CV gives no volume.
 @pytest.mark.parametrize('fields, record', [
     ({'year': '2020', 'volume': '19', 'pages': '5085-94'}, _author_record()),
-    ({'authors': 'Lopez J, Garcia M', 'year': '2021', 'volume': '19'}, _author_record()),
+    ({'authors': 'Lopez J, Garcia M', 'year': '2021'}, _author_record()),
+    ({'authors': 'Lopez J, Garcia M', 'year': '2022', 'volume': '19'}, _author_record()),
+    ({'authors': 'Lopez J, Garcia M', 'year': '2021', 'volume': '20'}, _author_record()),
     ({'authors': 'Lopez J, Garcia M', 'year': '2020', 'volume': '20'}, _author_record()),
+    ({'authors': 'Lopez J, Garcia M', 'year': '2021', 'volume': '19'}, _author_record(year=None)),
     ({'authors': 'Lopez J, Garcia M', 'year': '2020', 'volume': '19'}, _author_record(volume=None)),
     ({'authors': 'Kim S, Park H', 'year': '2020', 'volume': '19'}, _author_record()),
     ({'authors': 'Lopez J, Garcia M', 'volume': '19'}, _author_record()),
     ({'authors': 'Lopez J, Garcia M', 'year': '2020', 'volume': '19'}, _author_record(authors=())),
     ({'authors': 'et al.', 'year': '2020', 'volume': '19'}, _author_record()),
-], ids=['no-authors', 'year-off-by-one', 'volume-differs', 'record-has-no-volume', 'no-shared-author',
+], ids=['no-authors', 'year-one-off-no-cv-volume', 'year-two-off', 'year-one-off-volume-differs',
+        'volume-differs', 'record-has-no-year', 'record-has-no-volume', 'no-shared-author',
         'no-cv-year', 'record-has-no-authors', 'only-et-al'])
 def test_untitled_entry_is_refused_unless_its_citation_agrees(fields, record):
     accepted, entry = _accepts(fields, record)
@@ -3036,7 +3044,7 @@ def test_untitled_entry_with_no_authors_takes_no_crossref_record_of_its_doi(monk
     assert session.calls == [] and enricher.stats['crossref_doi_lookups'] == 0
 
 
-@pytest.mark.parametrize('year, kept', [('2025', True), ('2024', False)])
+@pytest.mark.parametrize('year, kept', [('2025', True), ('2024', True), ('2023', False)])
 def test_untitled_author_list_keeps_a_crossref_record_only_when_it_agrees(monkeypatch, year, kept):
     enricher, _, _ = _make(monkeypatch, [], crossref=[_work_reply(_crossref_work())])
     entry = _paper_entry('', 10)

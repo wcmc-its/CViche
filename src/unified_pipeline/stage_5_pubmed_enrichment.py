@@ -196,9 +196,14 @@ SUPPLEMENT_RECORD_STATUS = 'resolved_to_meeting_supplement'
 # tail of a citation split across entries, with no authors, and printed the
 # neighbouring entry's paper a second time; these are refused. 5 are an
 # author list with no title, and the record is the right paper; 4 agree on
-# author and year and are kept. YIXQFB e3028 gives 2024 for a 2025 record and
-# is refused. The CV's own fields render. Not a *_failed status.
+# author and year and are kept. YIXQFB e3028 gives 2024 for a 2025 record
+# (online 2024, print 2025) with the record's volume, and is kept: a year one
+# off is allowed only when the CV's volume is the record's. The CV's own
+# fields render. Not a *_failed status.
 NO_CV_TITLE_STATUS = 'no_cv_title_to_check'
+# How far apart the CV's year and the record's may be for an untitled entry
+# that gives the record's volume: the online and print years.
+UNTITLED_YEAR_GAP_WITH_VOLUME = 1
 # Two neighbouring entries whose CV gives each the other's identifier, so each
 # accepted the other's paper (#2235). Both records are released and both
 # entries render as the CV gives them (owner decision, 2026-12-05). Unit A
@@ -891,17 +896,23 @@ def untitled_citation_agrees_with_record(fields: dict, record: dict) -> bool:
     """Whether an entry with no title can still be checked against the
     record by the rest of its citation (`NO_CV_TITLE_STATUS`): the CV lists
     authors, one of the record's author surnames is among them
-    (`shares_an_author`), the CV's year is the record's (`cv_year_is`; a CV
-    with no year does not agree), and the CV's volume, when it gives one, is
-    the record's (`volume_number`). A year that differs refuses, even by one:
-    with no title, year and authors are the only check that the identifier
-    is the CV's paper."""
+    (`shares_an_author`), the CV's volume, when it gives one, is the
+    record's (`volume_number`), and the CV's year is the record's
+    (`cv_year_is`; a CV with no year does not agree). The year may be one off
+    (online one year, print the next) only when the CV's volume is the
+    record's: with no title, year, volume and authors are the only check that
+    the identifier is the CV's paper."""
     cv_authors = fields.get('authors')
     cv_volume = volume_number(fields.get('volume'))
-    return (bool(_cv_author_names(cv_authors))
+    if not (_cv_author_names(cv_authors)
             and shares_an_author(cv_authors, record.get('authors') or [])
-            and cv_year_is(fields.get('year'), record.get('year'))
-            and (cv_volume is None or cv_volume == volume_number(record.get('volume'))))
+            and (cv_volume is None or cv_volume == volume_number(record.get('volume')))):
+        return False
+    if cv_year_is(fields.get('year'), record.get('year')):
+        return True
+    cv_year, record_year = cv_publication_year(fields.get('year')), record.get('year')
+    return (cv_volume is not None and cv_year is not None and bool(record_year)
+            and abs(cv_year - record_year) == UNTITLED_YEAR_GAP_WITH_VOLUME)
 
 
 # A title-search hit whose title only CONTAINS the CV's scores 1.0 against the
