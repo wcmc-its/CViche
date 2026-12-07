@@ -599,8 +599,10 @@ def _with_line_mark(title: str, source_text: str) -> str:
 
 
 #: The group-credit sentence old MEDLINE records end a title with ("...
-#: disability. Copolymer 1 Multiple Sclerosis Study Group.").
-_TRAILING_SENTENCE_RE = re.compile(r'\.\s+([^.]+?)\.?\s*$')
+#: disability. Copolymer 1 Multiple Sclerosis Study Group."), after a
+#: ".", "?" or "!". Not after an initial's period ("N.I.H. Study Group"):
+#: that would print part of the group's name.
+_TRAILING_SENTENCE_RE = re.compile(r'(?<!\b[A-Z])[.?!]\s+([^.?!]+?)\.?\s*$')
 
 
 def _with_group_credit(title: str, pubmed_title: str, source_text: str) -> str:

@@ -1088,7 +1088,8 @@ def _titled(title, text, **enrichment):
     # Same words, PubMed's casing: the CV's.
     ('WIDGET FLUX IN QUENBY CELLS: A COHORT STUDY',
      'Doe J. WIDGET FLUX IN QUENBY CELLS: A COHORT STUDY. PMID: 123',
-     {'pubmed_pmid': '123'}, 'WIDGET FLUX IN QUENBY CELLS: A COHORT STUDY'),    # The cut-down rule with PubMed's title at the very start of the line.
+     {'pubmed_pmid': '123'}, 'WIDGET FLUX IN QUENBY CELLS: A COHORT STUDY'),
+    # The cut-down rule with PubMed's title at the very start of the line.
     ('Widget flux in quenby cells', 'Widget flux in quenby cells: a cohort study. PMID: 123',
      {'pubmed_pmid': '123'}, _PUBMED_TITLE),
     # A title with no word in it is none.
@@ -1104,6 +1105,8 @@ def _titled(title, text, **enrichment):
     ('', 'J Ex. 2020. doi:10.1/abc:2', {'pubmed_doi': '10.1/abc'}, ''),
     ('', 'J Ex. 2020. doi:10.1/abc;2-3', {'pubmed_doi': '10.1/abc'}, ''),
     ('', 'J Ex. 2020 (doi:10.1/abc).', {'pubmed_doi': '10.1/abc'}, _PUBMED_TITLE),
+    ('', 'J Ex. 2020. doi:10.1/abc; PMID 9', {'pubmed_doi': '10.1/abc'}, _PUBMED_TITLE),
+    ('', 'J Ex. 2020. doi: 10.1/abc: Epub', {'pubmed_doi': '10.1/abc'}, _PUBMED_TITLE),
     # Title words the line also quotes elsewhere: no mark is added.
     ('Should we screen', 'Doe J. Should we screen. Reply to: Should we screen? J Ex.', {},
      'Should we screen'),
@@ -1153,6 +1156,25 @@ def test_the_group_credit_pubmed_title_carries_stays_when_the_line_names_it(
     resolved = resolve_publication({'text': text, 'extracted_fields': {'title': title},
                                     'enrichment_data': {'pubmed_title': _GROUP_TITLE,
                                                         **enrichment}})
+    assert resolved.title == expected
+
+
+@pytest.mark.parametrize('pubmed_title,expected', [
+    # After a title ending in "?".
+    ('Is widget flux real? The Quenby Widget Study Group.',
+     'Is widget flux real? The Quenby Widget Study Group.'),
+    # Only the last of three sentences.
+    ('Widget flux. Results of a trial. The Quenby Widget Study Group.',
+     'Is widget flux real? The Quenby Widget Study Group.'),
+    # A group named with initials is not cut at an initial's period.
+    ('Widget flux. Q.W. Study Group.', 'Is widget flux real?'),
+])
+def test_the_group_sentence_is_the_title_s_last(pubmed_title, expected):
+    resolved = resolve_publication({
+        'text': ('Doe J, and the Quenby Widget Study Group, Q.W. Study Group. '
+                 'Is widget flux real? J Ex.'),
+        'extracted_fields': {'title': 'Is widget flux real'},
+        'enrichment_data': {'pubmed_title': pubmed_title}})
     assert resolved.title == expected
 
 
