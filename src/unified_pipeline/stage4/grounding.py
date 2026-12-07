@@ -31,11 +31,12 @@ YEAR_FIELDS = frozenset({
     "filing_date", "issue_date", "recertification_date", "submission_date",
     "year", "year_certified",
 })
-# A range's own ends. A year inside a range the entry writes is a plausible
-# date of one of its records ("March 2019-21" over three meetings), never one
-# of the range's ends: "2003-2006" gives no end_date of 2004 (VNUAHA 262 held
-# another entry's record).
-RANGE_END_FIELDS = frozenset({"start_date", "end_date"})
+# The date of one dated instance. A year inside a range the entry writes is a
+# plausible date of one of its records ("March 2019-21" over three meetings),
+# but not a period's start or end, nor a licence's or certificate's issue,
+# expiry or recertification: "2003-2006" gives no end_date of 2004 (VNUAHA 262
+# held another entry's record).
+RANGE_INTERIOR_FIELDS = frozenset({"date", "year"})
 AMOUNT_FIELDS = frozenset({
     "amount", "annual_funding", "total_funding", "total_funding_requested",
 })
@@ -55,11 +56,15 @@ _DIGIT_RUN_RE = re.compile(r"\d+")
 _SHORT_RANGE_RE = re.compile(r"(?<!\d)((?:19|20)\d\d)\s*[-\u2013/]\s*(\d{1,2})(?!\d)")
 # A range the entry writes, its end in full or short ("2019-2021", "2019-21"):
 # a year inside it is the entry's own (KYRYIJ 739, "March 2019-21" over three
-# meetings, lost its 2020 meeting as another entry's). Not a date's month or day
-# ("2010-12-15", "2015-12/31/2020": the end runs on into another date part),
-# and not a wider span than `_MAX_OWN_RANGE_SPAN` years.
+# meetings, lost its 2020 meeting as another entry's). Not a run of an
+# identifier or citation ("#2012-2016", "12:2003-08", "978-1-2010-15": the start
+# follows a digit, "#", ":", "/" or a dash), not a year and month ("2010-12":
+# a short end of 01-12 is read as neither), not a date's day or another part
+# ("2010-2016/17": the end runs on), and not a wider span than
+# `_MAX_OWN_RANGE_SPAN` years.
 _YEAR_RANGE_RE = re.compile(
-    r"(?<!\d)((?:19|20)\d\d)\s*[-\u2013/]\s*((?:19|20)\d\d|\d\d?)(?![\d/\-\u2013])")
+    r"(?<![\d#:/\-\u2013])((?:19|20)\d\d)\s*[-\u2013/]\s*"
+    r"((?:19|20)\d\d|(?!0[1-9]|1[0-2])\d\d|\d)(?![\d/\-\u2013])")
 _MAX_OWN_RANGE_SPAN = 10
 _NUMBER_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
 _PERCENT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*%")
@@ -254,13 +259,13 @@ def _year_in_own_text(year: str, own: TextFacts) -> bool:
 
 def _in_own_text(field: str, token: str, own: TextFacts) -> bool:
     """Whether the entry's own text holds `token`, read generously (see
-    `_year_in_own_text`), and a year inside a range the entry writes for a
-    field that is not one of a range's ends (`RANGE_END_FIELDS`); an amount
+    `_year_in_own_text`), and a year inside a range the entry writes for the
+    date of one dated instance (`RANGE_INTERIOR_FIELDS`); an amount
     or percent anywhere counts, and an effort the entry writes as a fraction
     of a full-time post ("0.100 FTE" is 10%)."""
     if field in YEAR_FIELDS:
         return (_year_in_own_text(token, own)
-                or (field not in RANGE_END_FIELDS and token in own.range_years))
+                or (field in RANGE_INTERIOR_FIELDS and token in own.range_years))
     if field in IDENTIFIER_FIELDS:
         return token in own.alnum
     if field in PERCENT_FIELDS and _percent_key(float(token)) in own.fte_percents:

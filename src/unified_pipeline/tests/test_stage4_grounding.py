@@ -15,9 +15,10 @@ What each test pins:
   amounts, as before; an identifier or amount written in a date shape, such
   as "Protocol 2018-3019", still reads as a date);
 - a year inside a range the entry writes ("2019-21" holds 2020) is its own
-  for a date of one record, never for a range's start or end, and not read
-  from a date's month or day, a backwards range or a span over ten years
-  (#2248);
+  for the date or year of one record, never for a range's start or end or a
+  licence's or certificate's dates, and not read from an identifier or
+  citation run, a year and month, a date's day, a backwards range or a span
+  over ten years (#2248);
 - another entry's text is read strictly (a four-digit year, a percent);
 - `tokens_not_in_own_text` and `entry_holding_token`, which the doctor's
   `cross_entry_value` lint reads, give the same verdicts field by field;
@@ -215,6 +216,8 @@ def test_an_fte_fraction_is_only_an_effort():
     ("Course, March 2019-21: Meeting A; Meeting B; Meeting C", "2020"),   # KYRYIJ 739 shape
     ("Course 2019-2021", "2020"),
     ("Course 2019 \u2013 21", "2020"),
+    ("Course 2019/21", "2020"),
+    ("Course 2019-24", "2020"),                         # a short end above 12
     ("Course 2004-6", "2005"),
     ("Course 2001-2011", "2010"),                       # a span of ten years
     ("Course, 2019-21", "2020-03"),
@@ -229,6 +232,20 @@ def test_a_year_inside_a_range_the_entry_writes_is_its_own(own_text, value):
 @pytest.mark.parametrize(("own_text", "field", "value"), [
     ("Chair, 2003-2006", "end_date", "2004"),           # a range's end is written, not inside it
     ("Chair, 2003-2006", "start_date", "2005"),
+    ("Licence 2008-2018", "expiration_date", "2012"),   # a licence's or certificate's dates
+    ("Licence 2008-2018", "effective_date", "2012"),
+    ("Board certified 2008-2018", "recertification_date", "2012"),
+    ("Board certified 2008-2018", "year_certified", "2012"),
+    ("Licence #2012-2016", "date", "2014"),             # an identifier or citation run
+    ("J Ex 2003;12:2013-2016", "date", "2014"),
+    ("Ref 12/2013-2016", "date", "2014"),
+    ("ISBN 978-1-2013-2016", "date", "2014"),
+    ("ISBN 978-1\u20132013-2016", "date", "2014"),
+    ("Talk, 2010-12", "date", "2011"),                  # a year and month, not a range
+    ("Talk, 2004-09", "date", "2005"),
+    ("Ref 2013-2016/17", "date", "2014"),               # the end runs on into another part
+    ("Ref 2013-2016-17", "date", "2014"),
+    ("Ref 2013-2016\u201317", "date", "2014"),
     ("Talk 2010-12-15", "date", "2011"),                # a date's month and day, not a range
     ("Talk 2015-12/31/2020", "date", "2013"),
     ("Talk 2015-12/31/2020", "date", "2014"),
@@ -238,8 +255,12 @@ def test_a_year_inside_a_range_the_entry_writes_is_its_own(own_text, value):
     ("Ref 12019-21", "date", "2020"),                   # the start is not a year of its own
 ])
 def test_a_year_is_not_read_into_a_range_that_does_not_hold_it(own_text, field, value):
-    assert _borrowed([own_text, "Other 1999 2004 2005 2011 2013 2014 2018 2020"],
+    assert _borrowed([own_text, "Other 1999 2004 2005 2011 2012 2013 2014 2018 2020"],
                      {0: [{field: value}]}) == {0: [field]}
+
+
+def test_a_year_field_inside_a_range_the_entry_writes_is_its_own():
+    assert _borrowed(["Course 2019-21", "Other course 2020"], {0: [{"year": "2020"}]}) == {}
 
 
 def test_a_record_dated_inside_its_entrys_range_is_kept():
