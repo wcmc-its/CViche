@@ -14,6 +14,10 @@ What each test pins:
   dollar amount (#1840; the two- and three-digit readings still read
   amounts, as before; an identifier or amount written in a date shape, such
   as "Protocol 2018-3019", still reads as a date);
+- a year inside a range the entry writes ("2019-21" holds 2020) is its own
+  for a date of one record, never for a range's start or end, and not read
+  from a date's month or day, a backwards range or a span over ten years
+  (#2248);
 - another entry's text is read strictly (a four-digit year, a percent);
 - `tokens_not_in_own_text` and `entry_holding_token`, which the doctor's
   `cross_entry_value` lint reads, give the same verdicts field by field;
@@ -205,6 +209,60 @@ def test_an_fte_fraction_is_only_an_effort():
     """'0.100 FTE' is 10% effort, not an amount of 10."""
     assert _borrowed(["Grant A, Effort 0.100 FTE", "Grant B, award $10"],
                      {0: [{"total_funding": "$10"}]}) == {0: ["total_funding"]}
+
+
+@pytest.mark.parametrize(("own_text", "value"), [
+    ("Course, March 2019-21: Meeting A; Meeting B; Meeting C", "2020"),   # KYRYIJ 739 shape
+    ("Course 2019-2021", "2020"),
+    ("Course 2019 \u2013 21", "2020"),
+    ("Course 2004-6", "2005"),
+    ("Course 2001-2011", "2010"),                       # a span of ten years
+    ("Course, 2019-21", "2020-03"),
+])
+def test_a_year_inside_a_range_the_entry_writes_is_its_own(own_text, value):
+    """#2248: an entry written over a range of years gives each of its
+    records a year inside it, so another entry stating that year does not
+    make the record borrowed."""
+    assert _borrowed([own_text, "Other course 2005 2010 2020"], {0: [{"date": value}]}) == {}
+
+
+@pytest.mark.parametrize(("own_text", "field", "value"), [
+    ("Chair, 2003-2006", "end_date", "2004"),           # a range's end is written, not inside it
+    ("Chair, 2003-2006", "start_date", "2005"),
+    ("Talk 2010-12-15", "date", "2011"),                # a date's month and day, not a range
+    ("Talk 2015-12/31/2020", "date", "2013"),
+    ("Talk 2015-12/31/2020", "date", "2014"),
+    ("Course 2001-2012", "date", "2005"),               # wider than ten years
+    ("Course 2019-2017", "date", "2018"),               # ends before it starts
+    ("Course 1998-02", "date", "1999"),                 # no century roll-over
+    ("Ref 12019-21", "date", "2020"),                   # the start is not a year of its own
+])
+def test_a_year_is_not_read_into_a_range_that_does_not_hold_it(own_text, field, value):
+    assert _borrowed([own_text, "Other 1999 2004 2005 2011 2013 2014 2018 2020"],
+                     {0: [{field: value}]}) == {0: [field]}
+
+
+def test_a_record_dated_inside_its_entrys_range_is_kept():
+    """#2248 (KYRYIJ 739): three meetings over "2019-21", the middle one in
+    2020, which another entry of the group also states; it was dropped as
+    that entry's record."""
+    texts = ["Course, March 2019-21\tMeeting 8th\tMeeting 9th\tMeeting 10th",
+             "Other course 2018-20\tMeeting 2018\tMeeting 2019\tMeeting 2020"]
+    records = [{"institution": "Meeting 8th", "date": "2019-03"},
+               {"institution": "Meeting 9th", "date": "2020"},
+               {"institution": "Meeting 10th", "date": "2021"}]
+
+    result = ground_group(texts, {0: records})
+
+    assert result.items[0] == records
+    assert result.dropped_records == {}
+    assert result.borrowed_fields == {}
+
+
+def test_another_entrys_range_does_not_hold_the_years_inside_it():
+    """Another entry's text is read strictly: its "2019-21" states 2019 and
+    2021, not 2020."""
+    assert _borrowed(["Course, no dates", "Other course 2019-21"], {0: [{"date": "2020"}]}) == {}
 
 
 def test_another_entrys_text_is_read_strictly():
