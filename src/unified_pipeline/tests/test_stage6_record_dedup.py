@@ -936,3 +936,46 @@ def test_training_records_naming_different_roles_stay(roles, kept) -> None:
     first["extracted_fields"]["role"], second["extracted_fields"]["role"] = roles
     grouped, _, _ = _run([first, second])
     assert _indexes(grouped) == kept
+
+
+# Unit E: the CV's title renders, but dedup across lists still reads PubMed's.
+
+def _enriched_article(code: str, idx: int, cv_title: str,
+                      pubmed_title: str = "Widget flux in quenby cells.") -> dict:
+    entry = _entry(code, idx, f"Quenby A. {cv_title}. J Widget Res. 2031;12:E2.", title=cv_title,
+                   authors="Quenby A", journal="J Widget Res", year="2031", pmid="31234567")
+    entry["enrichment_status"] = "enriched"
+    entry["enrichment_data"] = {"pubmed_title": pubmed_title}
+    return entry
+
+
+@pytest.mark.parametrize("numbered", [0, 1])
+def test_two_lists_read_part_numbers_off_the_pubmed_title(numbered: int) -> None:
+    """Only one CV title numbers a part and PubMed's names none: one paper,
+    whichever copy it is (a title naming no part says nothing about it)."""
+    title = "Widget care across seven northern toy ages in winter clinics"
+    titles = [title, title]
+    titles[numbered] += ", part I"
+    grouped, _, _ = _run([_enriched_article("S1", 1, titles[0], title + "."),
+                          _enriched_article("S2", 2, titles[1], title + ".")])
+    assert len(_indexes(grouped)) == 1
+
+
+@pytest.mark.parametrize("untitled_code", ["S1", "S2"])
+def test_two_lists_pair_a_copy_titled_only_by_pubmed(untitled_code: str) -> None:
+    """A copy whose line prints no title or identifier renders none, but
+    PubMed's title still names it for dedup, in either list."""
+    titled_code = "S2" if untitled_code == "S1" else "S1"
+    grouped, _, _ = _run([_enriched_article(titled_code, 1, "Widget flux in quenby cells"),
+                          _enriched_article(untitled_code, 2, "")])
+    assert len(_indexes(grouped)) == 1
+
+
+def test_a_year_only_the_cv_title_prints_keeps_both_copies() -> None:
+    """Unit E: the row prints the CV's own title, so a year inside it is a
+    date the row prints and its PubMed-titled twin does not; dropping the
+    copy would lose it (`_drops_a_printed_date`). Dev printed PubMed's title
+    and dropped it."""
+    grouped, _, _ = _run([_enriched_article("S1", 1, "Widget flux in quenby cells"),
+                          _enriched_article("S3", 2, "Widget flux in quenby cells, 2029")])
+    assert _indexes(grouped) == [1, 2]

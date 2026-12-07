@@ -46,10 +46,11 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, NamedTuple, TypedDict
 
+from unified_pipeline.core.text_norm import is_placeholder_title
 from unified_pipeline.stage3b.io import GROUP_YEAR_KEY
 
 from ..parsing.dates import _MONTH_NAME_TO_NUM, _parse_date_components
-from .authors import _normalize_author_names, carry_cv_suffixes
+from .authors import _GROUP_AUTHOR_RE, _normalize_author_names, carry_cv_suffixes
 from .citation_matching import (
     _append_missing_stage5d_values,
     _complete_stage5d_trailer,
@@ -115,7 +116,10 @@ class PublicationFields(TypedDict, total=False):
 
 
 class PubMedEnrichment(TypedDict, total=False):
-    """The `enrichment_data` keys that outrank their extracted counterparts.
+    """The `enrichment_data` keys read here. All but the title and the three
+    identifiers outrank their extracted counterparts; the title is the CV's
+    unless broken, and the identifiers say whether the line names the record
+    (`_resolved_title`).
 
     Stage 5 writes these from PubMed (`stage_5_pubmed_enrichment.py:655`);
     an entry PubMed could not match carries none of them, which is why the
@@ -127,6 +131,9 @@ class PubMedEnrichment(TypedDict, total=False):
     pubmed_volume: str
     pubmed_issue: str
     pubmed_pages: str
+    pubmed_pmid: str
+    pubmed_pmcid: str
+    pubmed_doi: str
 
 
 class WrittenDate(NamedTuple):
@@ -167,6 +174,10 @@ class ResolvedPublication:
     """
     authors: str = ''
     title: str = ''
+    #: The title dedup compares copies by: PubMed's when there is one, so two
+    #: copies of one paper the CV words differently still meet. `title` is the
+    #: rendered one, and the CV's wording wins there (Unit E).
+    identity_title: str = ''
     journal: str = ''
     book_title: str = ''
     editors: str = ''
@@ -532,6 +543,141 @@ def _chapter_series(fields: dict, enrichment: dict) -> str:
     return series if _same_work(_text(enrichment.get('pubmed_title')), cv_title) else ''
 
 
+def _id_in_line(enrichment: dict, source_text: str) -> bool:
+    """Whether the CV's own line names the record's PMID, PMCID or DOI.
+
+    Read from the line, not from `extracted_fields`: stage 5 writes the
+    record's `pmid` and `doi` back into the fields of every accepted entry.
+    Each must stand as a whole token: a PMID glued to its label
+    ("PMID23529896", 10 farm lines) counts, the same digits inside a longer
+    number or anywhere in a DOI ("10.5555/abc-12345678") do not, nor does a
+    DOI inside a longer one ("10.1002/jmri.25419(2)")."""
+    without_dois = _ANY_DOI_RE.sub(' ', source_text)
+    for key in ('pubmed_pmid', 'pubmed_pmcid'):
+        value = _scalar_text(enrichment.get(key))
+        if value and _id_token_re(value).search(without_dois):
+            return True
+    doi = _scalar_text(enrichment.get('pubmed_doi'))
+    return bool(doi) and _doi_token_re(doi).search(source_text) is not None
+
+
+#: Any DOI in a line, to its next space: blanked before a PMID is looked for.
+_ANY_DOI_RE = re.compile(r'10\.\d+/\S+')
+
+
+def _id_token_re(value: str) -> re.Pattern[str]:
+    """`value` as a whole token, or straight after a "PMID"/"PMCID" label;
+    not inside a DOI ("10.1002/12345678.x")."""
+    return re.compile(rf'(?:(?<![\w./])|(?<=pmid)|(?<=pmcid)){re.escape(value)}(?!\w|\.\w)',
+                      re.IGNORECASE)
+
+
+#: How many of a title's last words must run straight into the line's mark.
+_MARK_TAIL_WORDS = 4
+#: Curly quotes as straight ones: stage 4 writes either for the line's.
+_STRAIGHT_QUOTES = str.maketrans('\u2018\u2019\u201c\u201d', "''\"\"")
+
+
+def _with_line_mark(title: str, source_text: str) -> str:
+    """`title` with the "?" or "!" the CV line puts straight after it, where
+    stage 4 dropped it: PubMed's title kept it, so taking the CV's title
+    would have cost 261 farm titles in 99 runs their question mark (#2069)."""
+    bare = title.rstrip().rstrip('.').rstrip()
+    if not bare:
+        return title
+    # The title's last words, not all of them: a PDF line break or hyphen
+    # earlier in the line would hide a whole-title match. They must occur
+    # once: a line that also quotes them ("Reply to: Should we screen?")
+    # does not say which occurrence is the title's.
+    words = r'\s+'.join(map(re.escape, bare.translate(_STRAIGHT_QUOTES).split()[-_MARK_TAIL_WORDS:]))
+    tail = rf'(?<!\w){words}(?!\w)'
+    line = source_text.translate(_STRAIGHT_QUOTES)
+    if len(re.findall(tail, line, re.IGNORECASE)) != 1:
+        return title
+    mark = re.search(rf'{tail}\s*([?!])', line, re.IGNORECASE)
+    return bare + mark.group(1) if mark else title
+
+
+#: The group-credit sentence old MEDLINE records end a title with ("...
+#: disability. Copolymer 1 Multiple Sclerosis Study Group."), after a
+#: ".", "?" or "!". Not after an initial's period ("N.I.H. Study Group"):
+#: that would print part of the group's name.
+_TRAILING_SENTENCE_RE = re.compile(r'(?<!\b[A-Z])[.?!]\s+([^.?!]+?)\.?\s*$')
+
+
+def _with_group_credit(title: str, pubmed_title: str, source_text: str) -> str:
+    """`title` with the group credit PubMed's title ends with, where the CV
+    line names that group and the title does not (Paul, 2026-12-07).
+
+    Until Unit E PubMed's title rendered, so its group sentence printed and
+    credited the group the CV names in its byline ("and the TIMI Research
+    Group"), which stage 4 misreads (#1661). Without it 8 farm citations
+    lost the credit, 2 of them the only credit the owner had. A group the
+    line never names stays out: it is not the CV's."""
+    sentence = _TRAILING_SENTENCE_RE.search(pubmed_title)
+    if not sentence or not _GROUP_AUTHOR_RE.search(sentence.group(1)):
+        return title
+    group = _title_words(sentence.group(1))
+    if (f' {group} ' not in f' {_title_words(source_text)} '
+            or f' {group} ' in f' {_title_words(title)} '):
+        return title
+    stem = title.rstrip()
+    return f"{stem}{'' if stem.endswith(('.', '?', '!')) else '.'} {sentence.group(1)}."
+
+
+def _doi_token_re(doi: str) -> re.Pattern[str]:
+    """`doi` as a whole token: nothing runs on before it, and after it only
+    closing punctuation and a space or the line's end, so a longer DOI that
+    starts with it ("...25419(2)", "...25419;2-3") is not it."""
+    return re.compile(rf'(?<![\w.]){re.escape(doi)}(?=[.,;:)\]]*(?:\s|$))', re.IGNORECASE)
+
+
+def _resolved_title(fields: dict, enrichment: dict, source_text: str) -> str:
+    """The title a citation renders: the CV's, unless it is clearly broken.
+
+    Unit E (owner decision, 2026-12-04): the CV's wording wins. Until then
+    PubMed's title always won, so 2,493 of the farm's 14,902 accepted
+    records rendered a title the CV never wrote -- 943 of them differing
+    in substance, and 42 of the hand-labelled ones a different paper.
+
+    PubMed's title is used only when the line names the record's PMID,
+    PMCID or DOI and stage 4's title is clearly broken. Broken is:
+    - no title at all (a line that is only a citation tail and a PMCID,
+      `CKDDEG`); 11 farm records. A blank title is none, and so, on an
+      entry with a PubMed record, is a bracketed placeholder stage 4 wrote
+      for a title the line lacks (#446; 0 farm records, but PubMed's title
+      used to hide one): the chapter title, if any, renders instead. An
+      entry with no record renders as it did;
+    - a cut-down of PubMed's title, which the line carries word for word:
+      stage 4 dropped a subtitle or a trailing "Case report." (`CQXGKG`,
+      `NHM`); 6 farm records, 3 with an identifier in the line.
+    That second rule renders the CV's own words. A stage-4 title the line
+    does not carry, beside a PubMed title it does, occurs once on the farm
+    (UVZNIC, where stage 4 un-glued words the line runs together), so
+    nothing else counts as broken.
+
+    An entry with no PubMed record renders exactly as before."""
+    titles = (_text(fields.get('title')), _text(fields.get('chapter_title')))
+    pubmed_title = _text(enrichment.get('pubmed_title'))
+    if not pubmed_title:
+        return titles[0] or titles[1]
+    # A title with no word in it (".") is none.
+    cv_title = _with_line_mark(next((title for title in titles if _TITLE_WORD_RE.search(title)
+                                     and not is_placeholder_title(title, source_text)), ''),
+                               source_text)
+    if not _id_in_line(enrichment, source_text):
+        return _with_group_credit(cv_title, pubmed_title, source_text) if cv_title else ''
+    if not cv_title:
+        return pubmed_title
+    cv, pubmed = _title_words(cv_title), _title_words(pubmed_title)
+    line = f' {_title_words(source_text)} '
+    # The CV's title appears once, inside PubMed's: a line that also quotes
+    # another paper's longer title ("Comment on: ...") is not a cut-down.
+    cut_down = (cv != pubmed and f' {cv} ' in f' {pubmed} '
+                and f' {pubmed} ' in line and line.count(f' {cv} ') == 1)
+    return pubmed_title if cut_down else _with_group_credit(cv_title, pubmed_title, source_text)
+
+
 def resolve_publication(entry: dict[str, Any]) -> ResolvedPublication:
     """Read one raw bibliography entry and return the record a renderer prints.
 
@@ -563,7 +709,8 @@ def resolve_publication(entry: dict[str, Any]) -> ResolvedPublication:
     single explicit null would raise `AttributeError` out of the first `.get`
     on the web path, which has no handler.
 
-    Precedence: a PubMed value outranks the extracted one, and absent, `None`
+    Precedence: a PubMed value outranks the extracted one (except the title,
+    where the CV's wins: `_resolved_title`), and absent, `None`
     and `''` all fall through to the extracted value -- an empty enrichment
     field is what stage 5 writes when PubMed had no such field, not an
     instruction to render nothing. `''` is the live one of those three: the
@@ -621,12 +768,12 @@ def resolve_publication(entry: dict[str, Any]) -> ResolvedPublication:
         # citation branch above, so this fall-through cannot double-render:
         # `chapter_title` is read only when there is no title to render.
         #
-        # 53 lost it; 49 change. The four that do not: one carries
-        # `chapter_title: null`, and three already had a PubMed title, which
-        # outranks both extracted names and always did.
-        title=(_text(enrichment.get('pubmed_title'))
-               or _text(fields.get('title'))
-               or _text(fields.get('chapter_title'))),
+        # 53 lost it; 49 change. The CV's title outranks PubMed's (Unit E):
+        # see `_resolved_title`.
+        title=_resolved_title(fields, enrichment, source_text),
+        identity_title=(_text(enrichment.get('pubmed_title'))
+                        or _text(fields.get('title'))
+                        or _text(fields.get('chapter_title'))),
         journal=_text(enrichment.get('pubmed_journal')) or _text(fields.get('journal')),
         book_title=_text(fields.get('book_title')),
         series=_chapter_series(fields, enrichment),

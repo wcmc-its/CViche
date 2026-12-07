@@ -256,15 +256,15 @@ Lints, ranked by the severity of the failure class they catch:
 14r. pubmed_title_truncated a PubMed title stage 5 accepted that ends with no
                           terminal punctuation: read with `.text` before
                           #1358, it stopped at the first inline element (an
-                          italic gene name, a superscript), and stage 6
-                          renders the cut title in place of the CV's
-                          (EBYSBC E19: QNZADH-02, AKPQEB-01). WARN, one per
+                          italic gene name, a superscript), where stage 6
+                          renders it, i.e. the CV's title is broken (Unit E;
+                          EBYSBC E19: QNZADH-02, AKPQEB-01). WARN, one per
                           citation
 14s. enrichment_pubtype_mismatch an accepted PubMed record that is a notice
                           about a paper (Published Erratum, a retraction, an
                           expression of concern, or a title opening
                           "Correction:") where the CV lists the paper itself,
-                          so the citation renders the notice (EBYSBC E19:
+                          so the citation renders the notice's authors and venue (EBYSBC E19:
                           QNZADH-01). WARN, one per citation
 14r. section_consistency  a stage-3b code that contradicts the entry's own
                           heading, text or siblings: intern and resident rows

@@ -2427,14 +2427,20 @@ def test_enrichment_failures_missing_artifact_info_skip(tmp_path):
 
 
 def _accepted(idx, pubmed_title, cv_title="A synthetic study of tidal sediment cores",
-              pubtypes=("Journal Article",), status="enriched", text=None):
+              pubtypes=("Journal Article",), status="enriched", text=None, pmid=""):
     """A stage-5 entry stage 5 accepted from PubMed; every value is invented."""
     return {"element_idx_start": idx, "taxonomy_code": "S1",
             "text": text or f"Vandermeer Q. {cv_title}. J Synth Geol. 2031;4:1-9.",
             "enrichment_status": status, "enrichment_source": "pmid",
             "extracted_fields": {"title": cv_title},
-            "enrichment_data": {"pubmed_title": pubmed_title,
+            "enrichment_data": {"pubmed_title": pubmed_title, "pubmed_pmid": pmid,
                                 "publication_types": list(pubtypes)}}
+
+
+#: An untitled CV line that names the record's PMID: stage 6 renders PubMed's
+#: title there (Unit E), so the truncated-title lint has something to judge.
+_UNTITLED_WITH_PMID = {"cv_title": "", "text": "Vandermeer Q. J Synth Geol. 2031. PMID 999",
+                       "pmid": "999"}
 
 
 @pytest.mark.parametrize("title", [
@@ -2443,7 +2449,9 @@ def _accepted(idx, pubmed_title, cv_title="A synthetic study of tidal sediment c
     "Coastal cores of the (CoRE",       # cut inside a parenthesis
 ])
 def test_pubmed_title_truncated_warns_on_a_title_cut_mid_phrase(title):
-    findings = lint_pubmed_title_truncated({"entries": [_accepted(264, title)]})
+    """An untitled line that names the PMID: stage 6 renders PubMed's title."""
+    findings = lint_pubmed_title_truncated(
+        {"entries": [_accepted(264, title, **_UNTITLED_WITH_PMID)]})
     assert [(f["lint"], f["severity"]) for f in findings] == [("pubmed_title_truncated", "WARN")]
     assert findings[0]["message"].startswith("entry 264 (S1): ")
 
@@ -2470,6 +2478,13 @@ def test_pubmed_title_truncated_skips_records_stage_6_does_not_render_from_pubme
     entries = [_accepted(1, ""), _accepted(2, "Sediment transport in ", status="title_check_failed"),
                {"element_idx_start": 3, "text": "no enrichment at all"}]
     assert lint_pubmed_title_truncated({"entries": entries}) == []
+
+
+def test_pubmed_title_truncated_quiet_when_the_cv_title_renders():
+    """Unit E: the CV's own title renders, so PubMed's cut one never prints."""
+    entry = _accepted(264, "Sediment transport in ", text="Vandermeer Q. A synthetic study of "
+                      "tidal sediment cores. J Synth Geol. 2031. PMID 999", pmid="999")
+    assert lint_pubmed_title_truncated({"entries": [entry]}) == []
 
 
 def test_pubmed_title_truncated_does_not_judge_a_shorter_published_title():
@@ -2543,7 +2558,7 @@ def test_enrichment_lints_skip_an_accepted_entry_with_malformed_enrichment_data(
 def test_enrichment_lints_tolerate_non_dict_extracted_fields():
     """A truthy non-dict `extracted_fields` (a list) is read as no CV title,
     not dereferenced: both lints still report the record."""
-    cut = _accepted(11, "Sediment transport in ")
+    cut = _accepted(11, "Sediment transport in ", **_UNTITLED_WITH_PMID)
     notice = _accepted(12, "A synthetic study of tidal cores.", pubtypes=("Published Erratum",),
                        text="Vandermeer Q. Tidal cores. J Synth Geol. 2031;4:10.")
     for entry in (cut, notice):
@@ -2577,7 +2592,7 @@ def test_enrichment_lints_run_from_the_stage_5_artifact(tmp_path):
     root = _build_clean_run(tmp_path)
     path = next((root / "stage_5_enrichment").glob("*.json"))
     payload = json.loads(path.read_text())
-    payload["entries"] = [_accepted(264, "Sediment transport in "),
+    payload["entries"] = [_accepted(264, "Sediment transport in ", **_UNTITLED_WITH_PMID),
                           _accepted(257, "Correction: tidal cores.", pubtypes=("Published Erratum",))]
     path.write_text(json.dumps(payload))
     lints = [f["lint"] for f in run_doctor(root, _UID)["findings"]
