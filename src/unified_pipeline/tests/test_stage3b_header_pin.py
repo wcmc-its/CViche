@@ -494,6 +494,7 @@ def test_leaf_code_ignores_a_disagreeing_parent():
     ("2031, 2033 Example Foundation Investigator Award", ("SERVICE", "IV. STUDY SECTION SERVICE")),
     ("2031 External Referee, Example Research Council", ("SERVICE", "Study Sections")),
     ("2031 Example Foundation Pilot Awards", ("SERVICE", "Review Panels")),
+    ("2031 Example Foundation Pilot Award", ("SERVICE", "Review Panel")),
 ])
 def test_grant_review_rows_under_a_q3_sub_heading_become_q3(text, hierarchy):
     (out,), n = apply_header_pin([_row("Q2", text, hierarchy=hierarchy)], GRANT_CTX)
@@ -510,6 +511,8 @@ def test_grant_review_rows_under_a_q3_sub_heading_become_q3(text, hierarchy):
     ("2031 Member, Example Study Section Advisory Committee", ("SERVICE", "Study Sections")),
     ("2031 Member, Example Foundation Board", ("SERVICE", "Review Panels")),
     ("2031 Example Investigator Award", ("SERVICE", "Study design")),
+    # "study" glued to a word before it is not a study-section heading
+    ("2031 Example Investigator Award", ("SERVICE", "Casestudy Sections")),
 ])
 def test_committee_rows_and_rows_with_no_review_evidence_stay_q2(text, hierarchy):
     entry = _row("Q2", text, hierarchy=hierarchy)
