@@ -12,6 +12,8 @@ Problem: LLM sometimes classifies invited conference talks as S8
 Rule: If a talk is explicitly "invited" at a conference, or is a
       keynote/plenary, or is at a federal/interagency event, it's R.
       Regular contributed talks and poster presentations are S8.
+      Exception: an authored abstract the CV files under its abstracts,
+      whose only cue is Keynote or Plenary, stays S8 (KYRYIJ-17).
 """
 
 import re
@@ -78,6 +80,26 @@ CONFERENCE_HIERARCHY_SIGNALS = [
 INVITED_PATTERNS_COMPILED = [re.compile(p, re.IGNORECASE) for p in INVITED_TALK_PATTERNS]
 S8_PATTERNS_COMPILED = [re.compile(p, re.IGNORECASE) for p in S8_PATTERNS]
 
+# KYRYIJ-17 (#2194 item 27): an abstract under "Selected Abstracts" that opens
+# with ten authors and says "Plenary Presentation" was flipped to R, though the
+# model had coded it S8 ("still an abstract-driven conference contribution").
+# A plenary or keynote slot names where an abstract was presented, not that the
+# owner was invited. So when the CV's own heading names abstracts, the line
+# carries an author list, and Keynote/Plenary is the only invited cue, the
+# model's S8 stands. Any other cue ("Invited Talk", "Grand Rounds") still flips.
+SESSION_ONLY_CUES = frozenset({r'\bKeynote\b', r'\bPlenary\b'})
+ABSTRACTS_HEADING = re.compile(r'\babstracts?\b', re.IGNORECASE)
+# One author: "Doe, J.A." / "Doe J." / "Doe JA," (the stage-3b header pin's
+# _AUTHOR_LIST shape; "Washington, D.C." is a place, removed first).
+BYLINE_AUTHOR = re.compile(
+    r"\b[A-Z][A-Za-z'\u2019-]+,?\s+(?:[A-Z]\.\s?){1,3}(?=[,;.\s*]|$)"
+    r"|\b[A-Z][A-Za-z'\u2019-]+\s+[A-Z]{1,3},"
+)
+PLACE_INITIALS = re.compile(r'\bD\.\s?C\.')
+ET_AL = re.compile(r'\bet\s+al\b', re.IGNORECASE)
+# Two names at least: one name-and-initials is as often a place ("<City> NY,").
+MIN_BYLINE_AUTHORS = 2
+
 
 def is_invited_talk(text: str) -> tuple[bool, str]:
     """Check if text indicates an invited talk."""
@@ -86,6 +108,30 @@ def is_invited_talk(text: str) -> tuple[bool, str]:
         if match:
             return True, match.group()
     return False, ""
+
+
+def matched_invited_cues(text: str) -> set[str]:
+    """The INVITED_TALK_PATTERNS that match anywhere in text."""
+    return {p.pattern for p in INVITED_PATTERNS_COMPILED if p.search(text)}
+
+
+def has_multi_author_byline(line: str) -> bool:
+    """Whether a line names two authors or more, or "et al"."""
+    names = BYLINE_AUTHOR.findall(PLACE_INITIALS.sub('', line))
+    return len(names) >= MIN_BYLINE_AUTHORS or bool(ET_AL.search(line))
+
+
+def is_abstract_at_session(text: str, hierarchy: list[str]) -> bool:
+    """An authored abstract filed under abstracts, whose only invited cue is
+    the session it was given in (Keynote/Plenary): the model's S8 stands."""
+    if not any(ABSTRACTS_HEADING.search(str(level)) for level in hierarchy):
+        return False
+    cues = matched_invited_cues(text)
+    if not cues <= SESSION_ONLY_CUES:
+        return False
+    cue_lines = [line for line in text.splitlines()
+                 if any(re.search(cue, line, re.IGNORECASE) for cue in cues)]
+    return all(has_multi_author_byline(line) for line in cue_lines)
 
 
 def is_contributed_abstract(text: str) -> bool:
@@ -115,6 +161,10 @@ def correct_invited_talk(entry: dict) -> dict:
 
     # Check if it's clearly a contributed abstract/poster (should stay S8)
     if is_contributed_abstract(text):
+        return entry  # Keep as S8
+
+    # An authored abstract given in a plenary/keynote session (KYRYIJ-17)
+    if is_abstract_at_session(text, entry.get('hierarchy') or []):
         return entry  # Keep as S8
 
     # Check if it's an invited talk
