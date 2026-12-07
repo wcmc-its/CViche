@@ -50,7 +50,7 @@ from unified_pipeline.core.text_norm import is_placeholder_title
 from unified_pipeline.stage3b.io import GROUP_YEAR_KEY
 
 from ..parsing.dates import _MONTH_NAME_TO_NUM, _parse_date_components
-from .authors import _normalize_author_names, carry_cv_suffixes
+from .authors import _GROUP_AUTHOR_RE, _normalize_author_names, carry_cv_suffixes
 from .citation_matching import (
     _append_missing_stage5d_values,
     _complete_stage5d_trailer,
@@ -549,14 +549,20 @@ def _id_in_line(enrichment: dict, source_text: str) -> bool:
     Read from the line, not from `extracted_fields`: stage 5 writes the
     record's `pmid` and `doi` back into the fields of every accepted entry.
     Each must stand as a whole token: a PMID glued to its label
-    ("PMID23529896", 9 farm lines) counts, the same digits inside a longer
-    number or a DOI ("10.123/...") do not, nor does a DOI inside a longer one."""
+    ("PMID23529896", 10 farm lines) counts, the same digits inside a longer
+    number or anywhere in a DOI ("10.5555/abc-12345678") do not, nor does a
+    DOI inside a longer one ("10.1002/jmri.25419(2)")."""
+    without_dois = _ANY_DOI_RE.sub(' ', source_text)
     for key in ('pubmed_pmid', 'pubmed_pmcid'):
         value = _scalar_text(enrichment.get(key))
-        if value and _id_token_re(value).search(source_text):
+        if value and _id_token_re(value).search(without_dois):
             return True
     doi = _scalar_text(enrichment.get('pubmed_doi'))
     return bool(doi) and _doi_token_re(doi).search(source_text) is not None
+
+
+#: Any DOI in a line, to its next space: blanked before a PMID is looked for.
+_ANY_DOI_RE = re.compile(r'10\.\d+/\S+')
 
 
 def _id_token_re(value: str) -> re.Pattern[str]:
@@ -580,16 +586,48 @@ def _with_line_mark(title: str, source_text: str) -> str:
     if not bare:
         return title
     # The title's last words, not all of them: a PDF line break or hyphen
-    # earlier in the line would hide a whole-title match.
+    # earlier in the line would hide a whole-title match. They must occur
+    # once: a line that also quotes them ("Reply to: Should we screen?")
+    # does not say which occurrence is the title's.
     words = r'\s+'.join(map(re.escape, bare.translate(_STRAIGHT_QUOTES).split()[-_MARK_TAIL_WORDS:]))
-    mark = re.search(rf'(?<!\w){words}\s*([?!])', source_text.translate(_STRAIGHT_QUOTES),
-                     re.IGNORECASE)
+    tail = rf'(?<!\w){words}(?!\w)'
+    line = source_text.translate(_STRAIGHT_QUOTES)
+    if len(re.findall(tail, line, re.IGNORECASE)) != 1:
+        return title
+    mark = re.search(rf'{tail}\s*([?!])', line, re.IGNORECASE)
     return bare + mark.group(1) if mark else title
 
 
+#: The group-credit sentence old MEDLINE records end a title with ("...
+#: disability. Copolymer 1 Multiple Sclerosis Study Group.").
+_TRAILING_SENTENCE_RE = re.compile(r'\.\s+([^.]+?)\.?\s*$')
+
+
+def _with_group_credit(title: str, pubmed_title: str, source_text: str) -> str:
+    """`title` with the group credit PubMed's title ends with, where the CV
+    line names that group and the title does not (Paul, 2026-12-07).
+
+    Until Unit E PubMed's title rendered, so its group sentence printed and
+    credited the group the CV names in its byline ("and the TIMI Research
+    Group"), which stage 4 misreads (#1661). Without it 8 farm citations
+    lost the credit, 2 of them the only credit the owner had. A group the
+    line never names stays out: it is not the CV's."""
+    sentence = _TRAILING_SENTENCE_RE.search(pubmed_title)
+    if not sentence or not _GROUP_AUTHOR_RE.search(sentence.group(1)):
+        return title
+    group = _title_words(sentence.group(1))
+    if (f' {group} ' not in f' {_title_words(source_text)} '
+            or f' {group} ' in f' {_title_words(title)} '):
+        return title
+    stem = title.rstrip()
+    return f"{stem}{'' if stem.endswith(('.', '?', '!')) else '.'} {sentence.group(1)}."
+
+
 def _doi_token_re(doi: str) -> re.Pattern[str]:
-    """`doi` as a whole token: no DOI character runs on before or after it."""
-    return re.compile(rf'(?<![\w.]){re.escape(doi)}(?![\w/-]|\.\w)', re.IGNORECASE)
+    """`doi` as a whole token: nothing runs on before it, and after it only
+    closing punctuation and a space or the line's end, so a longer DOI that
+    starts with it ("...25419(2)", "...25419;2-3") is not it."""
+    return re.compile(rf'(?<![\w.]){re.escape(doi)}(?=[.,;:)\]]*(?:\s|$))', re.IGNORECASE)
 
 
 def _resolved_title(fields: dict, enrichment: dict, source_text: str) -> str:
@@ -621,11 +659,12 @@ def _resolved_title(fields: dict, enrichment: dict, source_text: str) -> str:
     pubmed_title = _text(enrichment.get('pubmed_title'))
     if not pubmed_title:
         return titles[0] or titles[1]
-    cv_title = _with_line_mark(next((title for title in titles if title.strip()
+    # A title with no word in it (".") is none.
+    cv_title = _with_line_mark(next((title for title in titles if _TITLE_WORD_RE.search(title)
                                      and not is_placeholder_title(title, source_text)), ''),
                                source_text)
     if not _id_in_line(enrichment, source_text):
-        return cv_title
+        return _with_group_credit(cv_title, pubmed_title, source_text) if cv_title else ''
     if not cv_title:
         return pubmed_title
     cv, pubmed = _title_words(cv_title), _title_words(pubmed_title)
@@ -634,7 +673,7 @@ def _resolved_title(fields: dict, enrichment: dict, source_text: str) -> str:
     # another paper's longer title ("Comment on: ...") is not a cut-down.
     cut_down = (cv != pubmed and f' {cv} ' in f' {pubmed} '
                 and f' {pubmed} ' in line and line.count(f' {cv} ') == 1)
-    return pubmed_title if cut_down else cv_title
+    return pubmed_title if cut_down else _with_group_credit(cv_title, pubmed_title, source_text)
 
 
 def resolve_publication(entry: dict[str, Any]) -> ResolvedPublication:

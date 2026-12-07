@@ -165,7 +165,7 @@ def lint_pubmed_title_truncated(stage5e: dict) -> list[dict]:
         title = str(data.get("pubmed_title") or "").rstrip()
         if not title or title[-1] in TITLE_TERMINAL_CHARS:
             continue
-        if resolve_publication(entry).title != data.get("pubmed_title"):
+        if resolve_publication(entry).title.rstrip() != title:
             continue
         findings.append(_finding(
             "pubmed_title_truncated", "WARN",
