@@ -58,9 +58,10 @@ can give to no entry (#1417) and so stamps on the group instead.
 stamp for a record stage 4's grounding removed as another entry's
 (`STAGE4_FOREIGN_RECORDS_KEY`). The stamp holds only a count, so this reads
 the entry: a year inside a range the entry writes ("2019-21", "2003, 06-08")
-that no kept record holds is the year of the record that was dropped. The
-range reader here is its own, wider than grounding's, so a range shape
-grounding does not read is the case it still reports.
+that no kept record holds, while kept records hold both its ends, is the
+year of the record that was dropped. The range reader here is its own,
+wider than grounding's, so a range shape grounding does not read is the case
+it still reports; a page range, a day range or an identifier is not read.
 
 `lint_stage_failure_recorded` (#1174) reports what `lint_pipeline_errors`
 cannot: a stage the driver recorded as failed in the stage-error record
@@ -83,6 +84,7 @@ exported before.
 
 import re
 from collections.abc import Iterator, Mapping
+from datetime import date
 
 from unified_pipeline.llm_provenance import (
     STAGE4_5_CALL_FAILURES_KEY,
@@ -110,10 +112,10 @@ from unified_pipeline.stage_errors import CallFailure, StageError
 
 from ..shared import _finding
 
-#: own_range_record_dropped's severity: WARN, its one fire on the unitA farm's
-#: 454 runs a real loss (ORD-1 in doctor/PRECISION.md), and how much of the
-#: entry's text its evidence quotes.
-_OWN_RANGE_RECORD_DROPPED_SEVERITY = "WARN"
+#: own_range_record_dropped's severity: INFO, since it fires on 2 entries in
+#: all of ~/cviche-local (both real), too few to earn a WARN (ORD-1 in
+#: doctor/PRECISION.md), and how much of the entry's text its evidence quotes.
+_OWN_RANGE_RECORD_DROPPED_SEVERITY = "INFO"
 _OWN_RANGE_EVIDENCE_CHARS = 120
 
 #: The stage id the drivers record for the research-summary stage.
@@ -301,22 +303,31 @@ def lint_stage4_unplaced_items(stage_4: dict) -> list[dict]:
 # (KYRYIJ-05, #2248).
 
 #: A range the entry writes with its start in full: "2019-2021", "2019-21",
-#: "2019 to 2021". Not a run of an identifier ("#2012-2016", "12:2003-08").
-#: A short end must be past the start's own two digits ("2019-03" is a month).
+#: "2019 to 2021". Not a run of an identifier ("#2012-2016", "12:2003-08",
+#: "CA2012-15", "212-2015-2018"). A short end must be past the start's own
+#: two digits ("2019-03" is a month).
 _OWN_RANGE_RE = re.compile(
-    r"(?<![\d#:/])(?P<start>(?:19|20)\d\d)\s*(?:[-\u2013\u2014]|\bto\b|\bthrough\b)\s*"
+    r"(?<![\w#:/\u2013-])(?P<start>(?:19|20)\d\d)\s*(?:[-\u2013\u2014]|\bto\b|\bthrough\b)\s*"
     r"(?P<end>(?:19|20)\d\d|\d\d)(?![\d/])", re.IGNORECASE)
+#: What a page range opens with ("pp. 2003-2008"), read just before a range.
+_PAGE_LEAD_RE = re.compile(r"\b(?:pp?|pages?)\.?\s*$", re.IGNORECASE)
 #: A further range of a list whose century the CV leaves out, after a comma
 #: or semicolon: "2003, 06-08" (NJHLUR 95). Its century is the last full year
-#: written before it.
+#: written before it, and it must start after that year ("2015, 10-12 June"
+#: is days).
 _LISTED_SHORT_RANGE_RE = re.compile(
     r"[,;]\s*(?P<start>\d\d)\s*[-\u2013\u2014]\s*(?P<end>\d\d)(?![\d/])")
 _FULL_YEAR_RE = re.compile(r"(?<!\d)(?:19|20)\d\d(?!\d)")
 _CENTURY_DIGITS = 2
+#: How far past the current year a range may end and still be dates: a CV
+#: names next year's appointments, never one later ("2010; 45-49" is pages).
+_LATEST_YEAR_AHEAD = 1
 
 
 def _full_ranges(text: str) -> Iterator[tuple[int, int]]:
     for match in _OWN_RANGE_RE.finditer(text):
+        if _PAGE_LEAD_RE.search(text, 0, match.start()):
+            continue
         start, end = match["start"], match["end"]
         yield int(start), int(start[:-len(end)] + end) if len(end) < len(start) else int(end)
 
@@ -324,15 +335,24 @@ def _full_ranges(text: str) -> Iterator[tuple[int, int]]:
 def _listed_ranges(text: str) -> Iterator[tuple[int, int]]:
     for match in _LISTED_SHORT_RANGE_RE.finditer(text):
         years = _FULL_YEAR_RE.findall(text, 0, match.start())
-        if years:
-            century = years[-1][:_CENTURY_DIGITS]
-            yield int(century + match["start"]), int(century + match["end"])
+        if not years:
+            continue
+        century = years[-1][:_CENTURY_DIGITS]
+        first = int(century + match["start"])
+        if first > int(years[-1]):
+            yield first, int(century + match["end"])
 
 
-def _range_interior(text: str) -> set[int]:
-    """The years strictly inside each range `text` writes."""
-    return {year for first, last in (*_full_ranges(text), *_listed_ranges(text))
-            for year in range(first + 1, last)}
+def _dropped_years(text: str, kept: set[int], latest: int) -> list[int]:
+    """The years strictly inside a range `text` writes that `kept` lacks, for
+    a range that reads as dates: it ends no later than `latest`, and kept
+    records hold both its first and its last year. A range whose ends no
+    record holds is pages, days or an identifier, not the entry's records."""
+    missing: set[int] = set()
+    for first, last in (*_full_ranges(text), *_listed_ranges(text)):
+        if last <= latest and first in kept and last in kept:
+            missing.update(set(range(first + 1, last)) - kept)
+    return sorted(missing)
 
 
 def _strings_of(value: object) -> Iterator[str]:
@@ -348,10 +368,12 @@ def _strings_of(value: object) -> Iterator[str]:
 
 def _kept_years(fields: Mapping[str, object]) -> set[int]:
     """The years the entry's kept records stand for: each record's years
-    and every year between its first and its last (a start and an end date)."""
+    and every year between its first and its last (a start and an end date).
+    Nothing for an entry with no record list: one record spans every year
+    between its own ends, so it holds every year inside a range it ends."""
     records = fields.get(STAGE4_RECORDS_KEY)
     if not isinstance(records, list):
-        records = [fields]
+        return set()
     held: set[int] = set()
     for record in records:
         years = [int(year) for text in _strings_of(record) for year in _FULL_YEAR_RE.findall(text)]
@@ -360,21 +382,25 @@ def _kept_years(fields: Mapping[str, object]) -> set[int]:
     return held
 
 
-def lint_own_range_record_dropped(stage_4: dict) -> list[dict]:
+def lint_own_range_record_dropped(stage_4: dict, current_year: int | None = None) -> list[dict]:
     """A record stage 4's grounding dropped as another entry's
     (`STAGE4_FOREIGN_RECORDS_KEY`) when a year inside a range the entry
     itself writes is held by none of its kept records (KYRYIJ-05, #2248:
     "March 2019-21" over three meetings kept 2019 and 2021, and lost 2020
     because an abstract entry also states 2020). The stamp counts the
     dropped records but does not keep them, so the missing interior year is
-    the evidence that one was the entry's own. One WARN finding per entry."""
+    the evidence that one was the entry's own. A range ending after next
+    year is not dates; `current_year` defaults to this year (§7.4: tests
+    pass it). One INFO finding per entry."""
+    year = current_year if current_year is not None else date.today().year
+    latest = year + _LATEST_YEAR_AHEAD
     findings = []
     for entry in stage_4.get("entries") or []:
         dropped = entry.get(STAGE4_FOREIGN_RECORDS_KEY)
-        if not isinstance(dropped, int) or dropped <= 0:
+        if isinstance(dropped, bool) or not isinstance(dropped, int) or dropped <= 0:
             continue
         fields = entry.get("extracted_fields") or {}
-        missing = sorted(_range_interior(str(entry.get("text") or "")) - _kept_years(fields))
+        missing = _dropped_years(str(entry.get("text") or ""), _kept_years(fields), latest)
         if not missing:
             continue
         findings.append(_finding(

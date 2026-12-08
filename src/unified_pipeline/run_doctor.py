@@ -672,8 +672,10 @@ Lints, ranked by the severity of the failure class they catch:
                           year inside a range the entry itself writes is
                           held by no kept record (KYRYIJ-05, #2248: "2019-21"
                           lost its 2020 meeting). Reads the range itself,
-                          wider than grounding does ("2003, 06-08"). WARN.
-                          Reads stage 4
+                          wider than grounding does ("2003, 06-08"), when
+                          kept records hold both its ends and it ends no
+                          later than next year: a page or day range is not
+                          read. INFO. Reads stage 4
 
 Lints 14-17 (plus 5a, stage3b_fallback_ratio, above) are the quality-score
 HARD-FAIL gates and sit outside that ranking: they are the only ERROR-by-

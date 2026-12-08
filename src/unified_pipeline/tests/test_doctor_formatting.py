@@ -338,6 +338,25 @@ def test_repeated_or_empty_record_lines_are_not_separate_records():
     assert _merged(entry) == []
 
 
+def test_the_first_record_of_a_shared_line_stands_for_the_line():
+    # The two 2017 records share a line; the first one's room is in the text,
+    # so the line is read as shown, whatever the second one's room is.
+    records = [{"activity_title": "Example Rounds", "date": "2015"},
+               {"activity_title": "Example Rounds", "date": "2017", "location": "Springfield Hall"},
+               {"activity_title": "Example Rounds", "date": "2017", "location": "Shelbyville Room"}]
+    entry = _k(8, "Example Rounds 2015, 2017", {**records[0], "stage4_records": records},
+               "**2015, 2017** - Example Rounds (Springfield Hall)", code="K2")
+    assert not [f for f in _run(entry) if "record_unformatted" in f["message"]]
+    assert _merged(entry) == []
+
+
+def test_records_that_are_not_a_list_are_none():
+    for records in (5, "Example Rounds", None):
+        entry = _k(9, "2015 Example Rounds", {"activity_title": "Example Rounds", "stage4_records": records},
+                   "**2015** - Example Rounds")
+        assert _merged(entry) == []
+
+
 def test_an_entry_teaching_postcheck_reports_is_left_to_it():
     entry = _two_records("**2005-2012** - Example Case Leader")
     assert _run(entry) and _merged(entry) == []

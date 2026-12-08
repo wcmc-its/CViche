@@ -206,10 +206,6 @@ def lint_teaching_postcheck(stage_5d: dict) -> list[dict]:
     return findings
 
 
-# teaching_records_merged (KYRYIJ-04, #2247): the fields 5c and stage 6 add to an entry, which say nothing of a record.
-_ADDED_FIELDS = frozenset({_FORMATTED_TEXT_KEY, _FORMATTING_SOURCE_KEY})
-
-
 def _distinct_records(fields: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     """The entry's stage-4 records with a line of their own (`record_line`),
     the first of each line: a record that repeats another's line, or has
@@ -227,7 +223,7 @@ def _distinct_records(fields: Mapping[str, Any]) -> list[Mapping[str, Any]]:
 def _varying_values(records: list[Mapping[str, Any]]) -> list[list[str]]:
     """Per record, its strings under the keys whose values differ between
     the records: what tells that record apart from the others."""
-    keys = {key for record in records for key in record} - _ADDED_FIELDS
+    keys = {key for record in records for key in record}
     varying = [key for key in sorted(keys)
                if len({repr(record.get(key)) for record in records}) > 1]
     return [[text for key in varying for text in _strings(record.get(key))]

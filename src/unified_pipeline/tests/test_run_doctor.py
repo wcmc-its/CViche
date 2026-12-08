@@ -81,6 +81,7 @@ from unified_pipeline.run_doctor import (  # noqa: E402
     lint_no_output,
     lint_open_end_unsupported,
     lint_output_hygiene,
+    lint_own_range_record_dropped,
     lint_owner_attribution,
     lint_owner_contact_missing,
     lint_owner_missing_from_citation,
@@ -102,7 +103,6 @@ from unified_pipeline.run_doctor import (  # noqa: E402
     lint_stage2_unaccounted,
     lint_stage3b_fallback_ratio,
     lint_stage4_group_failures,
-    lint_own_range_record_dropped,
     lint_stage4_unplaced_items,
     lint_stage6_warnings,
     lint_stage_failure_recorded,
@@ -6241,7 +6241,7 @@ def test_stage4_unplaced_items_runs_from_the_registry(tmp_path):
     assert [f["lint"] for f in report["findings"]].count("stage4_unplaced_items") == 1
 
 
-# ------- KYRYIJ-05, #2248: own_range_record_dropped (WARN) --------------------
+# ------- KYRYIJ-05, #2248: own_range_record_dropped (INFO) --------------------
 #
 # Stage 4's grounding stamps the count of records it dropped as another
 # entry's; synthetic entries carry that stamp.
@@ -6266,7 +6266,7 @@ def test_own_range_record_dropped_names_the_year_no_kept_record_holds():
                             [{"institution": "Alpha Meeting", "date": "2019-03"},
                              {"institution": "Gamma Meeting", "date": "2021"}])
     (finding,) = _own_range(entry)
-    assert (finding["lint"], finding["severity"]) == ("own_range_record_dropped", "WARN")
+    assert (finding["lint"], finding["severity"]) == ("own_range_record_dropped", "INFO")
     assert finding["message"].startswith("entry 739 (K4): stage 4 dropped 1 record(s)")
     assert "no kept record holds 2020," in finding["message"]
 
@@ -6286,7 +6286,8 @@ def test_own_range_record_dropped_reads_to_and_through():
 
 
 def test_own_range_record_dropped_quiet_when_a_kept_record_spans_the_year():
-    spanning = _grounded_entry("2019-21 Example Course", [{"start_date": "2019", "end_date": "2021"}])
+    spanning = _grounded_entry("2019-21 Example Course", [{"start_date": "2019", "end_date": "2021"},
+                                                          {"institution": "Alpha Meeting"}])
     inside = _grounded_entry("2019-21 Example Course", [{"date": "2020"}, {"date": "2020"}])
     assert _own_range(spanning, inside) == []
 
@@ -6300,6 +6301,83 @@ def test_own_range_record_dropped_quiet_without_a_drop_or_an_own_range():
                       _grounded_entry("Example Award, 06-08", kept),
                       _grounded_entry("Example Hall, Room 2019-213", kept)) == []
     assert _own_range() == [] and lint_own_range_record_dropped({}) == []
+
+
+def test_own_range_record_dropped_takes_the_century_of_the_last_full_year():
+    # "1998, 2003, 06-08": the listed range is 2006-08, not 1906-08.
+    years = ("1998", "2003", "2006", "2008")
+    entry = _grounded_entry("1998, 2003, 06-08 Example Award", [{"date": year} for year in years])
+    (finding,) = _own_range(entry)
+    assert "no kept record holds 2007," in finding["message"]
+
+
+def test_own_range_record_dropped_reads_a_listed_range_after_a_semicolon():
+    entry = _grounded_entry("2003; 06-08 Example Award", [{"date": y} for y in ("2003", "2006", "2008")])
+    (finding,) = _own_range(entry)
+    assert "no kept record holds 2007," in finding["message"]
+
+
+def test_own_range_record_dropped_reads_a_year_from_a_listed_field():
+    # The third record holds 2020 only through a list of dates.
+    kept = [{"date": "2019"}, {"date": "2021"}, {"additional_dates": ["2020"]}]
+    assert _own_range(_grounded_entry("2019-21 Example Course", kept)) == []
+
+
+@pytest.mark.parametrize("text, kept", [
+    # A page range, after "pp." or "p.", whose ends a record happens to hold.
+    ("Example Journal 12:4, pp. 2003-2008", ("2003", "2008")),
+    ("Example Journal 12:4, p 2003-2008", ("2003", "2008")),
+    # Days of a month after the year: 2010-12 would start before 2015.
+    ("2015, 10-12 June Example Meeting", ("2010", "2012", "2015")),
+    # Pages after a semicolon: 2045-49 is no year a CV has yet.
+    ("Example Journal 2010; 45-49", ("2010", "2045", "2049")),
+    # An identifier or a run of digits, not a range.
+    ("Grant CA2012-15 Example", ("2012", "2015")),
+    ("Example 212-2015-2018", ("2015", "2018")),
+    ("Example 212\u20132015\u20132018", ("2015", "2018")),
+    # A listed range glued to more digits or a slash.
+    ("2003, 06-08/09 Example Award", ("2003", "2006", "2008")),
+    ("2003, 06-089 Example Award", ("2003", "2006", "2008")),
+    ("Grant #2012-2016 Example", ("2012", "2016")),
+    ("Example Journal 12:2003-2008", ("2012", "2003", "2008")),
+    # A listed range that starts in the year before it is days of that year.
+    ("2006, 06-08 Example Meeting", ("2006", "2008")),
+])
+def test_own_range_record_dropped_quiet_on_what_is_no_date_range(text, kept):
+    assert _own_range(_grounded_entry(text, [{"date": year} for year in kept])) == []
+
+
+def test_own_range_record_dropped_quiet_unless_kept_records_hold_both_ends():
+    # No dated record at all, and a start with no end under the range.
+    undated = _grounded_entry("2015-2018 Example Course", [{"institution": "Alpha"}, {"institution": "Beta"}])
+    open_start = _grounded_entry("2015-2018 Example Course", [{"start_date": "2015"}, {"institution": "Beta"}])
+    # One record with no record list spans its own ends.
+    single = _grounded_entry("2015-2018 Example Course", [{"start_date": "2015", "end_date": "2018"}])
+    no_start = _grounded_entry("2015-2018 Example Course", [{"date": "2018"}, {"date": "2018"}])
+    assert _own_range(undated, open_start, no_start, single) == []
+
+
+def test_own_range_record_dropped_reads_a_range_after_a_p_word_and_up_to_next_year():
+    # "Pathology" opens with a p but is no page lead; a range may end next
+    # year, and not the year after.
+    def entry(end):
+        return _grounded_entry(f"Pathology Course {end - 2}-{end}", [{"date": str(end - 2)}, {"date": str(end)}])
+
+    # A year given far from today, so the lint is seen to read it.
+    (finding,) = lint_own_range_record_dropped({"entries": [entry(2061)]}, current_year=2060)
+    assert "no kept record holds 2060," in finding["message"]
+    assert lint_own_range_record_dropped({"entries": [entry(2062)]}, current_year=2060) == []
+    # Without a year given, this year is the one.
+    from datetime import date
+
+    year = date.today().year
+    assert _own_range(entry(year + 1)) and _own_range(entry(year + 2)) == []
+
+
+@pytest.mark.parametrize("stamp", [True, "1", 1.0])
+def test_own_range_record_dropped_reads_only_an_integer_stamp(stamp):
+    kept = [{"date": "2019"}, {"date": "2021"}]
+    assert _own_range(_grounded_entry("2019-21 Example", kept, dropped=stamp)) == []
 
 
 def test_new_stage4_and_5d_lints_run_from_the_registry(tmp_path):
