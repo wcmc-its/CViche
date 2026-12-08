@@ -23,15 +23,98 @@ def test_a_first_person_note_after_a_separator_is_split_off(separator):
 
 @pytest.mark.parametrize("note", [
     "Contributed to the study design and the statistical analysis",
-    "Acquisition of data, analysis and interpretation of data.",
-    "Designed the study and wrote the manuscript.",
+    "contributed equally",
+    "Substantial contributions to conception and design.",
+    "Contributing author",
     "Role: Senior Author",
-    "Joint Senior Author (with editorial)",
+    "Contribution - designed the study.",
+    "Author contributions: designed the study.",
     "My role was the imaging analysis.",
-    "Based on my thesis work.",
+    "Author's role in this study was the imaging analysis.",
+    "Joint Senior Author (with editorial)",
+    "Co-first author with the fellow I mentored",
+    "Corresponding author",
 ])
-def test_a_note_opening_with_a_contributions_wording_is_split_off(note):
+def test_a_note_opening_with_a_role_label_is_split_off(note):
     assert split_citation_note(f"{CITATION}\t{note}").note == note
+
+
+@pytest.mark.parametrize("separator", ["\t\u2022 ", " \u2022 ", "\t\uf0a7 ", "\t*", " *"])
+@pytest.mark.parametrize("note", [
+    "Acquisition of data, analysis and interpretation of data.",
+    "Analysis of data and manuscript writing.",
+    "Designed the study and wrote the manuscript.",
+    "Participated in data collection",
+])
+def test_a_contributions_wording_after_a_bullet_or_an_asterisk_is_a_note(separator, note):
+    # KYRYIJ's form: "\t\u2022 Acquisition of data, analysis and ..."
+    assert split_citation_note(CITATION + separator + note) == CitationNote(note, CITATION)
+
+
+@pytest.mark.parametrize("tail", [
+    "\tAcquisition of data, analysis and interpretation of data.",
+    "\nDesigned the study and wrote the manuscript.",
+    "\tWrote manuscript",  # SJWASY's form, turned away with the rest
+    " (Designed the study and wrote the manuscript.)",
+    "\t\u2022 (Collected in the best papers of the year)",
+])
+def test_a_contributions_wording_behind_no_bullet_or_asterisk_is_no_note(tail):
+    # A tab, a line break or a bracket also leads a title or the next citation.
+    assert split_citation_note(CITATION + tail).note == ''
+
+
+@pytest.mark.parametrize("tail", [
+    "Role of the clinician in sepsis care",
+    "Contributions of genetic variants to sepsis risk",
+    "Based on my thesis work.",  # "my" alone is no clause of the owner's
+    "I Was Wrong: Lessons from a Failed Trial",  # a title's "I", in title case
+])
+def test_a_title_opening_like_a_role_is_no_note(tail):
+    assert split_citation_note(f"{CITATION}\t{tail}").note == ''
+
+
+def test_an_i_clause_after_and_is_the_first_person():
+    note = "This is a collaborative study and I contributed to its critical revision."
+    assert split_citation_note(f"{CITATION}\t{note}").note == note
+
+
+def test_an_asterisk_on_a_name_is_that_authors_footnote_mark():
+    # "Roe K*" marks Roe K: what follows is Roe K's part, not the owner's.
+    assert split_citation_note(f"{CITATION} Roe K*Contributed reagents.").note == ''
+
+
+@pytest.mark.parametrize("end", ["?", "!"])
+def test_a_lower_case_note_after_a_question_or_exclamation_mark_is_a_note(end):
+    text = f"Doe J. Is it time{end} Example J. 2031;4:10-19. Was it worth it{end}\t*corresponding author"
+    assert split_citation_note(text).note == "corresponding author"
+
+
+#: The verifier's leak probes on head 1808cce8 (PR #2256 review round 2):
+#: titles, editors, commentary and the next citation, each set off after a
+#: citation that states a year. Every one stays in the line.
+_ROUND_2_PROBES = [
+    "Smith J. Chapter on sepsis. In Handbook of Critical Care, 2nd edition. New York: Springer, 2019. "
+    "(Edited by A. Jones and B. Roe)",
+    "Smith J. Jones K. Title. Nature 2019.\nDesign and rationale of the SPRINT trial. Am Heart J 2014.",
+    "Smith J. Jones K. Title. Nature 2019.\t\u2022 Design and rationale of the SPRINT trial. Am Heart J 2014.",
+    "Roe, John. 2018.\nSupervised learning approaches to sepsis prediction. PhD dissertation, Cornell University.",
+    "Smith J. 2019. Title of thesis. MD thesis.\tAnalysis of outcomes in older adults with sepsis",
+    "Smith J. Title. Circulation. 2019.\nConducted energy weapons and sudden death: a review",
+    "Smith J. Title. 2019 Annual Meeting.\nDesign of a novel stent for my lab",
+    "Smith AB. Title. Lancet. 2019;3:1-4.\nJones K, Smith AB. Why my patients matter.",
+    "Smith J, Doe K. Title. Nature. 2019;5:1-3. (Reviewed by Faculty of 1000)",
+    "Smith J, Doe K. Title. Nature. 2019;5:1-3. (Collected in Best of 2019)",
+    "Smith AB. Sepsis outcomes. Poster, ATS International Conference, San Diego, CA, May 2019.\n"
+    "Led to a multicenter trial",
+    "Smith J. Title. Circulation. 2019.\nServed as basis for 2020 guideline",
+    "Smith, John. 2019.\nMy Life in Medicine. New York: Penguin.",
+    "Smith, J., & Roe, K. (2019). The role of the clinician in my practice. Journal, 4(2), 10-19.",
+]
+
+
+@pytest.mark.parametrize("text", _ROUND_2_PROBES)
+def test_a_round_2_leak_probe_is_no_note(text):
+    assert split_citation_note(text) == CitationNote('', text)
 
 
 def test_a_closing_parenthetical_note_prints_without_its_brackets():
@@ -50,7 +133,7 @@ def test_a_parenthetical_mid_line_is_no_note():
 
 
 @pytest.mark.parametrize("byline", ["Doe, J., & Roe, K. (2019).", "Doe, J. (2019, March).", "Doe J (2019)"])
-def test_a_block_after_an_apa_bylines_year_is_its_title(byline):
+def test_a_title_after_an_apa_bylines_year_is_no_note(byline):
     text = f"{byline}\nReflections on my career in surgery. New York: Example Press."
     assert split_citation_note(text).note == ''
 
@@ -86,6 +169,7 @@ def test_an_asterisk_led_note_runs_across_its_line_breaks():
     "I drafted the follow-up in Example J 3(2):e5 later.",
     "Reflections on my career in surgery. Example J, 3(2), 10-19.",  # APA vol(issue), pages
     "Why my patients matter. Example J. 2030 Jan.",  # a journal and year end it
+    "I drafted the follow-up in Am Heart J 2030.",  # a journal and year, no full stop between
     "I drafted it for Example J. 2030.",
     "I drafted it for Example J, 2030.",
     "I drafted the follow-up in Example J 3:10-19 later.",
@@ -103,8 +187,6 @@ def test_an_asterisk_led_note_runs_across_its_line_breaks():
     "I drafted pp 10-19 of it.",
     "I drafted it. In: Roe K, editor.",
     "I drafted it with Roe et al. later.",
-    "Contributed to the analysis with Roe K, Poe L, Moe M and others.",
-    "Contributed to the analysis with Roe K, Poe L, and others.",  # a two-author byline
     "Analysis of Sex Differences in a Novel Example Cohort for Parkinson Disease. Example J.",
     # no owner's part
     "Contributed presentation",
