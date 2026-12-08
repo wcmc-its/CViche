@@ -4402,6 +4402,62 @@ def test_run_doctor_reads_the_tracked_insertion_not_the_deleted_source(tmp_path)
     assert owner[0]["message"].startswith("entry 115 (S1): ")
 
 
+_TRACKED_ONLY_NOTE = "I oversaw sprocket staining and interpreted every gizmo slide"
+
+
+def _run_with_a_struck_cv_line(tmp_path, *, offered: bool) -> Path:
+    """The clean run plus entry 115, a citation whose CV line stage 6 struck
+    and rewrote, its role note only in the struck line; `offered` also
+    writes the note as a #1205 sub-point (`SUBPOINT_AUTHOR`'s deletion)."""
+    from docx.oxml import parse_xml
+    from docx.oxml.ns import nsdecls
+
+    from unified_pipeline.stage6.supplementary import SUBPOINT_AUTHOR
+    root = _build_clean_run(tmp_path)
+    fields_path = next((root / "stage_4_field_extraction").glob(f"{_UID}*_fields.json"))
+    stage4 = json.loads(fields_path.read_text())
+    stage4["entries"].append(_publication(115, f"{_source()}\t{_TRACKED_ONLY_NOTE}"))
+    fields_path.write_text(json.dumps(stage4))
+    docx_path = next((root / "stage_6_wcm_documents").glob(f"{_UID}*_wcm.docx"))
+    doc = Document(str(docx_path))
+    para = doc.add_paragraph("1. ")
+    para._p.append(parse_xml(f'<w:del {nsdecls("w")} w:id="1" w:author="t"><w:r>'
+                             f'<w:delText>{_source()} {_TRACKED_ONLY_NOTE}</w:delText></w:r></w:del>'))
+    para._p.append(parse_xml(f'<w:ins {nsdecls("w")} w:id="2" w:author="t"><w:r>'
+                             f'<w:t>{_source()}</w:t></w:r></w:ins>'))
+    if offered:
+        doc.add_paragraph()._p.append(parse_xml(
+            f'<w:del {nsdecls("w")} w:id="3" w:author="{SUBPOINT_AUTHOR}"><w:r>'
+            f'<w:delText>{_TRACKED_ONLY_NOTE}</w:delText></w:r></w:del>'))
+    doc.save(str(docx_path))
+    return root
+
+
+def _tracked_only(root: Path) -> list[dict]:
+    return [f for f in run_doctor(root, _UID)["findings"] if f["lint"] == "tracked_only_text"]
+
+
+def test_run_doctor_reports_a_note_left_only_in_the_struck_cv_line(tmp_path):
+    """HFQYOM KYRYIJ-01 end to end: stage 6 struck a citation's CV line and
+    inserted its rewrite, and the owner's role note was only in the struck
+    line. tracked_only_text reads the docx's tracked deletions, which
+    source_line_coverage counts as present."""
+    assert _tracked_only(_build_clean_run(tmp_path / "clean")) == []
+    [finding] = _tracked_only(_run_with_a_struck_cv_line(tmp_path / "struck", offered=False))
+    assert (finding["severity"], finding["evidence"][0]) == (
+        "WARN", "oversaw, sprocket, staining, interpreted, every, gizmo, slide")
+    assert finding["message"].startswith("entry 115 (S1): ")
+    from unified_pipeline.run_doctor import LINT_PREVALENCE
+    assert LINT_PREVALENCE["tracked_only_text"] == round(11 / 454, 2)
+
+
+def test_run_doctor_reads_a_note_offered_as_a_subpoint_as_delivered(tmp_path):
+    """The same struck line, its note also offered as a #1205 sub-point: the
+    registry hands the lint the docx's sub-points, so Reject restores the
+    note and nothing is reported."""
+    assert _tracked_only(_run_with_a_struck_cv_line(tmp_path, offered=True)) == []
+
+
 # --------------------------------------------- lint 14p: date_cell_shape
 
 def _dated4(text, code, start=None, end=None, *, idx, heading="Example Heading"):
@@ -6615,7 +6671,7 @@ def test_run_doctor_tolerates_missing_artifacts(tmp_path):
     # run like this one is silent rather than reported as "no output" (#745).
     # stage_failure_recorded skips nothing either: no stage-error record is
     # the normal clean case, read as an empty list (#1174).
-    assert len(payload["findings"]) == 90
+    assert len(payload["findings"]) == 91
     assert all(f["lint"] != "no_output" for f in payload["findings"])
     assert all(f["severity"] == "INFO" and "skipped" in f["message"]
                for f in payload["findings"])
@@ -7945,6 +8001,7 @@ _RENDER_OVERLAP_MODULES = (
     "unified_pipeline.doctor.shared",
     "unified_pipeline.doctor.lints.render",
     "unified_pipeline.doctor.lints.extraction",
+    "unified_pipeline.doctor.lints.coverage",
     "unified_pipeline.doctor.docx_diff",
     "unified_pipeline.run_doctor",
 )
