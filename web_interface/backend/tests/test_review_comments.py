@@ -475,6 +475,19 @@ def test_a_stage_3b_duplicate_drop_is_a_note_though_it_is_info(tmp_path):
     assert _flag("stage3b_duplicate_drops") == _flag("dedup_merged")
 
 
+def test_a_tracked_only_text_finding_is_flagged_on_the_entry_it_quotes(tmp_path):
+    """tracked_only_text (lint 14bj, #1205) quotes the lost words, then the
+    CV entry: the flag tells the reader Accept All removes those words."""
+    out, n = rc.write_review_docx(_clean_docx(tmp_path), _report(
+        _finding("tracked_only_text", "entry 7 (S1): 3 word(s) of the CV entry are in the document "
+                 "only as tracked-deleted text, so accepting all changes removes them",
+                 ["oversaw, staining, interpreted", SECOND])))
+    assert n == 1
+    assert _comments(out) == [(
+        "Words from your CV in this entry are only in text marked for deletion: accepting all "
+        "changes removes them. Reject that deletion, or add the words back.", SECOND)]
+
+
 def test_an_info_dedup_drops_finding_stays_out_of_the_copy(tmp_path):
     """Only the review-copy-only listing is noted at INFO."""
     named_apart = _finding("dedup_drops", "1 dedup drop(s) fully covered by the kept entry", [

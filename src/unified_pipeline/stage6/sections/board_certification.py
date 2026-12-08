@@ -714,10 +714,13 @@ def _is_header_record(fields: dict, text: str) -> bool:
 
 # The words of the board-certification table's column labels, for a header
 # row whose cells are not spelled exactly as `_CERTIFICATION_HEADER_CELLS`
-# has them: ZXVGAC's source writes the date column as "Date" (#1254).
+# has them: ZXVGAC's source writes the date column as "Date" (#1254), and
+# ZHEUZD's and JWVTMA's as "Dates of Certification (mm/dd/yyyy) - Start and
+# End Dates" (#1365). The tokenizer keeps "mm/dd/yyyy" as one word.
 _CERTIFICATION_LABEL_WORDS = frozenset({
     'full', 'board', 'specialty', 'certificate', 'certification', 'number',
     'date', 'indicate', 'if', 'eligible',
+    'mm/dd/yyyy', 'start', 'end',
 })
 
 

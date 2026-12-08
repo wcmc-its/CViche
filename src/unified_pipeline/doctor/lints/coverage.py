@@ -13,6 +13,7 @@ its facts and rare words (`_align`). Normalising every fact that was
 legitimately reformatted (5c teaching, 5d citations, dates) is the part
 #1588 leaves open.
 """
+import bisect
 import copy
 import heapq
 import math
@@ -41,9 +42,12 @@ from unified_pipeline.stage6.sections.licensure import (
 from unified_pipeline.stage_4_5_research_summary import RESEARCH_ACTIVITIES_CODE
 
 from ..shared import (
+    _RENDER_TOKEN_RE,
     TABLE_ROW_JOINER,
     SubpointText,
+    _fields_entries,
     _finding,
+    _long_word_tokens,
     normalise_hyphens,
     subpoint_owners,
 )
@@ -1286,4 +1290,120 @@ def lint_source_line_coverage(source_lines: list[str], blocks: list[tuple[str, s
             f"Appendix included: under {ALIGNED_MIN_SHARE:.0%} of their facts and rare words, "
             f"or a year missing (lowest {lowest:.0%})",
             [line[:COVERAGE_QUOTE_CHARS] for line, _ in hits[:COVERAGE_EVIDENCE_MAX]]))
+    return findings
+
+
+# --------------------------------------------------------------------------
+# tracked_only_text (HFQYOM KYRYIJ-01, #1205): a record's words that the
+# document holds only inside a tracked deletion.
+#
+# Stage 6 strikes a citation's CV line as a tracked deletion when it writes
+# the PubMed form in its place, and the protected-data pass strikes what it
+# withholds. A word of the CV line that no rendered field carries then lives
+# only in the struck line: Word shows it, and Accept All deletes it.
+# `source_line_coverage` reads deleted text as present, so it cannot see this.
+# KYRYIJ lost the role note under 28 citations this way. A #1205 sub-point is
+# a tracked deletion too, but one stage 6 writes on purpose to offer the text,
+# so its words count as delivered here.
+
+#: Words a record must hold only in a tracked deletion to be reported. A
+#: word is a 5+-letter token (`_long_word_tokens`) the source writes in
+#: lower case, so prose, not a name or a journal title. Two lone words are
+#: mostly a reworded phrase; a lost note or clause is three or more.
+TRACKED_ONLY_MIN_WORDS = 3
+
+#: Citation furniture stage 5d rewrites or drops by design ("Epub ahead of
+#: print", "eCollection", "Available online", "In press", "Accepted"): never a
+#: lost fact.
+_TRACKED_ONLY_FURNITURE = frozenset({
+    "ahead", "print", "ecollection", "available", "online", "press", "accepted", "submitted",
+})
+
+#: Words quoted per finding.
+TRACKED_ONLY_EVIDENCE_WORDS = 8
+
+#: A Word field code: its upper-case field name and quoted argument
+#: (`HYPERLINK "..."`, `INCLUDEPICTURE "media/image1.jpeg"`, `INCLUDETEXT`,
+#: `DOCVARIABLE`), and a switch with its argument (`\\o "Persistent link
+#: using digital object identifier"`, `\\t "_blank"`), in straight or curly
+#: quotes. Field syntax, never content; `_FIELD_CODE_RE` is the HYPERLINK
+#: form alone that `source_line_coverage` reads.
+_WORD_FIELD_RE = re.compile(r'(?:\b[A-Z]{2,}|\\[a-z])\s+["\u201c][^"\u201d]*["\u201d]')
+
+
+class _Delivered(NamedTuple):
+    """Every word the reader keeps after Accept All: the accepted view's
+    words and the #1205 sub-points' (`words`), the same sorted (`ordered`)
+    for the prefix test in `_delivered`."""
+    words: frozenset[str]
+    ordered: tuple[str, ...]
+
+
+def _delivered_words(blocks: list[tuple[str, str]], subpoints: SubpointText | None) -> _Delivered:
+    """The accepted view's words, plus every #1205 sub-point's."""
+    words = set().union(*(_long_word_tokens(text) for _, text in blocks))
+    if subpoints is not None:
+        words = words.union(*subpoints.line_tokens)
+    return _Delivered(frozenset(words), tuple(sorted(words)))
+
+
+def _delivered(word: str, delivered: _Delivered) -> bool:
+    """Whether the reader keeps `word`, or a word one is the other's start:
+    stage 5d writes "Otolaryngol" for "Otolaryngology", and "participated"
+    and "participate" are one word to a reader."""
+    at = bisect.bisect_left(delivered.ordered, word)
+    if at < len(delivered.ordered) and delivered.ordered[at].startswith(word):
+        return True
+    return any(word[:end] in delivered.words for end in range(len(word) - 1, 4, -1))
+
+
+def _without_field_codes(text: str) -> str:
+    """`text` without its Word field codes and links (`_WORD_FIELD_RE`,
+    `_LINK_RE`): stage 5d drops them by design."""
+    for pattern in (_WORD_FIELD_RE, _LINK_RE):
+        text = pattern.sub(" ", text)
+    return text
+
+
+def _tracked_only_words(text: str, deleted: frozenset[str], delivered: _Delivered) -> list[str]:
+    """The lower-case words of `text`, in order and once each, that a
+    tracked deletion holds and the reader does not keep (`_delivered`).
+    A link and a Word field code are no words (`_without_field_codes`)."""
+    found: list[str] = []
+    for token in _RENDER_TOKEN_RE.findall(_without_field_codes(text)):
+        word = norm(token)
+        if (token[0].islower() and word in deleted and word not in _TRACKED_ONLY_FURNITURE
+                and word not in found and not _delivered(word, delivered)):
+            found.append(word)
+    return found
+
+
+def lint_tracked_only_text(stage4: dict, blocks: list[tuple[str, str]],
+                           deleted_blocks: list[tuple[str, str]] | None = None,
+                           subpoints: SubpointText | None = None) -> list[dict]:
+    """One finding per stage-4 entry with TRACKED_ONLY_MIN_WORDS or more
+    lower-case words (`_tracked_only_words`) that the document holds only
+    inside a tracked deletion: no accepted-view text and no #1205 sub-point
+    holds them. Accept All deletes them. A Personal Data (A) entry is not
+    read: the protected-data pass withholds its home contact by design.
+    WARN, as a review-copy comment only (REVIEW_COPY_ONLY_LINTS): 20 of 20
+    hand-checked farm findings are CV text the reader loses
+    (doctor/PRECISION.md, TRK-ONLY)."""
+    if not deleted_blocks:
+        return []
+    deleted = frozenset().union(*(_long_word_tokens(text) for _, text in deleted_blocks))
+    delivered = _delivered_words(blocks, subpoints)
+    findings = []
+    for entry in _fields_entries(stage4):
+        if entry.code == PERSONAL_DATA_CODE:
+            continue
+        words = _tracked_only_words(entry.text, deleted, delivered)
+        if len(words) < TRACKED_ONLY_MIN_WORDS:
+            continue
+        findings.append(_finding(
+            "tracked_only_text", "WARN",
+            f"entry {entry.element_idx} ({entry.code}): {len(words)} word(s) of the CV entry are in "
+            f"the document only as tracked-deleted text, so accepting all changes removes them",
+            [", ".join(words[:TRACKED_ONLY_EVIDENCE_WORDS]),
+             entry.text.strip()[:COVERAGE_QUOTE_CHARS]]))
     return findings

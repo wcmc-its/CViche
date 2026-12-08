@@ -975,6 +975,69 @@ def test_normalize_does_not_duplicate_field_of_study_case_insensitively():
         "C1").training_type == "Fellow, cardiology"
 
 
+def _c_line(text, specialty, institution):
+    """A C entry whose line `text` holds `institution` verbatim."""
+    return {"text": text,
+            "extracted_fields": {"training_type": "Postdoctoral Fellow",
+                                 "specialty": specialty,
+                                 "institution": institution}}
+
+
+def test_area_read_only_off_the_institution_name_is_not_appended():
+    """JWVTMA-14: the line names no area of training; stage 4 read one off
+    the centre's name. The institution cell prints that name already, so the
+    type cell stays as the line states it."""
+    entry = _c_line("Postdoctoral Fellow | Zymology Center, Example University | 2004-2006",
+                    "Zymology", "Zymology Center, Example University")
+    assert _normalize_training_entry(entry, "C").training_type == "Postdoctoral Fellow"
+
+
+@pytest.mark.parametrize("text, specialty, institution", [
+    # the line states the area outside the name as well
+    ("Postdoctoral Fellow in Zymology | Zymology Center, Example University | 2004-2006",
+     "Zymology", "Zymology Center, Example University"),
+    # one word of the area is not in the name
+    ("Postdoctoral Fellow | Zymology Center, Example University | 2004-2006",
+     "Applied Zymology", "Zymology Center, Example University"),
+    # the line does not hold the name verbatim, so its words are not set aside
+    ("Postdoctoral Fellow | Zymology Ctr., Example University | 2004-2006",
+     "Zymology", "Zymology Center, Example University"),
+    # no line at all: nothing shows the area came from the name
+    ("", "Zymology", "Zymology Center, Example University"),
+    # an area with no word of two letters has nothing to compare
+    ("Postdoctoral Fellow | Zymology Center, Example University | 2004-2006",
+     "Q", "Zymology Center, Example University"),
+])
+def test_area_the_line_states_apart_from_the_institution_is_appended(text, specialty, institution):
+    """The area stays whenever the line gives it outside the institution name,
+    or it is not wholly a part of that name, or the name cannot be found."""
+    record = _normalize_training_entry(_c_line(text, specialty, institution), "C")
+    assert record.training_type == f"Postdoctoral Fellow, {specialty}"
+
+
+def test_area_is_kept_when_the_printed_institution_lost_it():
+    """The type cell drops the area only because the institution cell shows
+    it. A stage-5b name that replaces the CV's (an expanded abbreviation, kept
+    as is) and no longer holds the area's word leaves the area in the type."""
+    entry = _c_line("Postdoctoral Fellow | Zymology Center, EU | 2004-2006",
+                    "Zymology", "Zymology Center, EU")
+    entry["institution_enrichment"] = {"cleaned_name": "Example University"}
+    record = _normalize_training_entry(entry, "C")
+    assert record.institution == "Example University"
+    assert record.training_type == "Postdoctoral Fellow, Zymology"
+
+
+
+def test_area_only_the_printed_institution_holds_is_kept():
+    """The rule reads the line: an area the CV's line never states, which only
+    the stage-5b name happens to hold, is not one the line put in the name."""
+    entry = _c_line("Postdoctoral Fellow | EU | 2004-2006", "Zymology", "EU")
+    entry["institution_enrichment"] = {"cleaned_name": "Zymology University"}
+    record = _normalize_training_entry(entry, "C")
+    assert record.institution == "Zymology University"
+    assert record.training_type == "Postdoctoral Fellow, Zymology"
+
+
 def test_normalize_institution_falls_through_an_empty_cleaned_name():
     """Stage 5b's cleaned name wins, but only when it is non-empty -- an
     empty one must fall through to official_name and then to the raw

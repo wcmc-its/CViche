@@ -45,7 +45,8 @@ University" / "New York Presbyterian" entry).
 A tab inside `training_type` is the extractor having flattened a table cell
 boundary, so tabs become ", " rather than rendering as a run of whitespace.
 `field_of_study` is appended only when it is not already contained in the type,
-which is common once the tab join has run.
+which is common once the tab join has run, and not when the line states it only
+inside the institution's name (`_area_only_in_institution`).
 A stage-4 `role` ("Chief Resident") trails the type cell the same way: the template has
 no role column, and the field was dropped from the row until #946.
 The supervisor the entry's own line labels ("Supervisor: Dr. A. Example") trails
@@ -177,6 +178,25 @@ def _names_the_owner(name: str, cv_owner: Mapping[str, object] | None) -> bool:
     return bool(last) and last <= words and (not first or bool(first & words))
 
 
+def _area_only_in_institution(field_of_study: str, entry: Mapping[str, Any],
+                              fields: Mapping[str, Any], printed_institution: str) -> bool:
+    """Whether the entry's line states `field_of_study` only as part of its
+    institution's name: every word of it is a word of the `institution` field
+    and of the name the row prints (`printed_institution`), and none is left
+    in the line once that field is taken out. Stage 4 then read the area off
+    the name ("Postdoctoral Fellow | Zymology Center, ..." gave "Postdoctoral
+    Fellow, Zymology"), and the institution cell already shows it
+    (JWVTMA-14). When the line does not hold the field verbatim, the area is
+    kept."""
+    words = _name_words(field_of_study)
+    institution = _join_if_list(fields.get('institution')).lower()
+    text = str(entry.get('text') or '').lower()
+    if not words or institution not in text:
+        return False
+    named = _name_words(institution) & _name_words(printed_institution)
+    return words <= named and not words & _name_words(text.replace(institution, ' '))
+
+
 def _with_mentor(training_type: str, entry: Mapping[str, Any], cells: Sequence[object],
                  cv_owner: Mapping[str, object] | None) -> str:
     """The type cell with the supervisor the entry's line labels
@@ -219,6 +239,12 @@ def _normalize_training_entry(
     """
     fields = entry.get('extracted_fields') or {}
 
+    # Institution: stage-5b cleaned name (strips embedded location), then the
+    # raw field, then the neighbouring entries of the source CV.
+    institution = _get_cleaned_institution_name(entry) or fields.get('institution', '')
+    if not institution and all_entries:
+        institution = _recover_institution_from_nearby_entries(entry, all_entries)
+
     # Training type/title (clean up tabs that may have been extracted).
     # Default by taxonomy code -- C1/C2/C3 are postdoctoral research,
     # residency and fellowship respectively, so a blanket "Postdoctoral"
@@ -238,7 +264,8 @@ def _normalize_training_entry(
                                   for part in training_type.split('\t')
                                   if part.strip())
     field_of_study = _join_if_list(first_field_value(fields, POSTDOC_FIELD_OF_STUDY_FIELDS))
-    if field_of_study and field_of_study.casefold() not in training_type.casefold():
+    if (field_of_study and field_of_study.casefold() not in training_type.casefold()
+            and not _area_only_in_institution(field_of_study, entry, fields, institution)):
         training_type = (f"{training_type}, {field_of_study}"
                          if training_type else field_of_study)
     # A role held within the training ("Chief Resident") has no template
@@ -248,12 +275,6 @@ def _normalize_training_entry(
     if (role and role.casefold() != 'none'
             and role.casefold() not in training_type.casefold()):
         training_type = f"{training_type}, {role}" if training_type else role
-
-    # Institution: stage-5b cleaned name (strips embedded location), then the
-    # raw field, then the neighbouring entries of the source CV.
-    institution = _get_cleaned_institution_name(entry) or fields.get('institution', '')
-    if not institution and all_entries:
-        institution = _recover_institution_from_nearby_entries(entry, all_entries)
 
     # Location from Stage 5b enrichment, cut to what the institution still
     # lacks: nothing when it already ends in the location, the state alone
