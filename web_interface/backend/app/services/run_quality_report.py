@@ -662,6 +662,13 @@ LINT_COPY = {
         "shown as an award in Honors.",
         "Move the row to Other Educational Experiences (certificates), or to Board "
         "Certification when a certifying board grants it."),
+    "fanned_mentee_records": LintCopy(
+        "One mentee shown as two",
+        "One mentee's line in the source CV became two or more mentee tables, the later one "
+        "dated after the earlier one ends. It may be a second role you mentored them in, or "
+        "the mentee's later job, training or award shown as if it were a second mentee.",
+        "Check each flagged mentee against the source CV: merge or delete a table that is "
+        "not a period you mentored them."),
 }
 
 # #1388: a rerun of the same CV helps only when the failure was a passing one,

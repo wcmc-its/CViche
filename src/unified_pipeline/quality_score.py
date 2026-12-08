@@ -95,10 +95,15 @@ if TYPE_CHECKING:
 # score_protected_data must not diverge, so the scorer CALLS the lint on
 # the same body-order blocks (`docx_body_blocks`, the reader
 # `run_doctor.read_docx_blocks` wraps) rather than keeping a second scan.
-# Safe direction: neither `doctor.shared` nor `doctor.lints.protected_data`
+# Safe direction: none of `doctor.shared`, `doctor.lints.protected_data` and
+# `doctor.lints.model_review` (whose labels MESSAGE_FIX_MINUTES keys on)
 # imports this module, so this does not create the cycle `quality_score ->
 # run_doctor -> doctor.lints.enrichment -> quality_score` would (run_doctor.py
 # itself is never imported here).
+from unified_pipeline.doctor.lints.model_review import (
+    KIND_LABELS as MODEL_REVIEW_KIND_LABELS,
+)
+from unified_pipeline.doctor.lints.model_review import MODEL_REVIEW_LINT
 from unified_pipeline.doctor.lints.protected_data import lint_protected_data_in_output
 from unified_pipeline.doctor.precision import finding_precision, load_gate_ledger
 from unified_pipeline.doctor.shared import (
@@ -966,6 +971,7 @@ LINT_FIX_MINUTES = {
     ), FIX_MINUTES_FIELD_WRONG),
     **dict.fromkeys((
         "cross_section_duplicate", "duplicate_passages", "duplicate_records",
+        "fanned_mentee_records",
         "identical_rendered_rows", "junk_or_header_row", "stage2_span_overlap",
     ), FIX_MINUTES_DUPLICATE),
     **dict.fromkeys((
@@ -979,10 +985,15 @@ LINT_FIX_MINUTES = {
     ), FIX_MINUTES_NONE),
 }
 
-# ponytail: model_review is costed as a wrong field because only its
-# field_lost and duplicated kinds are WARN (model_review.WARN_KINDS), so a
-# duplicate costs 0.3 min, not FIX_MINUTES_DUPLICATE's 0.2. Per-kind minutes
-# when a record_lost kind becomes WARN.
+#: Fix minutes for a lint whose findings name defects of different kinds,
+#: by the label its message opens with. A finding with no row here costs its
+#: lint's LINT_FIX_MINUTES.
+# ponytail: only model_review's lost record (WARN since MR-H1) has a row; its
+# duplicate still costs a wrong field's 0.3 min, not FIX_MINUTES_DUPLICATE's
+# 0.2. Add the row when a refit of the fix minutes (#1587) makes 0.1 min matter.
+MESSAGE_FIX_MINUTES = {
+    MODEL_REVIEW_LINT: {f"{MODEL_REVIEW_KIND_LABELS['record_lost']}: ": FIX_MINUTES_RECORD_LOST},
+}
 
 #: A lint missing from LINT_FIX_MINUTES (a report written by a newer doctor)
 #: costs what a wrong field does, the most common kind of finding.
@@ -1070,6 +1081,15 @@ def lint_precision_weight(lint: str, message: str) -> float:
     return measured.precision
 
 
+def finding_fix_minutes(lint: str, message: str) -> float:
+    """One finding's fix minutes: its message's MESSAGE_FIX_MINUTES row, else
+    its lint's LINT_FIX_MINUTES, else DEFAULT_FIX_MINUTES."""
+    for prefix, minutes in MESSAGE_FIX_MINUTES.get(lint, {}).items():
+        if message.startswith(prefix):
+            return minutes
+    return LINT_FIX_MINUTES.get(lint, DEFAULT_FIX_MINUTES)
+
+
 def estimate_cleanup(findings: Iterable[object]) -> list[LintCost]:
     """Each lint's estimated cleanup minutes over a doctor report's findings,
     costliest first: per finding, its precision x severity weight x fix minutes.
@@ -1081,6 +1101,7 @@ def estimate_cleanup(findings: Iterable[object]) -> list[LintCost]:
     counts: Counter[str] = Counter()
     weighted: Counter[str] = Counter()
     trusted: Counter[str] = Counter()  # sum of precision x severity
+    minutes: Counter[str] = Counter()  # sum of precision x severity x fix minutes
     for finding in findings:
         if not isinstance(finding, dict) or not isinstance(finding.get("lint"), str):
             continue
@@ -1091,13 +1112,14 @@ def estimate_cleanup(findings: Iterable[object]) -> list[LintCost]:
             continue
         lint = finding["lint"]
         message = finding.get("message")
+        message = message if isinstance(message, str) else ""
+        trust = severity * lint_precision_weight(lint, message)
         counts[lint] += 1
         weighted[lint] += severity
-        trusted[lint] += severity * lint_precision_weight(lint, message if isinstance(message, str) else "")
-    costs = []
-    for lint, n in counts.items():
-        minutes = trusted[lint] * LINT_FIX_MINUTES.get(lint, DEFAULT_FIX_MINUTES)
-        costs.append(LintCost(lint, n, trusted[lint] / weighted[lint], minutes))
+        trusted[lint] += trust
+        minutes[lint] += trust * finding_fix_minutes(lint, message)
+    costs = [LintCost(lint, n, trusted[lint] / weighted[lint], minutes[lint])
+             for lint, n in counts.items()]
     return sorted(costs, key=lambda c: (-c.minutes, c.lint))
 
 
