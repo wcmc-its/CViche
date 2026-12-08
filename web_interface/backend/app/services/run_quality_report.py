@@ -597,12 +597,6 @@ LINT_COPY = {
         "was rewritten as fewer lines than it has records, and some of those records are not "
         "in it.",
         "Compare the entry with the source CV and add back each record it leaves out."),
-    # Proposed in the HFQYOM I8 PR; awaiting Paul's approval.
-    "own_range_record_dropped": LintCopy(
-        "Record for one year dropped",
-        "An entry covers a span of years, and the record for a year inside that span was "
-        "removed as if it belonged to another entry, so that year is missing.",
-        "Check the entry against the source CV and add back the record for the named year."),
     # Proposed in #1554's PR; awaiting Paul's approval.
     "summary_unsupported_claim": LintCopy(
         "Research summary claims something the CV does not list",
@@ -675,6 +669,13 @@ LINT_COPY = {
         "shown as an award in Honors.",
         "Move the row to Other Educational Experiences (certificates), or to Board "
         "Certification when a certifying board grants it."),
+    "fanned_mentee_records": LintCopy(
+        "One mentee shown as two",
+        "One mentee's line in the source CV became two or more mentee tables, the later one "
+        "dated after the earlier one ends. It may be a second role you mentored them in, or "
+        "the mentee's later job, training or award shown as if it were a second mentee.",
+        "Check each flagged mentee against the source CV: merge or delete a table that is "
+        "not a period you mentored them."),
 }
 
 # #1388: a rerun of the same CV helps only when the failure was a passing one,

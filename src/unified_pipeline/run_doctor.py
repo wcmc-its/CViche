@@ -653,12 +653,21 @@ Lints, ranked by the severity of the failure class they catch:
                           protected data (doctor recall 36% on two fresh
                           batches; MR-V2: 43% -> 66% with this lint, 81% of
                           its findings real). Review-copy only, one per
-                          claim: WARN for a lost detail or a duplicate
-                          (`WARN_KINDS`, MR-P1), else INFO. Paid, so only when the caller passes
+                          claim: WARN for a lost detail, a duplicate or a
+                          lost record (`WARN_KINDS`, MR-P1, MR-H1), else
+                          INFO. Paid, so only when the caller passes
                           `model_review=True` (the orchestrator does, unless
                           CVICHE_DOCTOR_MODEL_REVIEW=0); dispatched by hand
                           after the gates. Reads stage 2 and the docx
-14bj. teaching_records_merged a teaching entry whose stage-5c text has fewer
+14bq. fanned_mentee_records two mentee tables stage 6's fan-out renders
+                          from one mentee entry's stage-4 records name the
+                          same mentee, the later starting in or after the
+                          year the earlier ends: a later job, training post
+                          or award of the mentee shown as a second mentee
+                          (HFQYOM CAZIMU-02, #2067), or a real second role
+                          the owner mentored them in. 4 of 19 farm fires
+                          were the defect, so INFO. Reads stage 4
+14br. teaching_records_merged a teaching entry whose stage-5c text has fewer
                           lines than the entry has distinct stage-4 records,
                           and leaves out the values that set one or more of
                           them apart (KYRYIJ-04, #2247: four talks at three
@@ -667,15 +676,6 @@ Lints, ranked by the severity of the failure class they catch:
                           `entry_records` makes, which 14r reads the same
                           way, is still seen; an entry 14r already reports
                           is left to it. INFO. Reads stage 5d
-14bk. own_range_record_dropped a record stage 4's grounding dropped as another
-                          entry's (`stage4_foreign_records_dropped`) when a
-                          year inside a range the entry itself writes is
-                          held by no kept record (KYRYIJ-05, #2248: "2019-21"
-                          lost its 2020 meeting). Reads the range itself,
-                          wider than grounding does ("2003, 06-08"), when
-                          kept records hold both its ends and it ends no
-                          later than next year: a page or day range is not
-                          read. INFO. Reads stage 4
 
 Lints 14-17 (plus 5a, stage3b_fallback_ratio, above) are the quality-score
 HARD-FAIL gates and sit outside that ranking: they are the only ERROR-by-
@@ -809,6 +809,7 @@ from unified_pipeline.doctor.lints.extraction import (  # noqa: F401,E402
     lint_role_consistency,
     lint_span_count,
     lint_record_cut_in_two,
+    lint_fanned_mentee_records,
     lint_stage3b_duplicate_drops,
     lint_taxonomy_code_coverage,
     lint_under_extraction,
@@ -895,7 +896,6 @@ from unified_pipeline.doctor.lints.model_review import (  # noqa: F401,E402
 from unified_pipeline.doctor.lints.runtime import (  # noqa: F401,E402
     lint_llm_fallback_served,
     lint_no_output,
-    lint_own_range_record_dropped,
     lint_pipeline_errors,
     lint_research_summary_call_failed,
     lint_stage3b_fallback_ratio,
@@ -1104,8 +1104,8 @@ KNOWN_LINTS = (
     "licensure_row_not_licence",
     "dedup_merged",
     "stage3b_duplicate_drops",
+    "fanned_mentee_records",
     "teaching_records_merged",
-    "own_range_record_dropped",
     "owner_contact_missing",
     "pipeline_errors_present",
     "no_output",
@@ -1463,12 +1463,12 @@ LINT_PREVALENCE = {
     # model_review (MR-V2 in doctor/PRECISION.md): findings on 31 of 32
     # labelled runs, the 16 KFUTTD/BRAQDE and 16 older ones, 2026-11-20.
     "model_review": 0.97,
+    # fanned_mentee_records (#2067; FMR-1 in doctor/PRECISION.md): 11 of 454
+    # runs of the unitA farm, stored stage 4, origin/dev 74013e49, 2026-12-08.
+    "fanned_mentee_records": 0.024,
     # teaching_records_merged (KYRYIJ-04, #2247; TRM-1 in doctor/PRECISION.md):
     # 0 of the unitA farm's 454 stored runs, 2026-12-08, so the floor.
     "teaching_records_merged": 0.001,
-    # own_range_record_dropped (KYRYIJ-05, #2248; ORD-1 in doctor/PRECISION.md):
-    # 1 of the unitA farm's 454 stored runs, 2026-12-08.
-    "own_range_record_dropped": 0.002,
 }
 
 
@@ -2124,8 +2124,8 @@ LINT_REGISTRY: tuple[LintSpec, ...] = (
     LintSpec("dedup_merged", lint_dedup_merged, ("stage_6_report",),
              optional=("blocks", "stage_5d")),
     LintSpec("stage3b_duplicate_drops", lint_stage3b_duplicate_drops, ("stage_3b",)),
+    LintSpec("fanned_mentee_records", lint_fanned_mentee_records, ("stage_4",)),
     LintSpec("teaching_records_merged", lint_teaching_records_merged, ("stage_5d",)),
-    LintSpec("own_range_record_dropped", lint_own_range_record_dropped, ("stage_4",)),
 )
 
 #: The views read from the stage-6 docx.

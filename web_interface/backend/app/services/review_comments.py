@@ -196,7 +196,6 @@ REVIEW_FLAGS = {
     "orphaned_fragments": "Text from the original CV may be missing from this entry.",
     "stage4_unplaced_items": "Records from the original CV are missing from this section.",
     "teaching_records_merged": "Some of this entry's records are missing: check it against the original CV.",
-    "own_range_record_dropped": "A year of this entry is missing: check it against the original CV.",
     "summary_unsupported_claim": "The summary says something the original CV does not: check it.",
     "owner_attribution": "May be someone else's work, not yours: check it.",
     "citation_grounding": ("This rewritten citation may name an author, an initial or a meeting "
@@ -221,6 +220,8 @@ REVIEW_FLAGS = {
     "licensure_row_not_licence": ("This is a certificate or course, not a licence, board "
                                   "certification or award: move it to Other Educational "
                                   "Experiences, or to Board Certification if a board grants it."),
+    "fanned_mentee_records": ("This mentee is shown in more than one table. Check that each "
+                              "table is a period you mentored them, not a later job or award."),
     "stage2_unaccounted": "Part of your CV was never read: check this section against the CV.",
     "record_date_shift": ("Dates, places or titles in this list may belong to the entry before "
                           "or after: check each against your CV."),

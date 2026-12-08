@@ -1338,6 +1338,41 @@ def test_a_mostly_wrong_lint_counts_less_than_a_precise_one(monkeypatch):
     assert sloppy.minutes == pytest.approx(precise.minutes / 10)
 
 
+def test_a_model_review_lost_record_costs_a_retyped_record(monkeypatch):
+    """MR-H1: a lost record costs FIX_MINUTES_RECORD_LOST, a lost detail its
+    lint's wrong-field minutes, within one lint's cost."""
+    from unified_pipeline.doctor.lints.model_review import (
+        KIND_LABELS,
+        MODEL_REVIEW_LINT,
+    )
+    monkeypatch.setattr(qs, "load_gate_ledger", _ledger(**{MODEL_REVIEW_LINT: (1, 1)}))
+    lost = _finding(MODEL_REVIEW_LINT, message=f"{KIND_LABELS['record_lost']}: The Example Award is absent.")
+    detail = _finding(MODEL_REVIEW_LINT, message=f"{KIND_LABELS['field_lost']}: The year is absent.")
+    cost, = qs.estimate_cleanup([lost, detail])
+    assert cost.findings == 2
+    assert cost.minutes == pytest.approx(qs.FIX_MINUTES_RECORD_LOST + qs.FIX_MINUTES_FIELD_WRONG)
+    assert qs.finding_fix_minutes(MODEL_REVIEW_LINT, "The Example Award is absent.") == qs.FIX_MINUTES_FIELD_WRONG
+
+
+def test_a_lost_record_label_on_another_lint_costs_that_lints_minutes():
+    """MESSAGE_FIX_MINUTES rows belong to their lint: another lint's message
+    that happens to open with model_review's lost-record label keeps its own
+    lint's minutes."""
+    from unified_pipeline.doctor.lints.model_review import KIND_LABELS
+    message = f"{KIND_LABELS['record_lost']}: The Example Award is absent."
+    assert qs.DEFAULT_FIX_MINUTES != qs.FIX_MINUTES_RECORD_LOST
+    assert qs.finding_fix_minutes("a_lint_from_a_newer_doctor", message) == qs.DEFAULT_FIX_MINUTES
+
+
+def test_a_model_review_finding_with_no_message_costs_its_lints_minutes(monkeypatch):
+    """A WARN finding whose message is not a string (a malformed stored
+    report) is costed at its lint's minutes rather than raising."""
+    from unified_pipeline.doctor.lints.model_review import MODEL_REVIEW_LINT
+    monkeypatch.setattr(qs, "load_gate_ledger", _ledger(**{MODEL_REVIEW_LINT: (1, 1)}))
+    cost, = qs.estimate_cleanup([_finding(MODEL_REVIEW_LINT, message=None)])
+    assert cost.minutes == pytest.approx(qs.LINT_FIX_MINUTES[MODEL_REVIEW_LINT])
+
+
 def test_a_process_finding_costs_no_cleanup(monkeypatch):
     monkeypatch.setattr(qs, "load_gate_ledger", _ledger(llm_fallback_served=(1, 1)))
     cost, = qs.estimate_cleanup([_finding("llm_fallback_served")])
