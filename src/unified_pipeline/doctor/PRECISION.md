@@ -883,6 +883,14 @@ TRM-1 adds `teaching_records_merged` (INFO): a teaching entry whose stage-5c tex
 
 ORD-1 adds `own_range_record_dropped` (WARN): an entry stage 4's grounding stamped with `stage4_foreign_records_dropped` when a year strictly inside a range its text writes is held by none of its kept records. It fires on 1 of the 454 farm runs (NJHLUR 95, "2003, 06-08": 2003, 2006 and 2008 kept, 2007 dropped; dev's grounding still does not read that range, so it is a current-dev case) and on KYRYIJ 739 (the KYRYIJ-05 loss, which #2254 fixed). Both are real losses. The stamp holds only a count, so the missing year is inferred, and the sample is two entries.
 
+| CSD-2 | 2026-12-08 | `feat/doctor-i6-duplicate-mentees` on origin/dev `74013e49` (`lint_cross_section_duplicate` alone, over each run's stored stage 4 and a fresh render of it: `scripts/render_gate.py`, LLM stubbed, no source docx; render.py is not stage 6, so the render is dev's) | 454: the unitA farm, rendered fresh (454 rendered, 0 failed; 376-403 distinct CVs by `scripts/corpus_distinct_cvs.py`), plus the 3 HFQYOM runs of the 2026-12-07 autopsy (CAZIMU, KYRYIJ, WZLMWB), rendered fresh the same way | KYRYIJ-09 (#1435): the autopsy's verified finding that 24 fellows render twice; the label store was not opened | #1435 |
+
+CSD-2 adds a `one mentee` shape to `cross_section_duplicate`: two mentee records (N3, N3A, N3B, an entry or each `stage4_records` record of a split one) under different top-level headings that name one person and state the same first and last year, rendered as two or three units outside the Appendix that print the whole name and those years (or no four-digit year). A name is its words less degrees and credentials ("Jane Doe, MD" is "Jane Doe MD PhD"), and needs two of them: a surname alone pairs nothing. The words-based pairing (CSD-1) caught 3 of KYRYIJ's fellows; the other copies read differently (the later job against a fellow label). The same person in two rosters under one parent heading (#2161) and the same person with another period stay unpaired. A pair the words pairing already reports over the same rendered units is reported once, as before. WARN, as the lint.
+
+Over the farm the shape adds 1 finding on 1 run (1 of 376 distinct CVs): Y9AG6A 249/250, read by hand as true. One mentee line prints twice as two Past Mentee tables; stage 2 fused the line into the preceding line's entry (under "Education") and cut it again as its own entry (under "Research Support"), so the source lists it once and the document twice. The words pairing's findings are byte-identical with and without the shape (417 on 168 runs). A stage-4 census over the farm finds 4 mentee pairs on this key in all; the other 3 (MEZVNA 228/365.7 and 229/365.8, MIFYLG 328/655) already fire through the words pairing over the same units, so the shape adds nothing there. On the fresh KYRYIJ render it adds 14 findings, each one fellow listed under post-training positions and again under the mentoring roster, each read against stage 4 and the docx: 14 of 14 true. With the 3 words-pairing findings, 17 of KYRYIJ-09's 24 fellows are reported. The other 7 are the misses by design: 5 roster lines carry no year of their own (a ditto year, KYRYIJ-10), and 2 state another period in each list. CAZIMU and WZLMWB: no finding of the shape.
+
+Hand-checked: 15 of 15 true (farm 1 of 1, KYRYIJ 14 of 14), so the shape keeps the lint's WARN. The farm sample is one finding; the shape's precision rests mostly on one CV.
+
 ## Per-lint precision
 
 | lint | hits | warn+ | judged TP / partial / FP | TP / judged | matched / hits | caught | measured |
@@ -893,6 +901,7 @@ ORD-1 adds `own_range_record_dropped` (WARN): an entry stage 4's grounding stamp
 | `classified_unrendered` | 1 | 0 | 0 / 0 / 1 | 0 / 1 (0%) | names text | 0 | M1 |
 | `contact_slot_lost` | 1 | 1 | 1 / 0 / 0 | 2 / 2 hand-checked (100%) | 1 / 1 (100%) | 1 | RCB-D |
 | `cross_section_duplicate` | 407 | 407 | none | 348 / 407 hand-checked (86%): farm 339 / 398, MIX11 9 / 9 | 9 / 9 on MIX11 (100%) | 7 | CSD-1 |
+| `cross_section_duplicate`: `one mentee` | 15 | 15 | none | 15 / 15 hand-checked (100%): farm 1 / 1, KYRYIJ 14 / 14 | 14 / 14 on KYRYIJ-09 (100%) | 1 | CSD-2 |
 | `cross_entry_value` | 24 | 0 | none | 13 / 24 hand-checked (54%), 5 partial, in-sample; held-out 4 / 18 (22%) | 5 / 12 on labelled runs (42%) | 4 | CEV-1 |
 | `date_only_lines` | 2 | 0 | none | none | names text | 0 | M1 |
 | `dedup_drops` | 14 | 7 | 2 / 2 / 4 | 2 / 8 (25%) | 3 / 14 (21%) | 3 | M1-dup; before #2178 (see 2026-11-21) |
