@@ -693,11 +693,34 @@ def _has_npi_shaped_token(text: str) -> bool:
     return any(_NPI_SHAPE_RE.match(run) for run in re.findall(r'\d+', text))
 
 
+# An NPI is 10 digits whose last is a Luhn check digit computed with the
+# card-issuer prefix 80840 in front (CMS's NPI standard).
+_NPI_LENGTH = 10
+_NPI_LUHN_PREFIX = '80840'
+
+
+def _passes_npi_check_digit(token: str) -> bool:
+    """Whether a run of ASCII digits is 10 long and passes the NPI's Luhn check."""
+    if len(token) != _NPI_LENGTH:
+        return False
+    total = 0
+    for position, char in enumerate(reversed(_NPI_LUHN_PREFIX + token)):
+        digit = int(char) * (2 if position % 2 else 1)
+        total += digit - 9 if digit > 9 else digit
+    return total % 10 == 0
+
+
 def _sole_npi_token(text: str) -> str:
     """The one NPI-shaped run of digits in `text`, or '' when there is none
-    or more than one: two candidates are a choice this function will not make."""
-    runs = [run for run in re.findall(r'\d+', text) if _NPI_SHAPE_RE.match(run)]
-    return runs[0] if len(runs) == 1 else ''
+    or more than one: two candidates are a choice this function will not make.
+
+    The run must also pass the NPI check digit. The text is only labelled NPI
+    somewhere, so a lone licence number beside an "NPI pending" note is
+    NPI-shaped too; claiming it would show a licence number as the NPI and
+    drop the licence line.
+    """
+    runs = [run for run in re.findall(r'[0-9]+', text) if _NPI_SHAPE_RE.match(run)]
+    return runs[0] if len(runs) == 1 and _passes_npi_check_digit(runs[0]) else ''
 
 
 def _claim_text_npis(npi_number: str | None, text_npis: Sequence[tuple[str, Mapping[str, Any]]],
