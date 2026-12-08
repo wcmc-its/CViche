@@ -708,7 +708,7 @@ def _dates_under_column_label(cell: dict[str, Any] | str) -> str | None:
 
 def _drop_date_column_labels(row: list[dict[str, Any]], aligning_only: bool) -> list[dict[str, Any]]:
     """`row` with each date cell's leading column label dropped
-    (`_dates_under_column_label`); the same list object when none is.
+    (`_dates_under_column_label`).
 
     With `aligning_only`, a label is dropped only when it is the one line that
     keeps its cell from lining up with an entry cell: without it the cell has
@@ -726,7 +726,7 @@ def _drop_date_column_labels(row: list[dict[str, Any]], aligning_only: bool) -> 
         if aligning_only and (counts[idx] in others or counts[idx] - 1 not in others):
             continue
         cleaned[idx] = {**cell, "text": dates} if isinstance(cell, dict) else dates
-    return row if cleaned == row else cleaned
+    return cleaned
 
 
 def split_merged_cells_in_row(row: list[dict[str, Any]], min_chars: int = 50, min_newlines: int = 2) -> list[list[dict[str, Any]]]:

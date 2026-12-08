@@ -733,11 +733,13 @@ def test_split_merged_cells_whitespace_blank_lines_need_the_same_count():
     assert len(split_merged_cells_in_row(row)) == 2
 
 
-def test_split_merged_cells_date_column_label_no_longer_shifts_pairing_259():
+@pytest.mark.parametrize("above_label", ["", "\n"])
+def test_split_merged_cells_date_column_label_no_longer_shifts_pairing_259(above_label):
     # #259: the form repeats its "Dates" column label inside the value cell,
     # as its own blank-line segment, so every date paired one record up.
+    # A split row drops the label once, so a blank line above it must not hide it.
     row = [{"text": "Workshop lead\n\nIntern supervisor\nCommittee member"},
-           {"text": "Dates\n\nMay 2013-present\nFall 2014-present\nSpring 2015"}]
+           {"text": f"{above_label}Dates\n\nMay 2013-present\nFall 2014-present\nSpring 2015"}]
     assert _row_texts(split_merged_cells_in_row(row)) == [
         ["Workshop lead", "May 2013-present"],
         ["Intern supervisor", "Fall 2014-present"],
@@ -774,6 +776,16 @@ def test_split_merged_cells_column_label_row_stacked_over_records_keeps_its_labe
 def test_split_merged_cells_date_label_kept_when_it_does_not_align_a_split_row_259():
     row = [{"text": "Role A\n\nRole B"}, {"text": "Dates\n\n2013\n\n2014\n\n2015"}]
     assert _row_texts(split_merged_cells_in_row(row))[0] == ["Role A", "Dates"]
+
+
+@pytest.mark.parametrize("cell", [
+    "\nDates\nMay 2013-present",  # a blank line above the label
+    "Dates\n\nMay 2013-present",  # a blank line between the label and the date
+    " \n Dates:\n \nMay 2013-present",  # whitespace-only lines both sides
+])
+def test_split_merged_cells_date_label_dropped_around_blank_lines_259(cell):
+    row = [{"text": "Workshop lead"}, {"text": cell}]
+    assert _row_texts(split_merged_cells_in_row(row)) == [["Workshop lead", "May 2013-present"]]
 
 
 @pytest.mark.parametrize("cell", [
