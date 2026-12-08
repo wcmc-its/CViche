@@ -107,6 +107,7 @@ from unified_pipeline.doctor.lints.extraction import (  # noqa: E402
     owner_pi_role_empty_tables,
     lint_span_count,
     lint_record_cut_in_two,
+    lint_fanned_mentee_records,
     lint_stage3b_duplicate_drops,
     lint_under_extraction,
     lint_wrong_start_date,
@@ -6535,3 +6536,109 @@ def test_dedup_lints_skip_a_drop_written_as_a_tracked_deletion():
         assert lint({"dedup_decisions": [dict(decision, shown_as=DEDUP_SHOWN_TRACKED)]}) == []
         assert lint({"dedup_decisions": [dict(decision, shown_as=DEDUP_SHOWN_LABELS)]}) == []
         assert len(lint({"dedup_decisions": [dict(decision, shown_as=DEDUP_SHOWN_UNPLACED)]})) == 1
+
+
+# fanned_mentee_records (#2067, HFQYOM CAZIMU-02) -- two stage-4 records of one
+# mentee entry name the same mentee, the later starting in or after the year
+# the earlier ends. Invented mentees; no corpus text.
+
+_FANNED_TEXT = "Jane Doe, PhD student, 2013-2015, Example Lab. Example Pharma, 2019-"
+
+
+def _fanned_record(name="Jane Doe", start="2013", end="2015", **fields):
+    return {"mentee_name": name, "start_date": start, "end_date": end, **fields}
+
+
+def _fanned(*records, code="N3B", text=_FANNED_TEXT):
+    """The lint over one entry whose fields are stage 4's: the last record's
+    scalars beside the records."""
+    return lint_fanned_mentee_records({"entries": [{
+        "element_idx_start": 126, "taxonomy_code": code, "hierarchy": ["Mentoring"],
+        "text": text, "extracted_fields": {**records[-1], "stage4_records": list(records)}}]})
+
+
+def test_fanned_mentee_records_flags_a_later_career_item_as_info():
+    """CAZIMU-02's shape: the mentee's later employer came back as a second
+    record of the same mentee, dated after the first one ends."""
+    findings = _fanned(_fanned_record(), _fanned_record(start="2019", end="present", funding_source="Example Pharma"))
+    assert [(f["lint"], f["severity"]) for f in findings] == [("fanned_mentee_records", "INFO")]
+    assert findings[0]["message"].startswith(
+        "entry 126 (N3B): mentee 'Jane Doe' is 2 tables, one starting 2019 after another ends 2015")
+    assert findings[0]["evidence"] == [_FANNED_TEXT]
+
+
+def test_fanned_mentee_records_flags_a_record_starting_the_year_the_other_ends():
+    """CAZIMU's second shape: clinical training 2018-2021 after a PhD 2015-2018."""
+    assert len(_fanned(_fanned_record(start="2015", end="2018"), _fanned_record(start="2018", end="2021"))) == 1
+
+
+def test_fanned_mentee_records_spares_records_that_overlap():
+    assert _fanned(_fanned_record(start="2015", end="2018"), _fanned_record(start="2016", end="2017")) == []
+
+
+def test_fanned_mentee_records_spares_two_mentees():
+    """A line naming two mentees is two records, rightly."""
+    assert _fanned(_fanned_record(name="Jane Doe"), _fanned_record(name="John Roe", start="2019", end="2020")) == []
+
+
+def test_fanned_mentee_records_compares_names_casefolded_with_spaces_collapsed():
+    findings = _fanned(_fanned_record(name="Jane  Doe"), _fanned_record(name="jane doe", start="2019", end="2020"))
+    assert [f["message"].split(" is ")[0] for f in findings] == ["entry 126 (N3B): mentee 'Jane Doe'"]
+
+
+def test_fanned_mentee_records_reads_only_mentee_codes():
+    later = _fanned_record(start="2019", end="2020")
+    assert len(_fanned(_fanned_record(), later, code="N3A")) == 1
+    assert _fanned(_fanned_record(), later, code="D1") == []
+
+
+def test_fanned_mentee_records_needs_an_earlier_end_year_and_a_later_start_year():
+    """An open or blank date dates no step: "present" ends no record and a
+    blank start starts none."""
+    assert _fanned(_fanned_record(end="present"), _fanned_record(start="2019", end="2020")) == []
+    assert _fanned(_fanned_record(), _fanned_record(start=None, end="2020")) == []
+
+
+def test_fanned_mentee_records_spares_two_tables_with_the_same_dates():
+    """Two roles in the same year are no later step."""
+    text = "Jane Doe, summer student 1992; lab assistant 1992"
+    student = _fanned_record(start="1992", end="1992", mentee_level="summer student")
+    assistant = _fanned_record(start="1992", end="1992", mentee_level="lab assistant")
+    assert _fanned(student, assistant, text=text) == []
+    assert len(_fanned(student, {**assistant, "start_date": "1993", "end_date": "1993"},
+                       text=text.replace("assistant 1992", "assistant 1993"))) == 1
+
+
+def test_fanned_mentee_records_skips_a_record_naming_no_fanned_record():
+    for blank in (None, "", "  "):
+        assert _fanned(_fanned_record(name=blank), _fanned_record(name=blank, start="2019", end="2020")) == []
+
+
+def test_fanned_mentee_records_dates_a_record_by_its_first_start_and_last_end_year():
+    """A record dated in two periods spans from its first start year to its
+    last end year: a record starting inside that span is no later step."""
+    assert _fanned(_fanned_record(start="2013", end="2014 and 2016"), _fanned_record(start="2015", end="2017")) == []
+    assert _fanned(_fanned_record(start="2013", end="2016"), _fanned_record(start="2014, 2017", end="2018")) == []
+
+
+def test_fanned_mentee_records_reports_one_finding_per_entry_and_mentee():
+    findings = _fanned(_fanned_record(), _fanned_record(start="2016", end="2017"), _fanned_record(start="2019", end="2020"))
+    assert len(findings) == 1 and " is 3 tables" in findings[0]["message"]
+
+
+def test_fanned_mentee_records_needs_stage4_records():
+    """An entry stage 4 did not split is one record, never two."""
+    assert lint_fanned_mentee_records({"entries": [{
+        "element_idx_start": 1, "taxonomy_code": "N3B", "text": _FANNED_TEXT,
+        "extracted_fields": _fanned_record()}]}) == []
+
+
+def test_fanned_mentee_records_spares_a_record_stage_6_folds_into_the_mentee_table():
+    """ZDKMKD's shape (#2130): an accomplishment line, dated after the
+    period, is folded into the mentee's one table, so no second table."""
+    text = "Jane Doe, MD/PhD candidate (2021-2024)\tPaper in process (2025)"
+    head = _fanned_record(start="2021", end="2024", mentee_level="MD/PhD candidate")
+    paper = _fanned_record(start="2025", end=None, mentee_level="MD/PhD candidate",
+                           research_focus="Paper in process")
+    assert _fanned(head, paper, text=text) == []
+    assert len(_fanned(head, {**paper, "end_date": "2026"}, text=text)) == 1

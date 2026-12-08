@@ -877,6 +877,10 @@ Over the 214 runs the first version fired on 209 entries (36 findings, 28 runs).
 
 Every other shape's findings are the same on both arms, entry for entry (13 shapes, 139 findings, 395 entries). Not reached, by design: an author-less talk under a heading stage 3a maps to R below the floor ("Oral Presentations", "Selected Presentations", "Presentations": 143 such S8 entries on 20 runs, many with an author's name the author-list test does not read) or maps to S8 ("Talks at National/International Meetings", "Conference talks").
 
+| FMR-1 | 2026-12-08 | `feat/doctor-fanned-mentee-career` on origin/dev `74013e49`: `lint_fanned_mentee_records` called on each run's stored stage-4 file | the 454-run unitA farm (`ground-truth/work/unitA/farm/`), 376 to 403 distinct CVs (`scripts/corpus_distinct_cvs.py`); positive control: HFQYOM CAZIMU (dev-327), outside the farm | HFQYOM CAZIMU-02 | #2067 |
+
+FMR-1 adds `fanned_mentee_records` (INFO, reads stage 4): two of the mentee tables stage 6 renders from one N3-coded entry's `stage4_records` name the same mentee (casefolded, whitespace collapsed), and one starts in or after the year another ends. The tables are read off the same fan-out call `stage_6_word_template` makes, so a record #2130 folds into the mentee's one table (an accomplishment line) is no second table. A mentee's later job, training post or award that stage 4 split off the mentee's line reads as a second mentee. On CAZIMU it names both CAZIMU-02 entries (126 and 140); on dev the second, a 'Clinical' row, had no finding. Over the farm it gives 19 findings on 11 runs, 11 distinct CVs (3%); read on the records alone, without the fold, it gave 20 on 12, the 20th ZDKMKD 137, which #2130 now renders as one table. Every one of the 19 was read against the entry text: 4 are the defect (a later JD, a postdoc with another mentor, an award, a K08 and an R01), 4 are career steps inside one stated mentoring period split into a table each (one mentee, two or three tables; an owner call whether that is wrong), and 11 are a real second role or period the owner mentored them in (summer student then research fellow, two committee roles, two summers). 4 of 19 (21%; 8 of 19 counting the 4) is below 80%, so INFO, and it costs no score. Not judged: a later table whose start year is blank or "present", a mentee named differently in the two records, and a later item stage 4 filed under another field of the same record.
+
 ## Per-lint precision
 
 | lint | hits | warn+ | judged TP / partial / FP | TP / judged | matched / hits | caught | measured |
@@ -897,6 +901,7 @@ Every other shape's findings are the same on both arms, entry for entry (13 shap
 | `etal_added` | 703 | 703 | none | 204 / 204 judged or matched (100%): RCBKFG 92, NDMRSO 17, X6 95 | 155 / 703 (22%) | 24 | X6-cite |
 | `enrichment_pubtype_mismatch` | 2 | 2 | 2 / 0 / 0 | 2 / 2 (100%) | 1 / 2 (50%) | 1 | M2-enrich |
 | `fanout_cell_residue` | 11 | 11 | none | 13 / 13 hand-checked (100%) | 11 / 11 (100%) | 3 | FAN-RES |
+| `fanned_mentee_records` | 19 | 0 | none | 4 / 19 hand-checked (21%) | farm unlabelled; 2 / 2 on CAZIMU (100%) | 1 | FMR-1 |
 | `grant_boundary` | 60 | 60 | none | 60 / 60 hand-checked or matched (100%) | 35 / 60 (58%) | 12 | X6-grant |
 | `grant_bucket` | 16 | 16 | none | 16 / 16 matched (100%) | 16 / 16 (100%) | 2 | W3B-GR |
 | `grant_facts`: `value_missing` | 50 | 0 | none | 50 / 51 hand-checked (98%): held out 24 / 25 as scored, in-sample 26 / 26 | 9 / 50 (18%) | 5 | GF-1 |
