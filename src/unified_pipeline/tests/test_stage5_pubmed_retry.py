@@ -3894,8 +3894,11 @@ def test_pubmed_record_of_crossrefs_doi_that_is_the_replied_article_is_refused(t
     ({'chapter_title': IN_REPLY_TITLE, 'pages': '972'}, {'title': SHARED_TITLE, 'pages': '2060-7'}, True),
     ({'title': IN_REPLY_TITLE, 'pages': '972'}, {'title': IN_REPLY_TITLE, 'pages': '980'}, False),
     ({'title': SHARED_TITLE, 'pages': 'e1001'}, {'title': REPLY_TO_LETTERS_TITLE, 'pages': 'e1001'}, False),
+    # The CV's first page inside the record's range but not its first page.
+    ({'title': SHARED_TITLE, 'pages': '975'}, {'title': REPLY_TO_LETTERS_TITLE, 'pages': '970-980'}, False),
     ({'title': SHARED_TITLE, 'pages': None}, {'title': REPLY_TO_LETTERS_TITLE, 'pages': 'e1050'}, False),
 ], ids=['article-and-reply-to-letters', 'in-reply-and-replied-article', 'reply-word-in-vernacular-title',
-        'reply-under-a-chapter-title', 'reply-word-on-both-sides', 'pages-agree', 'no-cv-pages'])
+        'reply-under-a-chapter-title', 'reply-word-on-both-sides', 'pages-agree', 'cv-page-inside-record-range',
+        'no-cv-pages'])
 def test_record_is_the_reply_twin(fields, record, twin):
     assert stage5.record_is_the_reply_twin(fields, record) is twin
