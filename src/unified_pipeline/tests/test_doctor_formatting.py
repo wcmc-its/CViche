@@ -360,3 +360,38 @@ def test_records_that_are_not_a_list_are_none():
 def test_an_entry_teaching_postcheck_reports_is_left_to_it():
     entry = _two_records("**2005-2012** - Example Case Leader")
     assert _run(entry) and _merged(entry) == []
+
+
+def _rounds_in_rooms(rooms, formatted):
+    """Example Rounds in 2015 and in two 2017 rooms. The 2017 records share a
+    line, so 5c's entry_records sends one record and teaching_postcheck reads
+    the text as whole; the doctor counts two distinct records."""
+    records = [{"activity_title": "Example Rounds", "date": "2015"},
+               *({"activity_title": "Example Rounds", "date": "2017", "location": room} for room in rooms)]
+    return _k(10, "Example Rounds 2015, 2017", {**records[0], "stage4_records": records}, formatted,
+              code="K2")
+
+
+def test_a_record_with_under_half_its_words_shown_is_missing():
+    # One of "Springfield Memorial Hospital"'s three words is in the text (a
+    # third), short of half.
+    entry = _rounds_in_rooms(["Springfield Memorial Hospital", "Shelbyville Room"],
+                             "**2015, 2017** - Example Rounds (Springfield)")
+    assert not [f for f in _run(entry) if "record_unformatted" in f["message"]]
+    [finding] = _merged(entry)
+    assert "1 line(s) for 2 distinct stage-4 records, and 1 of them" in finding["message"]
+
+
+def test_a_record_with_half_its_words_shown_is_shown():
+    entry = _rounds_in_rooms(["Springfield Memorial County Hospital", "Shelbyville Room"],
+                             "**2015, 2017** - Example Rounds (Springfield Memorial)")
+    assert not [f for f in _run(entry) if "record_unformatted" in f["message"]]
+    assert _merged(entry) == []
+
+
+def test_a_record_that_is_not_a_mapping_is_not_a_record():
+    # A stray string among the records: no line of its own, and no crash.
+    records = [{"activity_title": "Example Rounds", "date": "2015"}, "Example Rounds 2017"]
+    entry = _k(11, "Example Rounds 2015", {**records[0], "stage4_records": records},
+               "**2015** - Example Rounds")
+    assert _merged(entry) == []
