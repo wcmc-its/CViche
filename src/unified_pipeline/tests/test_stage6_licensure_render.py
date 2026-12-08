@@ -1340,3 +1340,122 @@ def test_1254_an_all_null_licence_table_header_row_writes_no_row_and_is_set_asid
     gen._row_receipts.end_section()
     receipt, = gen._row_receipts.receipts({"licensure": [header, content]})
     assert (receipt.given, receipt.written, receipt.elsewhere, receipt.lost) == (2, 1, 1, ())
+
+
+# ---------------------------------------------------------------------------
+# JWVTMA-04: an NPI-labelled row whose number stage 4 left in the text only.
+# JWVTMA-09b: a form question whose answer cell is still "Yes/No/NA".
+
+_ALL_NULL = {"state_country": None, "license_number": None, "issue_date": None,
+             "expiration_date": None}
+
+
+def _text_only_npi(idx, text="d. NPI number (optional): | 1000000004"):
+    return {"taxonomy_code": "F1", "element_idx_start": idx, "text": text,
+            "extracted_fields": dict(_ALL_NULL)}
+
+
+def _npi_row_value(doc):
+    return next(row.cells[1].text for table in doc.tables for row in table.rows
+                if len(row.cells) >= 2 and row.cells[0].text.lower().startswith("npi number"))
+
+
+def test_jwvtma04_an_npi_held_only_in_the_text_fills_the_slot_and_writes_no_row():
+    entry = _text_only_npi(30)
+    result = _resolve_licensure([entry])
+    assert result.identifiers.npi == "1000000004"
+    assert result.licenses == ()
+    assert [raw["element_idx_start"] for raw in result.no_row] == [30]
+
+
+def test_jwvtma04_a_text_only_npi_reaches_the_identifier_table_and_is_set_aside():
+    entry = _text_only_npi(30)
+    gen = WCMTemplateGenerator(verbose=False)
+    gen.doc = Document(gen.template_path)
+    gen._row_receipts.begin_section("licensure")
+    gen._fill_licensure([entry])
+    gen._row_receipts.end_section()
+    assert _npi_row_value(gen.doc) == "1000000004"
+    receipt, = gen._row_receipts.receipts({"licensure": [entry]})
+    assert (receipt.given, receipt.written, receipt.elsewhere, receipt.lost) == (1, 0, 1, ())
+
+
+def test_jwvtma04_a_number_cell_npi_wins_over_a_text_only_one_whatever_the_order():
+    field_npi = {"taxonomy_code": "F1", "element_idx_start": 31, "text": "NPI 2000000002",
+                 "extracted_fields": {"license_type": "NPI", "license_number": "2000000002"}}
+    for entries in ([_text_only_npi(30), field_npi], [field_npi, _text_only_npi(30)]):
+        result = _resolve_licensure(entries)
+        assert result.identifiers.npi == "2000000002"
+        assert [raw["element_idx_start"] for raw in result.no_row] == [31]
+
+
+def test_jwvtma04_a_text_only_npi_equal_to_the_claimed_one_writes_no_row_either():
+    field_npi = {"taxonomy_code": "F1", "element_idx_start": 31, "text": "NPI 1000000004",
+                 "extracted_fields": {"license_type": "NPI", "license_number": "1000000004"}}
+    result = _resolve_licensure([_text_only_npi(30), field_npi])
+    assert result.identifiers.npi == "1000000004"
+    assert sorted(raw["element_idx_start"] for raw in result.no_row) == [30, 31]
+
+
+def test_jwvtma04_two_npi_shaped_runs_in_the_text_claim_neither():
+    entry = _text_only_npi(30, "NPI number: 1000000004 or 3000000000")
+    result = _resolve_licensure([entry])
+    assert not result.identifiers.npi
+    assert result.no_row == ()
+
+
+@pytest.mark.parametrize("text", [
+    "Wrenshire Medical License 1234567890; NPI pending",  # fails the check digit
+    "NPI number: 1999999996",                             # fails the check digit
+    "NPI number: 12345678939",                            # 11 digits
+    "NPI number: \u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669\u0663",  # not ASCII
+])
+def test_jwvtma04_a_text_run_that_is_not_a_valid_npi_is_not_claimed(text):
+    result = _resolve_licensure([_text_only_npi(30, text)])
+    assert not result.identifiers.npi
+    assert result.no_row == ()
+
+
+def test_jwvtma04_a_text_only_npi_after_a_claimed_one_logs_no_spurious_warning(caplog):
+    field_npi = {"taxonomy_code": "F1", "element_idx_start": 31, "text": "NPI 1000000004",
+                 "extracted_fields": {"license_type": "NPI", "license_number": "1000000004"}}
+    with caplog.at_level(logging.WARNING):
+        _resolve_licensure([field_npi, _text_only_npi(30)])
+    assert "second NPI candidate" not in caplog.text
+
+
+_FORM_QUESTION = ("b. If no license: | Yes/No/NA\n"
+                  "1. Do you have a temporary certificate? | Yes/No/NA")
+
+
+def _form_question(text=_FORM_QUESTION, **fields):
+    return {"taxonomy_code": "F1", "element_idx_start": "37.0", "text": text,
+            "extracted_fields": {**_ALL_NULL, **fields}}
+
+
+@pytest.mark.parametrize("text", [_FORM_QUESTION, "b. If no license: | Yes/No",
+                                  "b. If no license:\nYES/NO/NA"])
+def test_jwvtma09b_an_unanswered_form_question_writes_no_row(text):
+    result = _resolve_licensure([_form_question(text)])
+    assert result.licenses == ()
+    assert [raw["element_idx_start"] for raw in result.no_row] == ["37.0"]
+
+
+@pytest.mark.parametrize("entry", [
+    _form_question("b. If no license: | Yes"),                     # answered
+    _form_question("b. If no license: | Yes/No/NA | Wrenshire"),   # a piece of its own
+    _form_question("b. If no license:"),                           # no placeholder
+    _form_question("b. If no license: | Yes / No"),                # not the template's own
+    _form_question(state_country="Wrenshire"),                     # stage 4 read a value
+])
+def test_jwvtma09b_an_answered_or_filled_record_is_still_a_row(entry):
+    result = _resolve_licensure([entry])
+    assert len(result.licenses) == 1
+    assert result.no_row == ()
+
+
+def test_jwvtma09b_the_appendix_drops_the_form_question_too():
+    """Set aside, the entry never reaches #2237's copy; and if a later pass
+    offers its text to the Appendix, the Appendix's own filter drops it."""
+    from unified_pipeline.stage6.sections.appendix import is_appendix_furniture
+    assert is_appendix_furniture(_form_question())
