@@ -680,6 +680,55 @@ def _reconcile_long_date_columns(row: list[dict[str, Any]], cell_splits: CellSpl
     return True
 
 
+#: A bare column label at the top of a stacked date cell ("Dates", "Year(s):").
+#: Some forms repeat the column's label inside the value cell (#259, JWVTMA).
+#: Left in, the label is one extra blank-line segment, and every date pairs
+#: with the entry one record above its own.
+_DATE_COLUMN_LABEL_RE = re.compile(r"(?:dates?|date\(s\)|years?|year\(s\))\s*:?", re.IGNORECASE)
+#: An academic term before a year ("Fall 2014-present"), which
+#: `_is_date_only_text` does not read as a date word.
+_TERM_WORD_RE = re.compile(r"\b(?:spring|summer|fall|autumn|winter)\b", re.IGNORECASE)
+
+
+def _is_stacked_date_line(line: str) -> bool:
+    """True if `line` is only a date, a term name allowed ("Spring 2015")."""
+    return _is_date_only_text(_TERM_WORD_RE.sub("", line))
+
+
+def _dates_under_column_label(cell: dict[str, Any] | str) -> str | None:
+    """The text below a leading bare date-column label, when every other
+    non-blank line is a date; else None (no label, no date, or a non-date line)."""
+    lines = _nonblank_lines(_cell_text(cell))
+    if (len(lines) < 2 or not _DATE_COLUMN_LABEL_RE.fullmatch(lines[0])
+            or not all(_is_stacked_date_line(line) for line in lines[1:])):
+        return None
+    _, _, dates = _cell_text(cell).lstrip().partition("\n")
+    return dates.lstrip()
+
+
+def _drop_date_column_labels(row: list[dict[str, Any]], aligning_only: bool) -> list[dict[str, Any]]:
+    """`row` with each date cell's leading column label dropped
+    (`_dates_under_column_label`); the same list object when none is.
+
+    With `aligning_only`, a label is dropped only when it is the one line that
+    keeps its cell from lining up with an entry cell: without it the cell has
+    another cell's non-blank line count, and with it has none. A column-label
+    row stacked over its records ("Years | Role" above each value) has a
+    label in every cell, so its date cell already lines up and keeps its label.
+    """
+    counts = [len(_nonblank_lines(_cell_text(cell))) for cell in row]
+    cleaned = list(row)
+    for idx, cell in enumerate(row):
+        dates = _dates_under_column_label(cell)
+        if dates is None:
+            continue
+        others = {count for other, count in enumerate(counts) if other != idx}
+        if aligning_only and (counts[idx] in others or counts[idx] - 1 not in others):
+            continue
+        cleaned[idx] = {**cell, "text": dates} if isinstance(cell, dict) else dates
+    return row if cleaned == row else cleaned
+
+
 def split_merged_cells_in_row(row: list[dict[str, Any]], min_chars: int = 50, min_newlines: int = 2) -> list[list[dict[str, Any]]]:
     """
     Split a table row into multiple rows if any cell contains merged content.
@@ -698,6 +747,9 @@ def split_merged_cells_in_row(row: list[dict[str, Any]], min_chars: int = 50, mi
     - If cells have different numbers of splits, uses the max and pads shorter ones
     - A date column with more lines than sub-rows follows the entry cells' own
       segments line for line, or the row is kept whole (#2041)
+    - A bare "Dates" label heading a cell of dates is dropped when it is the
+      line that keeps the cell from lining up with an entry cell, or when the
+      row does not split (#259)
 
     Args:
         row: List of cell dictionaries with at least "text" key
@@ -710,11 +762,12 @@ def split_merged_cells_in_row(row: list[dict[str, Any]], min_chars: int = 50, mi
     if not row:
         return [row]
 
+    row = _drop_date_column_labels(row, aligning_only=True)
     cell_splits, max_splits = _choose_cell_splits(row, min_chars, min_newlines)
 
-    # If no splits needed, return original row
+    # If no splits needed, return the row (a label left over pairs with nothing)
     if max_splits == 1:
-        return [row]
+        return [_drop_date_column_labels(row, aligning_only=False)]
     if not _reconcile_long_date_columns(row, cell_splits, max_splits):
         return [row]
 

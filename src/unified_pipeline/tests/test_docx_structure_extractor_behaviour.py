@@ -733,6 +733,59 @@ def test_split_merged_cells_whitespace_blank_lines_need_the_same_count():
     assert len(split_merged_cells_in_row(row)) == 2
 
 
+def test_split_merged_cells_date_column_label_no_longer_shifts_pairing_259():
+    # #259: the form repeats its "Dates" column label inside the value cell,
+    # as its own blank-line segment, so every date paired one record up.
+    row = [{"text": "Workshop lead\n\nIntern supervisor\nCommittee member"},
+           {"text": "Dates\n\nMay 2013-present\nFall 2014-present\nSpring 2015"}]
+    assert _row_texts(split_merged_cells_in_row(row)) == [
+        ["Workshop lead", "May 2013-present"],
+        ["Intern supervisor", "Fall 2014-present"],
+        ["Committee member", "Spring 2015"]]
+
+
+@pytest.mark.parametrize("label", ["Dates", "date", "Date(s):", "YEARS", "Year(s)"])
+def test_split_merged_cells_date_column_label_dropped_from_an_unsplit_row_259(label):
+    row = [{"text": "Workshop lead", "row": 1, "col": 0},
+           {"text": f"{label}\nMay 2013-present", "row": 1, "col": 1}]
+    assert split_merged_cells_in_row(row) == [[
+        {"text": "Workshop lead", "row": 1, "col": 0},
+        {"text": "May 2013-present", "row": 1, "col": 1}]]
+
+
+def test_split_merged_cells_label_row_stacked_over_one_record_loses_only_the_date_label_259():
+    # Every cell lines up with its label, so only the no-split pass drops it.
+    row = [{"text": "Year\n2019"}, {"text": "Certifying board\nBoard of Examples"}]
+    assert _row_texts(split_merged_cells_in_row(row)) == [
+        ["2019", "Certifying board\nBoard of Examples"]]
+
+
+def test_split_merged_cells_column_label_row_stacked_over_records_keeps_its_label_259():
+    # Each cell opens with its own column label, so the date cell already
+    # lines up line for line; dropping only its label would shift every date.
+    # A third cell one line short must not read as the cell it lines up with.
+    row = [{"text": "Years\n2019\n2020"}, {"text": "Award\nPrize A\nPrize B"},
+           {"text": "Board of Examples\nNew York"}]
+    assert _row_texts(split_merged_cells_in_row(row)) == [
+        ["Years", "Award", "Board of Examples\nNew York"],
+        ["2019", "Prize A", ""], ["2020", "Prize B", ""]]
+
+
+def test_split_merged_cells_date_label_kept_when_it_does_not_align_a_split_row_259():
+    row = [{"text": "Role A\n\nRole B"}, {"text": "Dates\n\n2013\n\n2014\n\n2015"}]
+    assert _row_texts(split_merged_cells_in_row(row))[0] == ["Role A", "Dates"]
+
+
+@pytest.mark.parametrize("cell", [
+    "Dates",  # a label with no date under it
+    "Dates\nMay 2013\nsee note",  # a line that is not a date
+    "Updated dates\nMay 2013",  # not a bare label
+])
+def test_split_merged_cells_date_label_kept_unless_bare_and_over_dates_only_259(cell):
+    row = [{"text": "Workshop lead"}, {"text": cell}]
+    assert split_merged_cells_in_row(row) == [row]
+
+
 def _all_lines(rows):
     return sorted(
         line.strip() for r in rows for c in r for line in c["text"].split("\n") if line.strip()
