@@ -1,4 +1,5 @@
-"""source_line_coverage (doctor/lints/coverage.py, #1588).
+"""source_line_coverage (doctor/lints/coverage.py, #1588) and tracked_only_text
+(HFQYOM KYRYIJ-01, #1205).
 
 Synthetic fixtures only: invented titles, people and places.
 
@@ -7,6 +8,8 @@ Synthetic fixtures only: invented titles, people and places.
 import sys
 from pathlib import Path
 
+import pytest
+
 _SRC = Path(__file__).resolve().parents[2]
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
@@ -14,7 +17,10 @@ if str(_SRC) not in sys.path:
 from unified_pipeline.doctor.lints.coverage import (  # noqa: E402
     ALIGN_GROUP_MAX,
     COVERAGE_EVIDENCE_MAX,
+    TRACKED_ONLY_EVIDENCE_WORDS,
+    TRACKED_ONLY_MIN_WORDS,
     lint_source_line_coverage,
+    lint_tracked_only_text,
 )
 from unified_pipeline.doctor.shared import TABLE_ROW_JOINER  # noqa: E402
 from unified_pipeline.stage_4_5_research_summary import (
@@ -820,3 +826,142 @@ def test_stage2_text_break_reads_every_line_and_a_sub_point_only_for_its_own_ent
     assert [_rendered_share(_LOST, "", headings, view) for view in views] == [1.0, 1.0, 0.0, 1.0]
     shared = _Output(_p(_KEPT), [_DeletedLine(0, _LOST, None)])
     assert _rendered_share(_LOST, "", headings, shared.read_by(frozenset({8}))) == 1.0
+
+
+# ------------------------------------------------ tracked_only_text (KYRYIJ-01)
+
+#: Entry 20's CV line: a citation, then the owner's role note (invented).
+_ROLE_NOTE = "I oversaw sprocket staining and interpreted the gizmo slides"
+_NOTED_CITATION = f"{_CITATION_20}\t{_ROLE_NOTE}"
+#: The citation as stage 5d rewrote it: the note is not in it.
+_REWRITTEN_20 = "Doe JA, Roe R. Widget torsion in gerbils. J Widget Sci 2019;3:1-5."
+
+
+def _4(*entries):
+    """Stage-4 entries: (element_idx_start, taxonomy_code, text)."""
+    return {"entries": [{"element_idx_start": idx, "taxonomy_code": code, "text": text,
+                         "extracted_fields": {}}
+                        for idx, code, text in entries]}
+
+
+def _tracked(text=_NOTED_CITATION, live=(_REWRITTEN_20,), deleted=(_NOTED_CITATION,), code="S1",
+             subpoints=None):
+    """The lint over entry 20, rendered as `live` with `deleted` struck."""
+    return lint_tracked_only_text(_4((20, code, text)), _p(*live), _p(*deleted), subpoints)
+
+
+def test_a_role_note_only_in_the_struck_cv_line_is_reported_on_its_entry():
+    """KYRYIJ-01: stage 6 struck the CV line and inserted the rewritten
+    citation, so the note's words are only deleted text."""
+    [finding] = _tracked()
+    assert finding["severity"] == "WARN"
+    assert finding["message"].startswith("entry 20 (S1): 6 word(s) ")
+    assert finding["evidence"] == ["oversaw, sprocket, staining, interpreted, gizmo, slides",
+                                   _NOTED_CITATION[:100]]
+
+
+def test_a_note_the_document_also_prints_live_is_silent():
+    assert _tracked(live=(_REWRITTEN_20, _ROLE_NOTE)) == []
+
+
+def test_a_note_offered_as_a_sub_point_is_delivered():
+    """A #1205 sub-point is a tracked deletion stage 6 writes on purpose."""
+    assert _tracked(subpoints=_subpoints((20, _ROLE_NOTE))) == []
+
+
+def test_words_in_no_deletion_are_another_lints_loss():
+    assert _tracked(deleted=(_CITATION_20,)) == []
+
+
+def test_fewer_than_the_floor_of_tracked_only_words_is_silent():
+    """Three of the six words still printed elsewhere leaves three: the
+    floor. Four printed leaves two: a reworded phrase, not a lost note."""
+    assert TRACKED_ONLY_MIN_WORDS == 3
+    assert len(_tracked(live=(_REWRITTEN_20, "Sprocket staining slides"))) == 1
+    assert _tracked(live=(_REWRITTEN_20, "Sprocket staining gizmo slides")) == []
+
+
+def test_a_capitalised_word_is_a_name_or_title_not_prose():
+    """Stage 5d writes "Doe JA" for "Jane Doe" and abbreviates journals, so
+    a capitalised word only in the struck line is a reformat."""
+    text = "Jane Alpha Doe, Richard Bravo Roe. Gerbil Widgetry Quarterly. 2019"
+    assert _tracked(text=text, deleted=(text,)) == []
+
+
+def test_citation_furniture_is_no_lost_word():
+    text = f"{_CITATION_20} epub ahead of print, ecollection, available online, accepted in press"
+    assert _tracked(text=text, deleted=(text,)) == []
+
+
+@pytest.mark.parametrize("word", ["ahead", "print", "ecollection", "available",
+                                  "online", "press", "accepted", "submitted"])
+def test_each_furniture_word_is_no_lost_word(word):
+    """Two lost words sit one below the floor, so the furniture word alone
+    decides: AQAJHD 92 fires on "accepted" or "press" if either drops out."""
+    text = f"{_CITATION_20} sprocket gizmo {word}"
+    assert _tracked(text=text, deleted=(text,)) == []
+
+
+def test_a_link_and_a_field_code_are_no_words():
+    """AXZDIK 275 and PSEHEK 1998: a HYPERLINK field code's target and its
+    switches are in the struck line. Any other Word field (INCLUDEPICTURE's
+    relative path) and a curly-quoted switch are field syntax too."""
+    for text in (f'{_CITATION_20} https://example.org/widgets/sprockets/gizmos',
+                 f'{_CITATION_20} HYPERLINK "sockets flanges brackets.html"',
+                 f'{_CITATION_20} HYPERLINK "x" \\o "Persistent sprocket using gizmo widget" \\t "_blank"',
+                 f'{_CITATION_20} INCLUDEPICTURE "media/sprocket gizmo widget.jpeg"',
+                 f'{_CITATION_20} HYPERLINK \u201cx\u201d \\o \u201csprocket using gizmo widget\u201d'):
+        assert _tracked(text=text, deleted=(text,)) == []
+
+
+def test_lower_case_words_quoted_in_prose_are_still_read():
+    """A field name is upper case: a quoted phrase the CV writes after a
+    lower-case word is the owner's text."""
+    note = 'described as "sprocket gizmo widget"'
+    assert len(_tracked(text=note, deleted=(note,))) == 1
+    # A field name has two letters or more ("EQ", "TC"): "A" or "I" is prose.
+    quoted = 'A "sprocket gizmo widget" award'
+    assert len(_tracked(text=quoted, deleted=(quoted,))) == 1
+    # A field code ends at its own closing quote, not the line's last one.
+    after = 'HYPERLINK \u201cx\u201d oversaw sprocket staining, \u201cgizmo\u201d'
+    assert len(_tracked(text=after, deleted=(after,))) == 1
+    # A field name is a whole token: the upper-case tail of "mRNA" is none.
+    tail = 'profiled mRNA "sprocket gizmo widget"'
+    assert len(_tracked(text=tail, deleted=(tail,))) == 1
+    # Word writes a space between a field name or switch and its argument:
+    # an acronym or a backslash glued to a quote is the owner's text.
+    for glued in ('funded by NIH"sprocket gizmo widget"', 'oversaw \\o"sprocket gizmo widget"'):
+        assert len(_tracked(text=glued, deleted=(glued,))) == 1
+
+
+def test_a_word_one_printed_word_starts_is_delivered():
+    """"manuscript" printed as "manuscripts", "interpretation" as
+    "interpret": one word to a reader."""
+    note = "drafted manuscript interpretation"
+    assert len(_tracked(text=note, deleted=(note,), live=("unrelated text",))) == 1
+    assert _tracked(text=note, deleted=(note,), live=("manuscripts",)) == []
+    assert _tracked(text=note, deleted=(note,), live=("interpret",)) == []
+    assert _tracked(text=note, deleted=(note,), live=("draft",)) == []  # the shortest word read
+
+
+def test_a_repeated_word_counts_once():
+    note = "oversaw oversaw oversaw staining"
+    assert _tracked(text=note, deleted=(note,)) == []
+
+
+def test_the_evidence_quotes_a_capped_number_of_words():
+    note = " ".join(f"{word}ing" for word in ("alpha", "bravo", "charl", "delta", "echoo", "foxtr",
+                                              "golfe", "hotel", "india"))
+    [finding] = _tracked(text=note, deleted=(note,))
+    assert finding["message"].startswith("entry 20 (S1): 9 word(s) ")
+    assert len(finding["evidence"][0].split(", ")) == TRACKED_ONLY_EVIDENCE_WORDS
+
+
+def test_a_personal_data_entry_is_not_read():
+    """The protected-data pass strikes the home contact by design."""
+    assert _tracked(code="A") == []
+
+
+def test_no_tracked_deletion_is_silent():
+    assert lint_tracked_only_text(_4((20, "S1", _NOTED_CITATION)), _p(_REWRITTEN_20)) == []
+    assert lint_tracked_only_text(_4((20, "S1", _NOTED_CITATION)), _p(_REWRITTEN_20), _p("")) == []
