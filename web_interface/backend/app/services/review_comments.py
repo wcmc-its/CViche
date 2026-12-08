@@ -219,6 +219,8 @@ REVIEW_FLAGS = {
     "licensure_row_not_licence": ("This is a certificate or course, not a licence, board "
                                   "certification or award: move it to Other Educational "
                                   "Experiences, or to Board Certification if a board grants it."),
+    "search_committee_role": ("This role may be the title the search committee was recruiting "
+                              "for, not your role on it: check it against your CV."),
     "stage2_unaccounted": "Part of your CV was never read: check this section against the CV.",
     "record_date_shift": ("Dates, places or titles in this list may belong to the entry before "
                           "or after: check each against your CV."),

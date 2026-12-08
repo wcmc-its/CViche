@@ -658,6 +658,16 @@ Lints, ranked by the severity of the failure class they catch:
                           `model_review=True` (the orchestrator does, unless
                           CVICHE_DOCTOR_MODEL_REVIEW=0); dispatched by hand
                           after the gates. Reads stage 2 and the docx
+14bj. search_committee_role a P or Q1-Q3 record whose role names a title
+                          (Chair, Dean, Director, Chief ...) that the entry
+                          text writes only as the post a search committee
+                          recruits for: "Chair of Surgery Search Committee",
+                          "Search Committee for Dean", "Search Committee,
+                          Section Chief" (#1573; HFQYOM KYRYIJ-06). Quiet on
+                          "Chair, Search Committee for Dean". INFO, since
+                          "Chair of X Search Committee" can also name the
+                          committee's chair (SCR-1). One per entry. Reads
+                          stage 4
 
 Lints 14-17 (plus 5a, stage3b_fallback_ratio, above) are the quality-score
 HARD-FAIL gates and sit outside that ranking: they are the only ERROR-by-
@@ -791,6 +801,7 @@ from unified_pipeline.doctor.lints.extraction import (  # noqa: F401,E402
     lint_role_consistency,
     lint_span_count,
     lint_record_cut_in_two,
+    lint_search_committee_role,
     lint_stage3b_duplicate_drops,
     lint_taxonomy_code_coverage,
     lint_under_extraction,
@@ -1084,6 +1095,7 @@ KNOWN_LINTS = (
     "licensure_row_not_licence",
     "dedup_merged",
     "stage3b_duplicate_drops",
+    "search_committee_role",
     "owner_contact_missing",
     "pipeline_errors_present",
     "no_output",
@@ -1438,6 +1450,9 @@ LINT_PREVALENCE = {
     # 498 stored runs, stage 3b's marks replayed on origin/dev ddcd64b3,
     # 2026-11-19.
     "stage3b_duplicate_drops": 0.08,
+    # search_committee_role (#1573; SCR-1 in doctor/PRECISION.md): 4 of 454
+    # stored stage-4 runs of the unitA farm, origin/dev 74013e49, 2026-12-08.
+    "search_committee_role": 0.009,
     # model_review (MR-V2 in doctor/PRECISION.md): findings on 31 of 32
     # labelled runs, the 16 KFUTTD/BRAQDE and 16 older ones, 2026-11-20.
     "model_review": 0.97,
@@ -2096,6 +2111,7 @@ LINT_REGISTRY: tuple[LintSpec, ...] = (
     LintSpec("dedup_merged", lint_dedup_merged, ("stage_6_report",),
              optional=("blocks", "stage_5d")),
     LintSpec("stage3b_duplicate_drops", lint_stage3b_duplicate_drops, ("stage_3b",)),
+    LintSpec("search_committee_role", lint_search_committee_role, ("stage_4",)),
 )
 
 #: The views read from the stage-6 docx.

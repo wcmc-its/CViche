@@ -6595,14 +6595,14 @@ def test_run_doctor_tolerates_missing_artifacts(tmp_path):
     root = tmp_path / "empty"
     root.mkdir()
     payload = run_doctor(root, "NOPE")
-    # One skip per lint in KNOWN_LINTS (90), except no_output: it never even
+    # One skip per lint in KNOWN_LINTS (91), except no_output: it never even
     # reached stage 4, so its "has_stage4 and not has_docx..." condition is
     # False and it emits NOTHING, not a skip -- it is dispatched by hand
     # (booleans, not `_ready()`-checked content) precisely so an incomplete
     # run like this one is silent rather than reported as "no output" (#745).
     # stage_failure_recorded skips nothing either: no stage-error record is
     # the normal clean case, read as an empty list (#1174).
-    assert len(payload["findings"]) == 88
+    assert len(payload["findings"]) == 89
     assert all(f["lint"] != "no_output" for f in payload["findings"])
     assert all(f["severity"] == "INFO" and "skipped" in f["message"]
                for f in payload["findings"])
@@ -6931,6 +6931,25 @@ def test_run_doctor_wires_stage3b_duplicate_drops_to_stage_3b(tmp_path):
     from unified_pipeline.run_doctor import LINT_PREVALENCE
     assert LINT_PREVALENCE["stage3b_duplicate_drops"] == round(40 / 498, 2)
 
+
+
+def test_run_doctor_wires_search_committee_role_to_stage_4(tmp_path):
+    """#1573 (KYRYIJ-06): a committee role that is the post the search
+    committee recruits for is reported from the stage-4 artifact alone."""
+    root = _build_clean_run(tmp_path)
+    assert not [f for f in run_doctor(root, _UID)["findings"] if f["lint"] == "search_committee_role"]
+    fields_path = next((root / "stage_4_field_extraction").glob(f"{_UID}*_fields.json"))
+    stage4 = json.loads(fields_path.read_text())
+    stage4["entries"].append({
+        "element_idx_start": 140, "element_idx_end": 140, "taxonomy_code": "P",
+        "text": "2031 Chair of Surgery Search Committee, Example University",
+        "extracted_fields": {"committee_name": "Surgery Search Committee", "role": "Chair"}})
+    fields_path.write_text(json.dumps(stage4))
+    [finding] = [f for f in run_doctor(root, _UID)["findings"] if f["lint"] == "search_committee_role"]
+    assert finding["severity"] == "INFO"
+    assert finding["message"].startswith("entry 140 (P): role 'Chair' --")
+    from unified_pipeline.run_doctor import LINT_PREVALENCE
+    assert LINT_PREVALENCE["search_committee_role"] == round(4 / 454, 3)
 
 def test_run_doctor_hard_fail_gate_makes_an_undeliverable_run_an_error(tmp_path):
     """web139: score 25, RED, do-not-deliver — but worst=WARN, indistinguishable

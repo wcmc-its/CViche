@@ -662,6 +662,13 @@ LINT_COPY = {
         "shown as an award in Honors.",
         "Move the row to Other Educational Experiences (certificates), or to Board "
         "Certification when a certifying board grants it."),
+    "search_committee_role": LintCopy(
+        "Recruited title shown as your role",
+        "A search committee line names the post it was recruiting for, such as \"Chair of "
+        "Surgery Search Committee\", and the document shows that title (Chair) as your role on "
+        "the committee.",
+        "Check the role against the source CV: if you were a member, change it to Member, or to "
+        "the role you held."),
 }
 
 # #1388: a rerun of the same CV helps only when the failure was a passing one,

@@ -5112,6 +5112,139 @@ def lint_appointment_title_overlong(stage4: dict) -> list[dict]:
     return findings
 
 
+# --- search_committee_role ---------------------------------------------------
+#
+# A search committee line names the post it recruits for: "Chair of Surgery
+# Search Committee", "Search Committee for Dean", "Search Committee, Section
+# Chief". Stage 4 can take that post as the owner's `role` on the committee,
+# so the committees table says the owner was a Chair or a Director when they
+# sat on the committee that hired one (#1573; HFQYOM KYRYIJ-06: "Chair of
+# Surgery Search Committee" rendered with role Chair). The lint reports a
+# record whose role names a title the entry text writes only as such a post.
+# "Chair, Search Committee for Dean" is quiet: its "Chair" is not the post.
+
+#: Codes whose `role` renders as the owner's role on a committee or in a
+#: society: institutional committees (P) and the Q service rows.
+SEARCH_COMMITTEE_ROLE_CODES = frozenset({"P", "Q1", "Q2", "Q3"})
+#: Titles a search committee recruits for. A role naming none of them (a
+#: Member, a Representative) cannot be a recruited post.
+_RECRUITED_TITLES = ("chair", "chairman", "chairwoman", "chairperson", "dean", "director",
+                     "chief", "president", "provost", "head", "chancellor", "officer",
+                     "editor", "manager", "administrator")
+_RECRUITED_TITLE_RE = re.compile(rf"\b(?:{'|'.join(_RECRUITED_TITLES)})\b", re.IGNORECASE)
+_SEARCH_COMMITTEE = r"search\s+committees?"
+#: "Search Committee for <post>", "Search Committee to recruit <post>": the
+#: span after the connector, up to a comma or other break.
+_COMMITTEE_FOR_RE = re.compile(
+    rf"{_SEARCH_COMMITTEE}\s+(?:for|to\s+(?:recruit|select|hire|find|identify))\b[^,;|.()\t]*",
+    re.IGNORECASE)
+#: "Search Committee, <unit>, <post>", "Search Committees<tab><post> <year>":
+#: the list after the committee, up to a sentence or cell break.
+_COMMITTEE_LIST_RE = re.compile(rf"{_SEARCH_COMMITTEE}\s*[,:\t–—-][^;|.()]*", re.IGNORECASE)
+#: What splits a committee list into its items.
+_COMMITTEE_LIST_BREAKS = ",:\t"
+#: In "<title> of <X> Search Committee", an X that makes the committee the
+#: title's object, not the post: it recruits faculty or staff, names its own
+#: post ("Chair of the Dean Search Committee"), or is only an article.
+_NOT_A_RECRUITED_POST_RE = re.compile(
+    rf"\b(?:faculty|positions?|staff|{'|'.join(_RECRUITED_TITLES)})\b|^(?:an?|the|new)$",
+    re.IGNORECASE)
+#: "Chair of the Search Committee ..." reads as the committee's chair; "Chair
+#: of the Department of Surgery Search Committee" names a post.
+_THE_UNIT_RE = re.compile(
+    r"the\s+(?:department|division|section|school|college|institute|center|centre)\s+of\b",
+    re.IGNORECASE)
+_ARTICLE_THE = "the "
+#: A list item that is only the committee's own officer, once dates go:
+#: "Search Committee, Chair 2010", "Search Committee, Co-Chair".
+_COMMITTEE_OFFICER_PREFIX_RE = re.compile(r"^(?:co|vice)[\s-]*", re.IGNORECASE)
+_LIST_ITEM_DATES_RE = re.compile(r"[\d/–—-]+|\b(?:present|current)\b", re.IGNORECASE)
+
+
+def _title_re(title: str) -> re.Pattern[str]:
+    return re.compile(rf"\b{re.escape(title)}\b", re.IGNORECASE)
+
+
+def _posts_before_committee(text: str, title: str) -> set[int]:
+    """Offsets of `title` written as "<title> [of|for X] Search Committee"."""
+    pattern = re.compile(
+        rf"\b{re.escape(title)}\b(?:\s+(?:of|for)\s+([^,;|\t()]{{1,80}}?))?\s+{_SEARCH_COMMITTEE}",
+        re.IGNORECASE)
+    starts = set()
+    for match in pattern.finditer(text):
+        post_of = (match.group(1) or "").strip()
+        if _NOT_A_RECRUITED_POST_RE.search(post_of):
+            continue
+        if post_of.lower().startswith(_ARTICLE_THE) and not _THE_UNIT_RE.match(post_of):
+            continue
+        starts.add(match.start())
+    return starts
+
+
+def _posts_after_committee_for(text: str, title: str) -> set[int]:
+    """Offsets of `title` inside "Search Committee for|to recruit ...". """
+    return {match.start() + hit.start()
+            for match in _COMMITTEE_FOR_RE.finditer(text)
+            for hit in _title_re(title).finditer(match.group(0))}
+
+
+def _list_item(span: str, start: int, end: int) -> str:
+    """The item of a committee list holding span[start:end], dates dropped."""
+    begin = max(span.rfind(brk, 0, start) for brk in _COMMITTEE_LIST_BREAKS) + 1
+    ends = [at for at in (span.find(brk, end) for brk in _COMMITTEE_LIST_BREAKS) if at >= 0]
+    return " ".join(_LIST_ITEM_DATES_RE.sub(" ", span[begin:min(ends, default=len(span))]).split())
+
+
+def _posts_in_committee_list(text: str, title: str) -> set[int]:
+    """Offsets of `title` in a list after "Search Committee," whose item is
+    more than the bare title: "Section Chief" is a post, "Chair" the officer."""
+    starts = set()
+    for match in _COMMITTEE_LIST_RE.finditer(text):
+        span = match.group(0)
+        for hit in _title_re(title).finditer(span):
+            item = _COMMITTEE_OFFICER_PREFIX_RE.sub("", _list_item(span, hit.start(), hit.end()))
+            if item.lower() != hit.group(0).lower():
+                starts.add(match.start() + hit.start())
+    return starts
+
+
+def _recruited_titles(role: str, text: str) -> list[str]:
+    """The titles in `role`, when the text writes every one of them, and
+    only as the post a search committee recruits for; else empty."""
+    titles = sorted({hit.group(0).lower() for hit in _RECRUITED_TITLE_RE.finditer(role)})
+    for title in titles:
+        written = {hit.start() for hit in _title_re(title).finditer(text)}
+        posts = (_posts_before_committee(text, title) | _posts_after_committee_for(text, title)
+                 | _posts_in_committee_list(text, title))
+        if not written or written - posts:
+            return []
+    return titles
+
+
+def lint_search_committee_role(stage4: dict) -> list[dict]:
+    """A P or Q1-Q3 record whose `role` names a title (Chair, Dean, Director,
+    Chief ...) that the entry text writes only as the post a search committee
+    recruits for (#1573, KYRYIJ-06). INFO: "Chair of Surgery Search
+    Committee" can also be read as chairing a committee so named (SCR-1 in
+    doctor/PRECISION.md). One finding per entry, naming each such role."""
+    findings = []
+    for entry in _fields_entries(stage4):
+        if entry.code not in SEARCH_COMMITTEE_ROLE_CODES:
+            continue
+        roles = [role for role in (str(record.get("role") or "").strip()
+                                   for record in _split_records(entry.fields))
+                 if _recruited_titles(role, entry.text)]
+        if not roles:
+            continue
+        findings.append(_finding(
+            "search_committee_role", "INFO",
+            f"entry {entry.element_idx} ({entry.code}): role "
+            f"{', '.join(repr(role) for role in roles)} -- the post the search committee "
+            f"recruits for, not the owner's role on it",
+            [entry.text[:FIELD_EVIDENCE_VALUE_CHARS]]))
+    return findings
+
+
 # --- footer_in_record --------------------------------------------------------
 #
 # A PDF's running page footer that the converter kept as body text reaches the

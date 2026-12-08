@@ -107,6 +107,7 @@ from unified_pipeline.doctor.lints.extraction import (  # noqa: E402
     owner_pi_role_empty_tables,
     lint_span_count,
     lint_record_cut_in_two,
+    lint_search_committee_role,
     lint_stage3b_duplicate_drops,
     lint_under_extraction,
     lint_wrong_start_date,
@@ -5812,6 +5813,81 @@ def test_appointment_title_overlong_judges_a_role_list_by_its_longest_role():
 def test_appointment_title_overlong_silent(entry):
     assert _overlong(entry) == []
 
+
+
+# lint_search_committee_role (#1573, HFQYOM KYRYIJ-06): a committee role that
+# is the post the search committee recruits for. Every line is made up.
+
+def _search_role(text, role, code="P", **extra):
+    return lint_search_committee_role({"entries": [_fields_entry(
+        code, {"committee_name": "Example Search Committee", "role": role, **extra},
+        text=text, idx=140)]})
+
+
+@pytest.mark.parametrize(("text", "role"), [
+    ("2031 Chair of Surgery Search Committee, Example University", "Chair"),  # KYRYIJ-06
+    ("Chair of Example Medicine Search Committee | Member | Example University | 2031", "Chair"),
+    ("Chair of the Department of Example Studies Search Committee, 2031", "Chair"),
+    ("Dean Search Committee, Example College, 2031", "Dean"),
+    ("Member, Search Committee for Dean of the Example School, 2031", "Dean"),
+    ("Search Committee to recruit a Director of Example Care, 2031", "Director"),
+    ("Search Committee, Example Chemistry, Section Chief, Example Hospital\t2031-2032",
+     "Section Chief"),
+    ("Search Committees\tMedical Director 2031-2032", "Medical Director"),
+])
+def test_search_committee_role_fires_on_the_recruited_post(text, role):
+    findings = _search_role(text, role)
+    assert len(findings) == 1
+    assert (findings[0]["lint"], findings[0]["severity"]) == ("search_committee_role", "INFO")
+    assert findings[0]["message"] == (
+        f"entry 140 (P): role {role!r} -- the post the search committee recruits for, "
+        f"not the owner's role on it")
+    assert findings[0]["evidence"] == [text[:FIELD_EVIDENCE_VALUE_CHARS]]
+
+
+@pytest.mark.parametrize("code", ["Q1", "Q2", "Q3"])
+def test_search_committee_role_reads_the_service_codes(code):
+    assert len(_search_role("Chair of Surgery Search Committee, 2031", "Chair", code=code)) == 1
+
+
+def test_search_committee_role_names_every_split_record_it_holds():
+    text = "Search Committees\tChief Financial Officer 2031\tMedical Director 2032"
+    records = [{"role": "Chief Financial Officer"}, {"role": "Medical Director"}]
+    [finding] = _search_role(text, "Medical Director", stage4_records=records)
+    assert "role 'Chief Financial Officer', 'Medical Director' --" in finding["message"]
+
+
+@pytest.mark.parametrize(("text", "role"), [
+    ("Chair, Search Committee for Dean of the Example School, 2031", "Chair"),   # owner chaired
+    ("Chair, Search Committee, Chair of Example Studies, 2031", "Chair"),
+    ("Chair of the Search Committee, Example University, 2031", "Chair"),
+    ("Chair of the Example Surgery Search Committee, 2031", "Chair"),
+    ("Chair of Faculty Search Committee, Example Dental Center", "Chair"),
+    ("Chair of the Dean Search Committee, 2031", "Chair"),
+    ("Example Editor-in-Chief Search Committee, Chair | 2031", "Chair"),
+    ("Search Committee, Example Recruitment, Co-Chair 2031", "Co-Chair"),
+    ("Search Committee Chair, Chief of Example Medicine, 2031", "Chair"),
+    ("Search Committee for Example Faculty (Chair), 2031", "Chair"),
+    ("Search Committee, Example Faculty (Chair), 2031", "Chair"),
+    ("Chair of Example Council, Neurology Search Committee, 2031", "Chair"),
+    ("Chair, Example Research Committee, 2031", "Chair"),                      # no search committee
+    ("Chair of Surgery Search Committee, 2031", "Member"),                     # no title in role
+    ("Chairman of Surgery Search Committee, 2031", "Chair"),                   # role never written
+    ("Search Committee for Chief of Example Medicine, Director 2031", "Director"),
+])
+def test_search_committee_role_silent_on_the_owners_own_role(text, role):
+    assert _search_role(text, role) == []
+
+
+@pytest.mark.parametrize("code", ["O", "D1", "N2"])
+def test_search_committee_role_silent_outside_committee_codes(code):
+    assert _search_role("Chair of Surgery Search Committee, 2031", "Chair", code=code) == []
+
+
+def test_search_committee_role_silent_on_a_record_without_role():
+    assert lint_search_committee_role({"entries": [_fields_entry(
+        "P", {"committee_name": "Chair of Surgery Search Committee"},
+        text="Chair of Surgery Search Committee, 2031")]}) == []
 
 # grant_facts (#1588, #1575): grant numbers and dollar amounts, source against
 # the rendered grant table. Every name, title and number below is made up.
