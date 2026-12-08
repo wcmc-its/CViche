@@ -31,6 +31,12 @@ YEAR_FIELDS = frozenset({
     "filing_date", "issue_date", "recertification_date", "submission_date",
     "year", "year_certified",
 })
+# The date of one dated instance. A year inside a range the entry writes is a
+# plausible date of one of its records ("March 2019-21" over three meetings),
+# but not a period's start or end, nor a licence's or certificate's issue,
+# expiry or recertification: "2003-2006" gives no end_date of 2004 (VNUAHA 262
+# held another entry's record).
+RANGE_INTERIOR_FIELDS = frozenset({"date", "year"})
 AMOUNT_FIELDS = frozenset({
     "amount", "annual_funding", "total_funding", "total_funding_requested",
 })
@@ -48,6 +54,18 @@ _YEAR_RE = re.compile(r"(?<!\d)((?:19|20)\d\d)(?!\d)")
 _DIGIT_RUN_RE = re.compile(r"\d+")
 # "2004-6", "2017-18": a range whose end year is written short.
 _SHORT_RANGE_RE = re.compile(r"(?<!\d)((?:19|20)\d\d)\s*[-\u2013/]\s*(\d{1,2})(?!\d)")
+# A range the entry writes, its end in full or short ("2019-2021", "2019-21"):
+# a year inside it is the entry's own (KYRYIJ 739, "March 2019-21" over three
+# meetings, lost its 2020 meeting as another entry's). Not a run of an
+# identifier or citation ("#2012-2016", "12:2003-08", "978-1-2010-15": the start
+# follows a digit, "#", ":", "/" or a dash), not a year and month ("2010-12":
+# a short end of 01-12 is read as neither), not a date's day or another part
+# ("2010-2016/17": the end runs on), and not a wider span than
+# `_MAX_OWN_RANGE_SPAN` years.
+_YEAR_RANGE_RE = re.compile(
+    r"(?<![\d#:/\-\u2013])((?:19|20)\d\d)\s*[-\u2013/]\s*"
+    r"((?:19|20)\d\d|(?!0[1-9]|1[0-2])\d\d|\d)(?![\d/\-\u2013])")
+_MAX_OWN_RANGE_SPAN = 10
 _NUMBER_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
 _PERCENT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*%")
 _NOT_ALNUM_RE = re.compile(r"[^0-9A-Z]")
@@ -113,8 +131,9 @@ _CURRENCY_AMOUNT_RE = re.compile(r"\$\s*[\d,.]+")
 
 class TextFacts(NamedTuple):
     """The checkable tokens of one entry's text. `runs_outside_amounts`,
-    `mistyped_years` and `fte_percents` serve the own-text reading only
-    (#1840); another entry's text is read strictly, without them."""
+    `mistyped_years`, `fte_percents` (#1840) and `range_years` serve the
+    own-text reading only; another entry's text is read strictly, without
+    them."""
 
     years: frozenset[str]
     digit_runs: frozenset[str]
@@ -124,6 +143,7 @@ class TextFacts(NamedTuple):
     runs_outside_amounts: frozenset[str]
     mistyped_years: frozenset[str]
     fte_percents: frozenset[str]
+    range_years: frozenset[str]
 
 
 class GroupGrounding(NamedTuple):
@@ -175,6 +195,17 @@ def _one_keystroke_years(run: str) -> set[str]:
     return {candidate for candidate in candidates if _YEAR_RE.fullmatch(candidate)}
 
 
+def _range_years(text: str) -> frozenset[str]:
+    """The years strictly inside each range `text` writes ("2019-21" holds
+    2020), for a range of at most `_MAX_OWN_RANGE_SPAN` years."""
+    years: set[str] = set()
+    for start, end in _YEAR_RANGE_RE.findall(text):
+        first, last = int(start), int(start[:len(start) - len(end)] + end)
+        if last <= first + _MAX_OWN_RANGE_SPAN:
+            years.update(str(year) for year in range(first + 1, last))
+    return frozenset(years)
+
+
 def _mistyped_years(text: str) -> frozenset[str]:
     runs = {match.group("run") for pattern in _MISTYPED_YEAR_CONTEXT_RES
             for match in pattern.finditer(text)}
@@ -191,6 +222,7 @@ def text_facts(text: str) -> TextFacts:
         alnum=_NOT_ALNUM_RE.sub("", text.upper()),
         mistyped_years=_mistyped_years(text),
         fte_percents=_fte_percents(text),
+        range_years=_range_years(text),
     )
 
 
@@ -227,10 +259,13 @@ def _year_in_own_text(year: str, own: TextFacts) -> bool:
 
 def _in_own_text(field: str, token: str, own: TextFacts) -> bool:
     """Whether the entry's own text holds `token`, read generously (see
-    `_year_in_own_text`); an amount or percent anywhere counts, and an effort
-    the entry writes as a fraction of a full-time post ("0.100 FTE" is 10%)."""
+    `_year_in_own_text`), and a year inside a range the entry writes for the
+    date of one dated instance (`RANGE_INTERIOR_FIELDS`); an amount
+    or percent anywhere counts, and an effort the entry writes as a fraction
+    of a full-time post ("0.100 FTE" is 10%)."""
     if field in YEAR_FIELDS:
-        return _year_in_own_text(token, own)
+        return (_year_in_own_text(token, own)
+                or (field in RANGE_INTERIOR_FIELDS and token in own.range_years))
     if field in IDENTIFIER_FIELDS:
         return token in own.alnum
     if field in PERCENT_FIELDS and _percent_key(float(token)) in own.fte_percents:
