@@ -5134,15 +5134,21 @@ _RECRUITED_TITLES = ("chair", "chairman", "chairwoman", "chairperson", "dean", "
 _RECRUITED_TITLE_RE = re.compile(rf"\b(?:{'|'.join(_RECRUITED_TITLES)})\b", re.IGNORECASE)
 _SEARCH_COMMITTEE = r"search\s+committees?"
 #: "Search Committee for <post>", "Search Committee to recruit <post>": the
-#: span after the connector, up to a comma or other break.
+#: span after the connector, up to a comma, a dash or other break, so the
+#: owner's own role after a dash ("... for Chief of Surgery - Chair") is not
+#: read as part of the post. A hyphen inside a word ("Vice-Chair") is kept.
 _COMMITTEE_FOR_RE = re.compile(
-    rf"{_SEARCH_COMMITTEE}\s+(?:for|to\s+(?:recruit|select|hire|find|identify))\b[^,;|.()\t]*",
+    rf"{_SEARCH_COMMITTEE}\s+(?:for|to\s+(?:recruit|select|hire|find|identify))\b"
+    r"(?:(?!\s-\s)[^,;|.()\t–—])*",
     re.IGNORECASE)
 #: "Search Committee, <unit>, <post>", "Search Committees<tab><post> <year>":
-#: the list after the committee, up to a sentence or cell break.
-_COMMITTEE_LIST_RE = re.compile(rf"{_SEARCH_COMMITTEE}\s*[,:\t–—-][^;|.()]*", re.IGNORECASE)
-#: What splits a committee list into its items.
-_COMMITTEE_LIST_BREAKS = ",:\t"
+#: the list after the committee's lead-in (group 1), up to a sentence or
+#: cell break. The lead-in is not part of the list: in "Search Committee -
+#: Chair" the item is "Chair", the committee's own officer.
+_COMMITTEE_LIST_RE = re.compile(rf"{_SEARCH_COMMITTEE}\s*[,:\t–—-]([^;|.()]*)", re.IGNORECASE)
+#: What splits a committee list into its items: a comma, a colon, a tab, an
+#: en or em dash, or a hyphen with a space on each side.
+_COMMITTEE_LIST_BREAK_RE = re.compile(r"[,:\t–—]|\s-\s")
 #: In "<title> of <X> Search Committee", an X that makes the committee the
 #: title's object, not the post: it recruits faculty or staff, names its own
 #: post ("Chair of the Dean Search Committee"), or is only an article.
@@ -5156,8 +5162,10 @@ _THE_UNIT_RE = re.compile(
     re.IGNORECASE)
 _ARTICLE_THE = "the "
 #: A list item that is only the committee's own officer, once dates go:
-#: "Search Committee, Chair 2010", "Search Committee, Co-Chair".
-_COMMITTEE_OFFICER_PREFIX_RE = re.compile(r"^(?:co|vice)[\s-]*", re.IGNORECASE)
+#: "Search Committee, Chair 2010", "Search Committee, Co-Chair",
+#: "Search Committee: Committee Chair".
+_COMMITTEE_OFFICER_PREFIX_RE = re.compile(
+    r"^(?:(?:search\s+)?committee\s+)?(?:(?:co|vice)[\s-]*)?", re.IGNORECASE)
 _LIST_ITEM_DATES_RE = re.compile(r"[\d/–—-]+|\b(?:present|current)\b", re.IGNORECASE)
 
 
@@ -5188,11 +5196,13 @@ def _posts_after_committee_for(text: str, title: str) -> set[int]:
             for hit in _title_re(title).finditer(match.group(0))}
 
 
-def _list_item(span: str, start: int, end: int) -> str:
-    """The item of a committee list holding span[start:end], dates dropped."""
-    begin = max(span.rfind(brk, 0, start) for brk in _COMMITTEE_LIST_BREAKS) + 1
-    ends = [at for at in (span.find(brk, end) for brk in _COMMITTEE_LIST_BREAKS) if at >= 0]
-    return " ".join(_LIST_ITEM_DATES_RE.sub(" ", span[begin:min(ends, default=len(span))]).split())
+def _list_item(items: str, start: int, end: int) -> str:
+    """The item of a committee list holding items[start:end], dates dropped."""
+    begin = max((brk.end() for brk in _COMMITTEE_LIST_BREAK_RE.finditer(items, 0, start)),
+                default=0)
+    stop = next((brk.start() for brk in _COMMITTEE_LIST_BREAK_RE.finditer(items, end)),
+                len(items))
+    return " ".join(_LIST_ITEM_DATES_RE.sub(" ", items[begin:stop]).split())
 
 
 def _posts_in_committee_list(text: str, title: str) -> set[int]:
@@ -5200,11 +5210,11 @@ def _posts_in_committee_list(text: str, title: str) -> set[int]:
     more than the bare title: "Section Chief" is a post, "Chair" the officer."""
     starts = set()
     for match in _COMMITTEE_LIST_RE.finditer(text):
-        span = match.group(0)
-        for hit in _title_re(title).finditer(span):
-            item = _COMMITTEE_OFFICER_PREFIX_RE.sub("", _list_item(span, hit.start(), hit.end()))
+        items = match.group(1)
+        for hit in _title_re(title).finditer(items):
+            item = _COMMITTEE_OFFICER_PREFIX_RE.sub("", _list_item(items, hit.start(), hit.end()))
             if item.lower() != hit.group(0).lower():
-                starts.add(match.start() + hit.start())
+                starts.add(match.start(1) + hit.start())
     return starts
 
 

@@ -658,13 +658,15 @@ Lints, ranked by the severity of the failure class they catch:
                           `model_review=True` (the orchestrator does, unless
                           CVICHE_DOCTOR_MODEL_REVIEW=0); dispatched by hand
                           after the gates. Reads stage 2 and the docx
-14bj. search_committee_role a P or Q1-Q3 record whose role names a title
+14bl. search_committee_role a P or Q1-Q3 record whose role names a title
                           (Chair, Dean, Director, Chief ...) that the entry
                           text writes only as the post a search committee
                           recruits for: "Chair of Surgery Search Committee",
                           "Search Committee for Dean", "Search Committee,
                           Section Chief" (#1573; HFQYOM KYRYIJ-06). Quiet on
-                          "Chair, Search Committee for Dean". INFO, since
+                          "Chair, Search Committee for Dean" and on the
+                          owner's role after a dash ("Search Committee -
+                          Chair"). INFO, since
                           "Chair of X Search Committee" can also name the
                           committee's chair (SCR-1). One per entry. Reads
                           stage 4

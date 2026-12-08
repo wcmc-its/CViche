@@ -5834,6 +5834,8 @@ def _search_role(text, role, code="P", **extra):
     ("Search Committee, Example Chemistry, Section Chief, Example Hospital\t2031-2032",
      "Section Chief"),
     ("Search Committees\tMedical Director 2031-2032", "Medical Director"),
+    ("Search Committee – Section Chief, Example Hospital, 2031", "Section Chief"),
+    ("Search Committee for Vice-Chair of Example Medicine, 2031", "Vice-Chair"),
 ])
 def test_search_committee_role_fires_on_the_recruited_post(text, role):
     findings = _search_role(text, role)
@@ -5874,6 +5876,32 @@ def test_search_committee_role_names_every_split_record_it_holds():
     ("Chair of Surgery Search Committee, 2031", "Member"),                     # no title in role
     ("Chairman of Surgery Search Committee, 2031", "Chair"),                   # role never written
     ("Search Committee for Chief of Example Medicine, Director 2031", "Director"),
+    # The X of "<title> of X Search Committee" recruits no post.
+    ("Chair of Example Positions Search Committee, 2031", "Chair"),
+    ("Chair of Example Position Search Committee, 2031", "Chair"),
+    ("Chair of Example Nursing Staff Search Committee, 2031", "Chair"),
+    ("Chair of Dean Search Committee, 2031", "Chair"),
+    ("Chair of the Department Search Committee, 2031", "Chair"),
+    # The owner's own role after a dash, a colon or a tab.
+    ("Search Committee - Chair (2030-2031)", "Chair"),
+    ("Search Committee-Chair, 2031", "Chair"),
+    ("Dean Search Committee – Chair, 2031", "Chair"),
+    ("Example Faculty Search Committee - Chair", "Chair"),
+    ("Search Committee — Chair 2030-2031", "Chair"),
+    ("Search Committee – Co-Chair", "Co-Chair"),
+    ("Search Committee, Example Recruitment\tChair 2031", "Chair"),
+    ("Search Committee, Example Recruitment: Chair 2031", "Chair"),
+    ("Search Committee, Example Recruitment - Chair 2031", "Chair"),
+    ("Search Committee, Example Recruitment – Chair 2031", "Chair"),
+    ("Search Committee, Example Recruitment — Chair 2031", "Chair"),
+    ("Search Committee, Chair, Example University, 2031", "Chair"),
+    ("Search Committee, Committee Chair, 2031", "Chair"),
+    ("Search Committee: Committee Chair, 2031", "Committee Chair"),
+    ("Search Committee: Search Committee Chair, 2031", "Chair"),
+    # A dash ends the post after "Search Committee for".
+    ("Search Committee for Chief of Example Surgery - Chair", "Chair"),
+    ("Search Committee for Chief of Example Surgery – Chair", "Chair"),
+    ("Search Committee for Chief of Example Surgery — Chair", "Chair"),
 ])
 def test_search_committee_role_silent_on_the_owners_own_role(text, role):
     assert _search_role(text, role) == []
