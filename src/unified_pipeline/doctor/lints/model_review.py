@@ -70,9 +70,12 @@ KIND_LABELS = {
 }
 #: The kinds a finding is WARN for, so the quality score counts it. MR-V2 and
 #: MR-P1 pooled, exactly as worded: field_lost 67 of 76 (88%), duplicated 22
-#: of 22. record_lost (12 of 16, the misses real but worded partly wrong),
-#: merged (2 of 3), split (1 of 2) and the rest stay INFO until more verdicts.
-WARN_KINDS = frozenset({"field_lost", "duplicated"})
+#: of 22. record_lost 25 of 29 (86%) with MR-H1's 13 autopsy-checked
+#: production findings (13 of 13; the 4 misses are partial, real but worded
+#: partly wrong). wrong_value (60%, and no better on the model's own high
+#: severity or confidence), merged (2 of 3), split (1 of 2) and the rest stay
+#: INFO until more verdicts.
+WARN_KINDS = frozenset({"field_lost", "duplicated", "record_lost"})
 #: The model's word for an output quote it could not find.
 ABSENT = "ABSENT"
 #: Opens the finding that says how much of the CV went unchecked: coverage,
@@ -261,7 +264,7 @@ def _not_checked(failed: Sequence[str], total: int, reason: str) -> dict:
 
 def lint_model_review(stage_2: Mapping, review_text: str,
                       call: Callable[..., dict] | None, usage: LlmUsage | None) -> list[dict]:
-    """Every defect the model names, one INFO finding each, plus one saying
+    """Every defect the model names, one finding each, plus one saying
     which chunks went unchecked. Skipped when ``call`` is None (the review is
     off) or the output document has no text. The first call runs alone, so
     the calls after it read the output document from the prompt cache; when
