@@ -136,9 +136,8 @@ _ROLE_LINE_RE = re.compile(r'(?:^|[\t\n])\s*Role:\s*([^\t\n]+)')
 #: The WCM mentee table's own "Type of Supervision (Research, clinical,
 #: teaching, leadership) | <value>" row, flattened into the entry text by
 #: stage 2. The N3A/N3B schema has no supervision field, so stage 4 never
-#: extracts it and `_infer_supervision_type` guessed from the level instead:
-#: FINSIS rendered "Clinical" for residents whose row read "Research +
-#: Teaching", and blank for mentees with no level.
+#: extracts it, and stage 6 guessed from the level instead: FINSIS rendered
+#: "Clinical" for residents whose row read "Research + Teaching".
 _SUPERVISION_ROW_RE = re.compile(r'Type of Supervision[^|\t\n]*\| *([^|\t\n]+)', re.I)
 
 #: The same label with its value on the same line and no pipe (#1973):
@@ -1091,68 +1090,10 @@ def _source_supervision_type(text: str) -> str:
     return ''
 
 
-#: Level words that imply a Type of Supervision, tried in this order: a
-#: "clinical fellow" is Research (fellow) before it is Clinical. Each word
-#: must START a word -- "resident" matches "residents" but
-#: not "president" -- and the degree abbreviations must be the whole word.
-#: These were bare substrings before #2066, so "ma" in "Pharmacology" or an
-#: institution acronym, and "ms" in "programs", filled "Research" on mentees
-#: whose source states no level at all (OXCCQM: 4 records). The forms that
-#: reached Research only by that accident -- "MSc", "MSPH", "MSW", "MSTP",
-#: "Predoctoral" -- are named. "MS1".."MS4" is a medical student's year, not
-#: a master's degree, so a digit, or a hyphen and a digit ("MS-4", #2194),
-#: ends no match.
-_RESEARCH_DEGREE_RE = re.compile(
-    r'(?<![a-z])(?:phd|thesis|dissertation|(?:pre)?doctoral|mstp(?![a-z]))', re.I)
-_SUPERVISION_LEVEL_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
-    (_RESEARCH_DEGREE_RE, 'Research'),
-    (re.compile(r'(?<![a-z])(?:postdoc|fellow)', re.I), 'Research'),
-    (re.compile(r'(?<![a-z])(?:resident|clinical)', re.I), 'Clinical'),
-    (re.compile(r'(?<![a-z])(?:master|m[sa](?:c|ph|w)?(?![a-z0-9]|-\d))', re.I), 'Research'),
-)
-
-#: The rules read on Site/Position when there is no level (#2066): there a
-#: "clinical" is as often a department, journal or job title ("Department of
-#: Clinical ... Psychology", "Assistant Clinical Professor") as the kind of
-#: supervision, so it counts only before a supervision word ("Clinical
-#: Mentor"); and a degree abbreviation after a comma is a state ("Boston,
-#: MA"), not a master's degree.
-_SITE_SUPERVISION_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
-    *_SUPERVISION_LEVEL_RULES[:2],
-    (re.compile(r'(?<![a-z])(?:resident|clinical (?:mentor|supervis|precept|educat|advis))',
-                re.I), 'Clinical'),
-    (re.compile(r'(?<![a-z])(?:master|(?<!,)(?<!, )m[sa](?:c|ph|w)?(?![a-z0-9]))', re.I),
-     'Research'),
-)
-
 #: The dotted degrees ("Ph.D.", "Ph D", "M.S.", "M.A.", "M.Sc.", "M.S.P.H."),
-#: tried after every rule above, so "M.D., Ph.D., ... resident" stays
-#: Clinical. With no level they count only at the start of Site/Position
-#: ("Ph.D., <program>"): later in it they are as often a supervisor's
-#: credential ("P.I. <name>, Ph.D.") as the mentee's level.
+#: one of the ways a source line states a level (`_LINE_STATES_A_LEVEL_RE`).
 _DOTTED_DEGREE_RE = re.compile(
     r'(?<![a-z])(?:ph\. ?d|ph d|m\.[sa]\.?(?:[a-z]{1,2}\.?)*)(?![a-z])', re.I)
-
-
-def _infer_supervision_type(mentee_level: str, site_position: str) -> str:
-    """Supervision type when stage 4 and the source gave none: the first
-    `_SUPERVISION_LEVEL_RULES` entry matching the level (or, with no level,
-    the first `_SITE_SUPERVISION_RULES` entry matching Site/Position), else Research for a dotted degree (`_DOTTED_DEGREE_RE`).
-    When the level is a word such as a department name that implies
-    nothing, a Site/Position naming a PhD, thesis or dissertation
-    (`_RESEARCH_DEGREE_RE`) still gives Research, as it did by accident
-    before #2066; the other rules are not tried on it, since a site's ", MA"
-    (a state) or "Clinical Research" names no level. Else ''."""
-    level_text = mentee_level or site_position
-    rules = _SUPERVISION_LEVEL_RULES if mentee_level else _SITE_SUPERVISION_RULES
-    for pattern, supervision_type in rules:
-        if pattern.search(level_text):
-            return supervision_type
-    dotted = (_DOTTED_DEGREE_RE.search(mentee_level) if mentee_level
-              else _DOTTED_DEGREE_RE.match(site_position))
-    if dotted or (mentee_level and _RESEARCH_DEGREE_RE.search(site_position)):
-        return 'Research'
-    return ''
 
 
 #: What the CV itself says about a mentee outside any labelled field (#2155,
@@ -1570,11 +1511,11 @@ def _normalize_mentee(entry: Mapping[str, Any], *, ongoing: bool) -> MenteeRecor
     guessed (#2155, #985). Type of Supervision is, in order: stage 4's
     value; the source's labelled row; the category an unlabelled role cell
     names (`_unlabelled_role`); the category a heading names
-    (`_heading_supervision_type`); the guess from the level; and, only when
-    all of those are blank, a heading that is itself a role
-    (`_heading_role`). The level in Site/Position may come from the
-    innermost heading (`_level_and_site`); that level never feeds the
-    guess: "Residents" as a heading is not "Clinical".
+    (`_heading_supervision_type`); and, only when all of those are blank, a
+    heading that is itself a role (`_heading_role`). When the CV states none
+    of them the cell is left blank (owner ruling, #2194 item 4): it is not
+    guessed from the mentee's level or site, which filled "Research" or
+    "Clinical" on 33 KYRYIJ mentees whose CV states no type.
     """
     fields = entry.get('extracted_fields') or {}
 
@@ -1609,8 +1550,7 @@ def _normalize_mentee(entry: Mapping[str, Any], *, ongoing: bool) -> MenteeRecor
     role_match = _ROLE_LINE_RE.search(_text(entry.get('text')))
     role = role_match.group(1).strip() if role_match else _unlabelled_role(_text(entry.get('text')))
     if not supervision_type:
-        supervision_type = (_role_category(role) or _heading_supervision_type(headings)
-                            or _infer_supervision_type(mentee_level, site_pos_raw))
+        supervision_type = _role_category(role) or _heading_supervision_type(headings)
     if role and role.casefold() not in supervision_type.casefold():
         supervision_type = f"{supervision_type} ({role})" if supervision_type else role
     supervision_type = supervision_type or _heading_role(headings)
