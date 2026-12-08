@@ -43,6 +43,7 @@ from unified_pipeline.core.render_check import entry_fragments
 from unified_pipeline.core.retired_taxonomy_codes import live_taxonomy_code
 from unified_pipeline.core.source_placement import (
     APPENDIX_TAXONOMY_PREFIX,
+    MENTEE_CODE_PREFIX,
     SourcePlacement,
     duplicate_key,
     source_placement,
@@ -3692,6 +3693,102 @@ def lint_record_cut_in_two(stage4: dict) -> list[dict]:
                      [fragment.fragment.text[:FIELD_EVIDENCE_VALUE_CHARS],
                       fragment.partner.text[:FIELD_EVIDENCE_VALUE_CHARS]])
             for _order, fragment in sorted(fragments.items())]
+
+
+# --- fanned_mentee_records ---------------------------------------------------
+#
+# Stage 4 splits a mentee line into `stage4_records`, one per mentee, and
+# stage 6 renders each as its own mentee table. A line that goes on with the
+# mentee's later career ("<employer>, 6/2015. <funder>, 2019-"; "clinical
+# training, <school>, 2018-2021") can come back as a second record under the
+# same name, dated after the first one ends, and render as a second mentee
+# (HFQYOM CAZIMU-02, #2067). A mentee the owner mentored in two roles
+# ("graduate student, 1990-1996; postdoctoral fellow, 1996-1997") has the
+# same shape, so this only lists the records for review: INFO, nothing is
+# merged.
+
+#: The fields a mentee record dates its mentoring period by.
+MENTEE_START_FIELD = "start_date"
+MENTEE_END_FIELD = "end_date"
+FANNED_MENTEE_SEVERITY = "INFO"
+
+
+class MenteeSpan(NamedTuple):
+    """One stage-4 mentee record's first start year and last end year, None
+    where the field writes no four-digit year (blank, "present")."""
+    start: int | None
+    end: int | None
+
+
+def _mentee_span(record: Mapping[str, object]) -> MenteeSpan:
+    starts = _years_of(record.get(MENTEE_START_FIELD))
+    ends = _years_of(record.get(MENTEE_END_FIELD))
+    return MenteeSpan(int(min(starts)) if starts else None, int(max(ends)) if ends else None)
+
+
+def _rendered_mentee_records(entry: _FieldsEntry) -> list[Mapping[str, object]]:
+    """The fields of each mentee table stage 6 renders from the entry: run
+    through the fan-out `stage_6_word_template` calls, so a record it folds
+    into the mentee's one table (#2130) or does not emit (#1445) is no table
+    here either. One table when the fan-out declines the entry."""
+    probe = {"taxonomy_code": entry.code, "text": entry.text,
+             "extracted_fields": dict(entry.fields)}
+    children = fan_out_multi_record_entries([probe], FIELD_SCHEMAS,
+                                            records_key=STAGE4_RECORDS_KEY)
+    return [child["extracted_fields"] for child in children]
+
+
+def _mentee_spans_by_name(records: list[Mapping[str, object]]) -> dict[str, list[MenteeSpan]]:
+    """The span of each rendered mentee table, grouped by `mentee_name` as
+    written first, compared casefolded with whitespace collapsed. A table
+    naming no mentee is left out."""
+    shown: dict[str, str] = {}
+    spans: dict[str, list[MenteeSpan]] = {}
+    for record in records:
+        name = record.get(MENTEE_NAME_FIELD)
+        if not isinstance(name, str) or not name.split():
+            continue
+        key = " ".join(name.split()).casefold()
+        shown.setdefault(key, " ".join(name.split()))
+        spans.setdefault(key, []).append(_mentee_span(record))
+    return {shown[key]: found for key, found in spans.items()}
+
+
+def _later_mentee_span(spans: list[MenteeSpan]) -> tuple[MenteeSpan, MenteeSpan] | None:
+    """The first (earlier, later) pair of one mentee's records where the later
+    one starts in or after the year the earlier one ends; a record dated the
+    same as the earlier one is a repeat, not a later step."""
+    for earlier, later in itertools.permutations(spans, 2):
+        if (earlier.end is not None and later.start is not None
+                and later.start >= earlier.end and later != earlier):
+            return earlier, later
+    return None
+
+
+def lint_fanned_mentee_records(stage4: dict) -> list[dict]:
+    """Two mentee tables stage 6 renders from one mentee-code entry's
+    `stage4_records` that name the same mentee, the later starting in or
+    after the year the earlier ends (HFQYOM CAZIMU-02, #2067): a later job,
+    training post or award of the mentee shown as a second mentee, or a real
+    second role the owner mentored them in. INFO, one finding per entry and
+    mentee. Reads stage 4 only."""
+    findings = []
+    for entry in _fields_entries(stage4):
+        if not entry.code.startswith(MENTEE_CODE_PREFIX):
+            continue
+        for name, spans in _mentee_spans_by_name(_rendered_mentee_records(entry)).items():
+            pair = _later_mentee_span(spans)
+            if pair is None:
+                continue
+            earlier, later = pair
+            findings.append(_finding(
+                "fanned_mentee_records", FANNED_MENTEE_SEVERITY,
+                f"entry {entry.element_idx} ({entry.code}): mentee '{name}' is {len(spans)} "
+                f"tables, one starting {later.start} after another ends {earlier.end} -- a "
+                f"later step of the mentee's career shown as a second mentee, or a second "
+                f"role the owner mentored them in (#2067)",
+                [entry.text[:FIELD_EVIDENCE_VALUE_CHARS]]))
+    return findings
 
 
 # --- grant_bucket ------------------------------------------------------------

@@ -658,6 +658,14 @@ Lints, ranked by the severity of the failure class they catch:
                           `model_review=True` (the orchestrator does, unless
                           CVICHE_DOCTOR_MODEL_REVIEW=0); dispatched by hand
                           after the gates. Reads stage 2 and the docx
+14bq. fanned_mentee_records two mentee tables stage 6's fan-out renders
+                          from one mentee entry's stage-4 records name the
+                          same mentee, the later starting in or after the
+                          year the earlier ends: a later job, training post
+                          or award of the mentee shown as a second mentee
+                          (HFQYOM CAZIMU-02, #2067), or a real second role
+                          the owner mentored them in. 4 of 19 farm fires
+                          were the defect, so INFO. Reads stage 4
 
 Lints 14-17 (plus 5a, stage3b_fallback_ratio, above) are the quality-score
 HARD-FAIL gates and sit outside that ranking: they are the only ERROR-by-
@@ -791,6 +799,7 @@ from unified_pipeline.doctor.lints.extraction import (  # noqa: F401,E402
     lint_role_consistency,
     lint_span_count,
     lint_record_cut_in_two,
+    lint_fanned_mentee_records,
     lint_stage3b_duplicate_drops,
     lint_taxonomy_code_coverage,
     lint_under_extraction,
@@ -1084,6 +1093,7 @@ KNOWN_LINTS = (
     "licensure_row_not_licence",
     "dedup_merged",
     "stage3b_duplicate_drops",
+    "fanned_mentee_records",
     "owner_contact_missing",
     "pipeline_errors_present",
     "no_output",
@@ -1441,6 +1451,9 @@ LINT_PREVALENCE = {
     # model_review (MR-V2 in doctor/PRECISION.md): findings on 31 of 32
     # labelled runs, the 16 KFUTTD/BRAQDE and 16 older ones, 2026-11-20.
     "model_review": 0.97,
+    # fanned_mentee_records (#2067; FMR-1 in doctor/PRECISION.md): 11 of 454
+    # runs of the unitA farm, stored stage 4, origin/dev 74013e49, 2026-12-08.
+    "fanned_mentee_records": 0.024,
 }
 
 
@@ -2096,6 +2109,7 @@ LINT_REGISTRY: tuple[LintSpec, ...] = (
     LintSpec("dedup_merged", lint_dedup_merged, ("stage_6_report",),
              optional=("blocks", "stage_5d")),
     LintSpec("stage3b_duplicate_drops", lint_stage3b_duplicate_drops, ("stage_3b",)),
+    LintSpec("fanned_mentee_records", lint_fanned_mentee_records, ("stage_4",)),
 )
 
 #: The views read from the stage-6 docx.
