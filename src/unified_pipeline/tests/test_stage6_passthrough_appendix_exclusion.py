@@ -737,19 +737,25 @@ def test_a_copied_block_consumes_only_its_own_sections_entries(tmp_path):
 _PRINTED_NPI_LINE = "NPI Number 1234567893"
 _UNPRINTED_NPI_LINE = "NPI Number 2345678903"
 _LICENCE_LINE = "Imaginary State Medical License 765432"
+_CLAIMED_NPI = "3456789012"
 
 
 def _f1_entries() -> list[dict]:
     """Two NPI lines whose number stage 4 put under a key the licensure writer
-    does not read (XAXVYB 57's shape), so it writes no row and sets neither
-    aside, and a licence it writes a row for."""
+    does not read, a third NPI in the number cell that holds the slot, and a
+    licence it writes a row for. The slot keeps the number-cell NPI, so the
+    two others are second, different NPIs: no row, not set aside. (Alone,
+    either would now be claimed from its text, JWVTMA-04.)"""
     npis = [{"text": text, "taxonomy_code": "F1", "hierarchy": ["LICENSURE, BOARD CERTIFICATION"],
              "extracted_fields": {"npi_number": text.split()[-1]}, "element_idx_start": idx}
             for idx, text in ((30, _PRINTED_NPI_LINE), (31, _UNPRINTED_NPI_LINE))]
+    claimed = {"text": f"NPI {_CLAIMED_NPI}", "taxonomy_code": "F1",
+               "hierarchy": ["LICENSURE, BOARD CERTIFICATION"],
+               "extracted_fields": {"license_number": _CLAIMED_NPI}, "element_idx_start": 33}
     licence = {"text": _LICENCE_LINE, "taxonomy_code": "F1", "hierarchy": ["LICENSURE, BOARD CERTIFICATION"],
                "extracted_fields": {"state": "Imaginary State", "license_number": "765432"},
                "element_idx_start": 32}
-    return [*npis, licence]
+    return [*npis, claimed, licence]
 
 
 def _licensure_receipt(sidecar: dict) -> tuple[int, int, int, list]:
@@ -769,7 +775,7 @@ def test_534_a_copied_block_that_prints_another_sections_entry_is_its_receipt(tm
                            original_doc_path=_wcm_source(tmp_path, lines))
     assert _PRINTED_NPI_LINE in _full_text(doc) and _PRINTED_NPI_LINE not in _appendix_text(doc)
     assert _appendix_text(doc).count(_UNPRINTED_NPI_LINE) == 1
-    assert _licensure_receipt(sidecar) == (3, 1, 2, [])
+    assert _licensure_receipt(sidecar) == (4, 1, 3, [])
 
 
 @pytest.mark.parametrize("extra_lines, with_source", [
@@ -783,7 +789,7 @@ def test_534_an_entry_no_copied_block_prints_is_copied_into_the_appendix(tmp_pat
     source = _wcm_source(tmp_path, [*_E_LINES, *extra_lines]) if with_source else None
     doc, sidecar = _render(tmp_path, [*_passthrough_entries(), *_f1_entries()], original_doc_path=source)
     assert [_appendix_text(doc).count(line) for line in (_PRINTED_NPI_LINE, _UNPRINTED_NPI_LINE)] == [1, 1]
-    assert _licensure_receipt(sidecar) == (3, 1, 2, [])
+    assert _licensure_receipt(sidecar) == (4, 1, 3, [])
 
 
 def test_534_only_an_entry_of_neither_copied_section_is_receipted_by_the_copy():
