@@ -9343,6 +9343,114 @@ def test_cross_section_duplicate_reports_one_pair_of_rows_once():
     assert len(_csd(entries, (_CSD_LEAD, [_CSD_ROW]), (_CSD_TEACH, [teaching]))) == 1
 
 
+# The mentee shape (HFQYOM KYRYIJ-09): a fellow listed in a post-training
+# positions list and again in the mentoring roster, each worded differently.
+_CSD_POSTS = "POST-TRAINING POSITIONS OF FELLOWS"
+_CSD_MENTEE = "Jane Doe"
+
+
+def _csd_mentee(idx, hierarchy, name=_CSD_MENTEE + ", MD", start="2010", end="2011", **extra):
+    return {"taxonomy_code": "N3B", "element_idx_start": idx, "text": "Example entry text",
+            "hierarchy": hierarchy, "extracted_fields": {
+                "mentee_name": name, "start_date": start, "end_date": end, **extra}}
+
+
+def _csd_mentee_table(name=_CSD_MENTEE + ", MD", period="2010-2011", site="", current=""):
+    return [["Name:", name], ["Site/Position:", site], ["Mentoring Period:", period],
+            ["Current Position:", current]]
+
+
+def _csd_mentee_pair(**second):
+    return [_csd_mentee(10, [_CSD_POSTS], current_position="Staff Widgeteer, Example Clinic"),
+            _csd_mentee(50, ["MENTORING", "Residents and Fellows"],
+                        site_position="fellow - Example University", **second)]
+
+
+def test_cross_section_duplicate_pairs_one_mentee_by_name_and_period():
+    """KYRYIJ-09: the two copies share the name and the period and little
+    else, so only the name and the period pair them. A credential one copy
+    leaves off is no other name."""
+    entries = _csd_mentee_pair(name=_CSD_MENTEE + " MD PhD")
+    first = _csd_mentee_table(current="Staff Widgeteer, Example Clinic")
+    second = _csd_mentee_table(name=_CSD_MENTEE + " MD PhD", site="fellow - Example University")
+    tables = [first, second]
+    blocks = [("p", "MENTORING"), ("table", ""), ("table", "")]
+
+    [finding] = lint_cross_section_duplicate({"entries": entries}, tables, blocks)
+
+    assert finding["severity"] == CROSS_SECTION_SEVERITY
+    assert finding["message"] == (
+        "entry 10 (N3B) repeats as entry 50 (N3B): one mentee the CV lists under two of its "
+        "headings renders 2 times (mentoring); keep one copy, in the section the template "
+        "asks for")
+    assert finding["evidence"][0].startswith("Name: | Jane Doe, MD Site/Position:")
+
+
+def test_cross_section_duplicate_keeps_two_rosters_another_period_and_one_copy_apart():
+    """The same mentee under two sub-headings of one parent heading is the
+    CV's own pair of rosters (#2161); another period is another stint; a copy
+    stage 6's dedup dropped is not on the page; a surname alone names no one."""
+    tables = [_csd_mentee_table(), _csd_mentee_table(site="fellow - Example University")]
+    blocks = [("p", "MENTORING"), ("table", ""), ("table", "")]
+    assert len(lint_cross_section_duplicate({"entries": _csd_mentee_pair()}, tables,
+                                            blocks)) == 1
+    rosters = [_csd_mentee(10, ["MENTORING", "Thesis committees"]),
+               _csd_mentee(50, ["MENTORING", "Examination committees"])]
+    assert lint_cross_section_duplicate({"entries": rosters}, tables, blocks) == []
+    other_period = _csd_mentee_pair(start="2008")
+    assert lint_cross_section_duplicate({"entries": other_period}, tables, blocks) == []
+    assert lint_cross_section_duplicate({"entries": _csd_mentee_pair()}, tables[:1],
+                                        blocks[:2]) == []
+    surname = [_csd_mentee(10, [_CSD_POSTS], name="Doe"),
+               _csd_mentee(50, ["MENTORING"], name="Doe")]
+    assert lint_cross_section_duplicate({"entries": surname}, tables, blocks) == []
+    two_mentees = [_csd_mentee(10, [_CSD_POSTS]), _csd_mentee(50, ["MENTORING"], name="John Smith")]
+    assert lint_cross_section_duplicate({"entries": two_mentees}, tables, blocks) == []
+    undated = _csd_mentee_pair(start=None, end=None)
+    assert lint_cross_section_duplicate({"entries": undated}, tables, blocks) == []
+    # Mentee outputs (N4) name a mentee too, and are no roster; an entry with
+    # no heading is under none.
+    outputs = [{**entry, "taxonomy_code": "N4"} for entry in _csd_mentee_pair()]
+    assert lint_cross_section_duplicate({"entries": outputs}, tables, blocks) == []
+    unheaded = [_csd_mentee(10, []), _csd_mentee(50, ["MENTORING"])]
+    assert lint_cross_section_duplicate({"entries": unheaded}, tables, blocks) == []
+
+
+def test_cross_section_duplicate_counts_a_mentee_copy_by_its_whole_name_and_years():
+    """A rendered copy prints the whole name and the period, or no year at
+    all; a year in a field that is no date (a later job) is no period."""
+    entries = _csd_mentee_pair()
+    entries[0]["extracted_fields"]["current_position"] = "Widgeteer since 2015, Example Clinic"
+    blocks = [("p", "MENTORING"), ("table", ""), ("table", "")]
+    for second, fires in ((_csd_mentee_table(), True),
+                          (_csd_mentee_table(period=""), True),
+                          (_csd_mentee_table(period="2008-2011"), False),
+                          (_csd_mentee_table("John Smith"), False)):
+        found = lint_cross_section_duplicate({"entries": entries},
+                                             [_csd_mentee_table(), second], blocks)
+        assert bool(found) is fires
+
+
+def test_cross_section_duplicate_reads_each_mentee_of_a_split_entry():
+    """A mentee record stage 4 split out of an entry pairs like an entry,
+    whichever record the entry's own fields hold."""
+    smith = {"mentee_name": "John Smith", "start_date": "2014", "end_date": "2015"}
+    split = {"taxonomy_code": "N3B", "element_idx_start": 60, "text": "Example entry text",
+             "hierarchy": ["MENTORING"], "extracted_fields": {
+                 **smith, "stage4_records": [{"mentee_name": "Richard Roe", "start_date": "2012",
+                                              "end_date": "2013"}, smith]}}
+    entries = [_csd_mentee(10, [_CSD_POSTS], name="Richard Roe", start="2012", end="2013",
+                           current_position="Chief Widgeteer, Example Gadget Sprocket Works"),
+               split]
+    tables = [_csd_mentee_table("Richard Roe", "2012-2013"),
+              _csd_mentee_table("Richard Roe", "2012-2013")]
+    blocks = [("p", "MENTORING"), ("table", ""), ("table", "")]
+
+    [finding] = lint_cross_section_duplicate({"entries": entries}, tables, blocks)
+
+    assert finding["message"].startswith("entry 10 (N3B) repeats as entry 60 (N3B): one mentee")
+
+
 def test_run_doctor_wires_cross_section_duplicate_to_stage_4_and_the_docx(tmp_path):
     """The LINT_REGISTRY row hands the lint stage 4, the docx's table rows
     and its blocks. Invented values."""
