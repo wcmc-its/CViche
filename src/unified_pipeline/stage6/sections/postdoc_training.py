@@ -60,7 +60,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from ..formatting import format_date_range
+from ..formatting import EXTRA_SPAN_CODES, format_date_range, with_extra_date_spans
 from ..normalization import _get_cleaned_institution_name
 from ..parsing.text import supervisor_name
 from ..resolution import (
@@ -263,7 +263,6 @@ def _normalize_training_entry(
     location = _location_to_append(location, institution)
     # The labelled supervisor goes last, once every cell it is checked against is known.
     training_type = _with_mentor(training_type, entry, (training_type, institution, location), cv_owner)
-    start_date, end_date = (fields.get(name, '') for name in POSTDOC_DATE_FIELDS)
 
     return PostdocTrainingRecord(
         taxonomy_code=taxonomy_code,
@@ -271,11 +270,22 @@ def _normalize_training_entry(
         institution=institution,
         location=location,
         location_is_enriched=location_is_enriched,
-        # Dates - format according to C/C1/C2/C3 requirements (mm/yy - mm/yy)
-        dates=format_date_range(start_date, end_date, taxonomy_code,
-                                entry.get('text', '')),
+        dates=_training_dates(fields, taxonomy_code, entry.get('text', '')),
         source_entry=entry,
     )
+
+
+def _training_dates(fields: Mapping[str, Any], taxonomy_code: str, source_text: str) -> str:
+    """The row's date cell: its range by the code's own rule (C/C1/C2/C3,
+    mm/yy - mm/yy), then, on a code whose cell shows further spans
+    (`EXTRA_SPAN_CODES`: C), the record's other spans, or those spans in
+    place of a range that is only their envelope ("1993-96,99" stored as
+    1993-1999 prints "1993-1996, 1999", KYRYIJ 34, #1342)."""
+    start_date, end_date = (fields.get(name, '') for name in POSTDOC_DATE_FIELDS)
+    dates = format_date_range(start_date, end_date, taxonomy_code, source_text)
+    if taxonomy_code not in EXTRA_SPAN_CODES:
+        return dates
+    return with_extra_date_spans(dates, fields, taxonomy_code)
 
 
 def _resolve_postdoc_training(
