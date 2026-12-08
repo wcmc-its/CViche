@@ -1322,10 +1322,13 @@ _TRACKED_ONLY_FURNITURE = frozenset({
 #: Words quoted per finding.
 TRACKED_ONLY_EVIDENCE_WORDS = 8
 
-#: A field code's switch and its argument (`\\o "Persistent link using
-#: digital object identifier"`, `\\t "_blank"`): field syntax, as its target
-#: is (`_FIELD_CODE_RE`).
-_FIELD_SWITCH_RE = re.compile(r'\\[a-z]\s+"[^"]*"')
+#: A Word field code: its upper-case field name and quoted argument
+#: (`HYPERLINK "..."`, `INCLUDEPICTURE "media/image1.jpeg"`, `INCLUDETEXT`,
+#: `DOCVARIABLE`), and a switch with its argument (`\\o "Persistent link
+#: using digital object identifier"`, `\\t "_blank"`), in straight or curly
+#: quotes. Field syntax, never content; `_FIELD_CODE_RE` is the HYPERLINK
+#: form alone that `source_line_coverage` reads.
+_WORD_FIELD_RE = re.compile(r'(?:\b[A-Z]{2,}|\\[a-z])\s+["\u201c][^"\u201d]*["\u201d]')
 
 
 class _Delivered(NamedTuple):
@@ -1355,9 +1358,9 @@ def _delivered(word: str, delivered: _Delivered) -> bool:
 
 
 def _without_field_codes(text: str) -> str:
-    """`text` without its links and Word field codes (`_LINK_RE`,
-    `_FIELD_CODE_RE`, `_FIELD_SWITCH_RE`): stage 5d drops them by design."""
-    for pattern in (_FIELD_CODE_RE, _FIELD_SWITCH_RE, _LINK_RE):
+    """`text` without its Word field codes and links (`_WORD_FIELD_RE`,
+    `_LINK_RE`): stage 5d drops them by design."""
+    for pattern in (_WORD_FIELD_RE, _LINK_RE):
         text = pattern.sub(" ", text)
     return text
 

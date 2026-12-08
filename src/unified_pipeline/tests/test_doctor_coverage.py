@@ -893,11 +893,27 @@ def test_citation_furniture_is_no_lost_word():
 
 def test_a_link_and_a_field_code_are_no_words():
     """AXZDIK 275 and PSEHEK 1998: a HYPERLINK field code's target and its
-    switches are in the struck line."""
+    switches are in the struck line. Any other Word field (INCLUDEPICTURE's
+    relative path) and a curly-quoted switch are field syntax too."""
     for text in (f'{_CITATION_20} https://example.org/widgets/sprockets/gizmos',
                  f'{_CITATION_20} HYPERLINK "sockets flanges brackets.html"',
-                 f'{_CITATION_20} HYPERLINK "x" \\o "Persistent sprocket using gizmo widget" \\t "_blank"'):
+                 f'{_CITATION_20} HYPERLINK "x" \\o "Persistent sprocket using gizmo widget" \\t "_blank"',
+                 f'{_CITATION_20} INCLUDEPICTURE "media/sprocket gizmo widget.jpeg"',
+                 f'{_CITATION_20} HYPERLINK \u201cx\u201d \\o \u201csprocket using gizmo widget\u201d'):
         assert _tracked(text=text, deleted=(text,)) == []
+
+
+def test_lower_case_words_quoted_in_prose_are_still_read():
+    """A field name is upper case: a quoted phrase the CV writes after a
+    lower-case word is the owner's text."""
+    note = 'described as "sprocket gizmo widget"'
+    assert len(_tracked(text=note, deleted=(note,))) == 1
+    # A field name has two letters or more ("EQ", "TC"): "A" or "I" is prose.
+    quoted = 'A "sprocket gizmo widget" award'
+    assert len(_tracked(text=quoted, deleted=(quoted,))) == 1
+    # A field code ends at its own closing quote, not the line's last one.
+    after = 'HYPERLINK \u201cx\u201d oversaw sprocket staining, \u201cgizmo\u201d'
+    assert len(_tracked(text=after, deleted=(after,))) == 1
 
 
 def test_a_word_one_printed_word_starts_is_delivered():
