@@ -54,6 +54,7 @@ from unified_pipeline.core.docx_structure_extractor import (  # noqa: E402
     _fold_orphan_date_tail,
     _is_date_column,
     _is_date_only_text,
+    _is_percent_effort_table,
     _pad_lines_to_slots,
     create_simplified_layout_json,
     extract_docx_structure,
@@ -3404,3 +3405,67 @@ def test_a_form_label_row_zero_reaches_the_table_content(tmp_path, stacked):
 
     assert [e["text"] for e in elements if e["type"] == "table_header"] == []
     assert set(first + values) <= set(lines)
+
+
+# --------------------------------------------------------------------------
+# extract_unified_elements -- percent-effort table rows stay content (#2265)
+# --------------------------------------------------------------------------
+
+_EFFORT_BODY_ROWS = [["TEACHING", "", ""], ["CLINICAL", "90%", "no"], ["RESEARCH", "10%", "no"], ["TOTAL", "100%", ""]]
+
+
+def _effort_table_docx(path, row0):
+    return _stacked_table_docx(path, [[[text] if text else [] for text in row] for row in [row0, *_EFFORT_BODY_ROWS]])
+
+
+@pytest.mark.parametrize(
+    "row0",
+    [
+        ["CURRENT % EFFORT", "(%)", "Trainees involved? (Yes/No)"],
+        ["CURRENT %EFFORT", "Share", "Trainees involved?"],
+        ["EFFORT DISTRIBUTION", "%", "Trainees involved?"],
+    ],
+)
+def test_percent_effort_table_rows_stay_content_under_its_header(tmp_path, row0):
+    """JWVTMA-02: an all-caps activity row ("CLINICAL | 90%") scored as a
+    header and became a TableSubHeader, so stage 2 nested it under a later
+    heading and 3b coded the clinical effort row out of J. Every body row
+    stays table_content under the effort table's own header."""
+    path = _effort_table_docx(tmp_path / "effort.docx", row0)
+
+    elements = extract_unified_elements(path)["elements"]
+    content = [row[0]["text"] for e in elements if e["type"] == "table_content" for row in e["data"]]
+
+    assert [e["text"] for e in elements if e["type"] == "table_header"] == [row0[0]]
+    assert [row[0] for row in _EFFORT_BODY_ROWS] == content[-len(_EFFORT_BODY_ROWS) :]
+
+
+def test_activity_rows_under_a_non_effort_header_still_become_sub_headers(tmp_path):
+    """Control for #2265: the same activity rows under a header row that
+    names no percent effort keep the #811 sub-header behaviour."""
+    path = _effort_table_docx(tmp_path / "duties.docx", ["INSTITUTIONAL RESPONSIBILITIES", "Share", "Trainees"])
+
+    elements = extract_unified_elements(path)["elements"]
+
+    assert "CLINICAL" in [e["text"] for e in elements if e.get("style") == "TableSubHeader"]
+
+
+@pytest.mark.parametrize(
+    ("row0", "expected"),
+    [
+        (["Current % Effort", "Notes"], True),
+        (["ACTIVITY", " (%) "], True),
+        (["ACTIVITY", "%"], True),
+        (["ACTIVITY", "50%"], False),
+        (["Teaching effort", "Hours"], False),
+        (["%EFFORT", "Notes"], True),
+        (["Grant title\nPI, 10% effort", "2020"], False),
+        (["Grant title, 12.5 % Effort", "2020"], False),
+        (["Notes", "Current % effort"], False),
+        ([], False),
+    ],
+)
+def test_is_percent_effort_table_reads_row_zero(row0, expected):
+    rows = [[{"text": text} for text in row0], [{"text": "CLINICAL"}, {"text": "90%"}]]
+
+    assert _is_percent_effort_table(rows) is expected

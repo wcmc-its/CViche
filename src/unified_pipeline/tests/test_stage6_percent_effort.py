@@ -461,6 +461,23 @@ def test_multiline_candidate_is_split_into_its_rows(tmp_path):
     assert "Teaching" not in _appendix_text(doc)
 
 
+def test_whole_effort_table_from_the_reader_fills_and_is_consumed(tmp_path):
+    """#2265: stage 1a now keeps an effort table's all-caps activity rows as
+    one table_content block under its header, blank rows included, instead
+    of promoting them to sub-headers. That block, as one J entry, fills
+    every stated row and leaves nothing for the Appendix."""
+    text = ("CURRENT % EFFORT | (%) | Does the activity involve trainees? (Yes/No)\n"
+            "TEACHING |  |\nCLINICAL | 90% | no\nADMINISTRATIVE | 10% | no\nRESEARCH |  |\nTOTAL | 100% |")
+    doc = _render(tmp_path, [_OWNER_ENTRY, _j_entry(text, 1)])
+    rows = _j_rows_by_label(doc)
+
+    assert rows["Clinical"] == ["Clinical", "90%", "No"]
+    assert rows["Administrative"] == ["Administrative", "10%", "No"]
+    assert rows["Total"] == ["Total", "100%", ""]
+    assert rows["Teaching"] == ["Teaching", "", ""]
+    assert "CLINICAL" not in _appendix_text(doc)
+
+
 def test_multiline_candidate_with_an_unplaced_row_stays_appendix_bound(tmp_path):
     """N1: a row that can't be placed keeps the whole candidate Appendix-bound,
     so that row is never dropped; the rows that can be placed are still written."""
