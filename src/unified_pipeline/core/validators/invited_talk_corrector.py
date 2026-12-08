@@ -78,6 +78,13 @@ CONFERENCE_HIERARCHY_SIGNALS = [
 INVITED_PATTERNS_COMPILED = [re.compile(p, re.IGNORECASE) for p in INVITED_TALK_PATTERNS]
 S8_PATTERNS_COMPILED = [re.compile(p, re.IGNORECASE) for p in S8_PATTERNS]
 
+# KYRYIJ-17 (#2194 item 27): heading and model both say abstract, and a bare
+# Keynote/Plenary session word is no evidence against them, so the S8 stands.
+# "invited" or any other cue still flips.
+SESSION_ONLY_CUES = frozenset({r'\bKeynote\b', r'\bPlenary\b'})
+INVITED_WORD = re.compile('invited', re.IGNORECASE)
+ABSTRACTS_HEADING = re.compile('abstract', re.IGNORECASE)
+
 
 def is_invited_talk(text: str) -> tuple[bool, str]:
     """Check if text indicates an invited talk."""
@@ -86,6 +93,14 @@ def is_invited_talk(text: str) -> tuple[bool, str]:
         if match:
             return True, match.group()
     return False, ""
+
+
+def is_abstract_at_session(text: str, hierarchy: list[str]) -> bool:
+    """Under an abstracts heading, whether Keynote/Plenary is the only cue."""
+    if not any(ABSTRACTS_HEADING.search(str(level)) for level in hierarchy):
+        return False
+    cues = {p.pattern for p in INVITED_PATTERNS_COMPILED if p.search(text)}
+    return not INVITED_WORD.search(text) and cues <= SESSION_ONLY_CUES
 
 
 def is_contributed_abstract(text: str) -> bool:
@@ -115,6 +130,10 @@ def correct_invited_talk(entry: dict) -> dict:
 
     # Check if it's clearly a contributed abstract/poster (should stay S8)
     if is_contributed_abstract(text):
+        return entry  # Keep as S8
+
+    # A bare Keynote/Plenary on an entry filed under abstracts (KYRYIJ-17)
+    if is_abstract_at_session(text, entry.get('hierarchy') or []):
         return entry  # Keep as S8
 
     # Check if it's an invited talk
