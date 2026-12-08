@@ -137,6 +137,20 @@ def test_a_warn_kind_is_warn_and_reads_its_own_precision_row(kind):
         assert row.precision >= WARN_BAR_PRECISION and row.judged >= WARN_BAR_JUDGED
 
 
+@pytest.mark.parametrize("kind", sorted(mr.KIND_LABELS))
+def test_a_messages_severity_is_the_one_its_claim_gets_today(kind):
+    """The quality score reads a stored finding's severity back from its
+    message (#1595, 2026-12-08), so the two must agree for every kind."""
+    chunk = mr.review_chunks(_stage2(_entry(12, "MD, Example School, 2009")))[0]
+    finding = mr.claim_finding(_claim(["E12"], kind=kind), chunk)
+    assert mr.message_severity(finding["message"]) == finding["severity"]
+
+
+def test_a_message_naming_no_kind_has_no_severity():
+    assert mr.message_severity(f"{mr.NOT_CHECKED_PREFIX}3 of 9 chunks not checked") is None
+    assert mr.message_severity(mr.KIND_LABELS["record_lost"]) is None  # the label alone, no claim
+
+
 def test_an_absent_output_quote_is_dropped_and_a_bare_index_is_read():
     chunk = mr.review_chunks(_stage2(_entry(7, "Example Award, 2015")))[0]
     finding = mr.claim_finding(_claim([7], kind="record_lost", output="ABSENT", source="Example Award, 2015"), chunk)

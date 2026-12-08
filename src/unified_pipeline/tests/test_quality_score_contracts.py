@@ -1428,7 +1428,7 @@ def test_green_means_at_most_the_green_cleanup_share(tmp_path, monkeypatch):
     at = _run_with_minutes(tmp_path / "at", 2, monkeypatch)
     over = _run_with_minutes(tmp_path / "over", 3, monkeypatch)
     assert (at["totalScore"], at["band"]) == (85, "GREEN (ship)")
-    assert at["score_model"] == qs.SCORE_MODEL == "cleanup_share"
+    assert at["score_model"] == qs.SCORE_MODEL == "cleanup_share_must_fix"
     assert over["band"].startswith("YELLOW") and over["hard_fail_caps_applied"] == []
 
 
@@ -1442,6 +1442,139 @@ def test_the_score_does_not_fall_with_the_length_of_the_cv(tmp_path, monkeypatch
     same_minutes = _run_with_minutes(tmp_path / "long_same_minutes", 5, monkeypatch, entries=500)
     assert short["totalScore"] == long_["totalScore"] == 70
     assert same_minutes["totalScore"] == 91
+
+
+def _must_fix_ledger(tp, judged):
+    """A stand-in for `precision.load_must_fix_ledger`: the lost-record row at tp / judged."""
+    from unified_pipeline.doctor.lints.model_review import (
+        KIND_LABELS,
+        MODEL_REVIEW_LINT,
+    )
+    from unified_pipeline.doctor.precision import LintPrecision
+    shape = KIND_LABELS["record_lost"]
+    return lambda: {(MODEL_REVIEW_LINT, shape): LintPrecision(MODEL_REVIEW_LINT, tp, judged, "test", shape)}
+
+
+def _model_review(kind, severity="WARN"):
+    from unified_pipeline.doctor.lints.model_review import (
+        KIND_LABELS,
+        MODEL_REVIEW_LINT,
+    )
+    return _finding(MODEL_REVIEW_LINT, severity, message=f"{KIND_LABELS[kind]}: The Example Award is absent.")
+
+
+def _run_with_findings(tmp_path, findings, monkeypatch, entries=100):
+    """A complete run of `entries` entries whose doctor report is `findings`."""
+    monkeypatch.setattr(qs, "load_gate_ledger", _ledger(model_review=(1, 1)))
+    _complete_run_dir(tmp_path)
+    _write_json(tmp_path, "X_classified.json",
+                _classified(total_entries=entries, duplicate_entries=0,
+                            code_distribution={"A": entries - 1, "T": 1}))
+    _write_json(tmp_path, "X_doctor.json", {"findings": findings})
+    return score_run(tmp_path)
+
+
+def test_the_must_fix_set_is_a_model_reviews_lost_record_only():
+    """Paul on #1595, 2026-12-08: wrong_value (60%) and the deterministic
+    lost-record lints stay out until they clear the bar."""
+    from unified_pipeline.doctor.lints.model_review import (
+        KIND_LABELS,
+        MODEL_REVIEW_LINT,
+    )
+    assert {(MODEL_REVIEW_LINT, KIND_LABELS["record_lost"])} == qs.MUST_FIX_SHAPES
+    assert qs.MUST_FIX_POINTS == 100 - qs.BAND_GREEN + 1 == 16
+
+
+def test_every_must_fix_shape_has_the_owners_committed_precision():
+    """MF-I7: the precision a must-fix finding is charged at is PRECISION.md's
+    must-fix row, the 14 of 18 the owner accepted, not the gate's row."""
+    from unified_pipeline.doctor.precision import load_must_fix_ledger
+    rows = load_must_fix_ledger()
+    assert set(rows) == set(qs.MUST_FIX_SHAPES)
+    lost_record, = rows.values()
+    assert (lost_record.true_positives, lost_record.judged, lost_record.measured) == (14, 18, "MF-I7")
+    assert qs.must_fix_precision(*next(iter(qs.MUST_FIX_SHAPES))) == pytest.approx(14 / 18)
+
+
+def test_a_must_fix_shape_with_no_row_is_charged_at_the_prior(monkeypatch):
+    monkeypatch.setattr(qs, "load_must_fix_ledger", dict)
+    assert qs.must_fix_precision(*next(iter(qs.MUST_FIX_SHAPES))) == qs.UNMEASURED_PRECISION_PRIOR
+
+
+def test_a_lost_record_costs_must_fix_points_and_other_findings_do_not(monkeypatch):
+    """Only a model_review lost record is must-fix: its lost detail, its
+    duplicate, and another lint's message opening with the same label are not."""
+    monkeypatch.setattr(qs, "load_must_fix_ledger", _must_fix_ledger(14, 18))
+    lost = _model_review("record_lost")
+    others = [_model_review("field_lost"), _model_review("duplicated"),
+              {**lost, "lint": "a_lint_from_a_newer_doctor"}, _finding("multi_record_coverage")]
+    assert qs.must_fix_points([lost, *others]) == (1, pytest.approx(16 * 14 / 18))
+    assert qs.must_fix_points(others) == (0, 0.0)
+
+
+def test_a_must_fix_finding_costs_the_same_points_whatever_the_cvs_length(tmp_path, monkeypatch):
+    """#1595, 2026-12-08 (Option 3): the points are not divided by the CV's
+    length, unlike the cleanup share they are added to."""
+    monkeypatch.setattr(qs, "load_gate_ledger", _ledger(model_review=(1, 1)))
+    monkeypatch.setattr(qs, "load_must_fix_ledger", _must_fix_ledger(1, 1))
+    penalties = []
+    for entries in (50, 500):
+        run = tmp_path / str(entries)
+        run.mkdir()
+        _write_json(run, "X_classified.json", _classified(total_entries=entries))
+        _write_json(run, "X_doctor.json", {"findings": [_model_review("record_lost")]})
+        fraction, detail, cap = qs.score_doctor_findings(run)
+        share = qs.FIX_MINUTES_RECORD_LOST / entries
+        curve = share / (share + qs.DOCTOR_HALF_WEIGHT_SHARE)
+        penalties.append(qs.DOCTOR_FINDINGS_WEIGHT * (fraction - curve))
+        assert cap is None and "; must_fix_findings=1 (+16.0 points)" in detail
+    assert penalties == [pytest.approx(qs.MUST_FIX_POINTS)] * 2
+
+
+def test_one_lost_record_at_the_owners_precision_does_not_flip_a_clean_run(tmp_path, monkeypatch):
+    """Paul on #1595, 2026-12-08: one finding at 14 of 18 costs about 12
+    points; at a precision of 1 it would take any run out of GREEN."""
+    (tmp_path / "owner").mkdir()
+    (tmp_path / "certain").mkdir()
+    monkeypatch.setattr(qs, "load_must_fix_ledger", _must_fix_ledger(14, 18))
+    owner = _run_with_findings(tmp_path / "owner", [_model_review("record_lost")], monkeypatch, entries=10_000)
+    monkeypatch.setattr(qs, "load_must_fix_ledger", _must_fix_ledger(1, 1))
+    certain = _run_with_findings(tmp_path / "certain", [_model_review("record_lost")], monkeypatch, entries=10_000)
+    assert (owner["totalScore"], owner["band"]) == (87, "GREEN (ship)")  # 12.4 points + 0.1 of share
+    assert certain["totalScore"] == qs.BAND_GREEN - 1 and certain["band"].startswith("YELLOW")
+
+
+def test_must_fix_points_alone_never_make_a_run_red(tmp_path, monkeypatch):
+    """The YELLOW floor and the dimension's 40-point ceiling stay."""
+    monkeypatch.setattr(qs, "load_must_fix_ledger", _must_fix_ledger(1, 1))
+    result = _run_with_findings(tmp_path, [_model_review("record_lost")] * 10, monkeypatch)
+    assert result["totalScore"] == qs.BAND_YELLOW and result["band"].startswith("YELLOW")
+    doctor, = (d for d in result["dimensionScores"] if d["max"])
+    assert doctor["penalty"] == qs.DOCTOR_FINDINGS_WEIGHT
+
+
+@pytest.mark.parametrize("kind, stored, counted", [
+    ("record_lost", "INFO", True),    # written before #2259 made it WARN
+    ("field_lost", "INFO", True),     # written before #2182
+    ("wrong_value", "WARN", False),   # INFO today, whatever was stored
+    ("wrong_value", "INFO", False),
+])
+def test_a_stored_model_review_finding_counts_at_todays_severity(kind, stored, counted):
+    """#1595, 2026-12-08: rescoring a stored run scores it as a new one, so a
+    lost record the stored report wrote INFO is counted."""
+    found = list(qs.counted_findings([_model_review(kind, severity=stored)]))
+    assert bool(found) is counted
+    assert qs.must_fix_points([_model_review(kind, severity=stored)])[0] == (counted and kind == "record_lost")
+
+
+def test_a_model_review_message_with_no_kind_keeps_its_stored_severity():
+    """The not-checked finding names no kind: it is weighted as stored."""
+    from unified_pipeline.doctor.lints.model_review import (
+        MODEL_REVIEW_LINT,
+        NOT_CHECKED_PREFIX,
+    )
+    warn = _finding(MODEL_REVIEW_LINT, "WARN", message=f"{NOT_CHECKED_PREFIX}3 of 9 chunks not checked")
+    assert [f.severity for f in qs.counted_findings([warn, {**warn, "severity": "INFO"}])] == [1.0]
 
 
 @pytest.mark.parametrize("classified", [

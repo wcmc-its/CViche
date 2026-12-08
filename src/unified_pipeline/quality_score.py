@@ -34,7 +34,10 @@ on 50. The
 precision is the one the review copy's gate reads
 (``doctor.precision.finding_precision`` over ``load_gate_ledger``): the
 ``doctor/PRECISION.md`` row of the finding's own shape, with YUYVIG's held-out
-verdicts folded in for lints unchanged since dev-259. A run with no readable doctor report was
+verdicts folded in for lints unchanged since dev-259. A must-fix finding
+(``MUST_FIX_SHAPES``: a model_review lost record) also costs
+``MUST_FIX_POINTS`` times its must-fix precision, whatever the CV's length,
+within the same weight (#1595, 2026-12-08). A run with no readable doctor report was
 not checked and is capped out of GREEN (``NOT_CHECKED_CAP``, #1593). The seven
 weighted dimensions the score had before (pipeline errors, owner contact,
 T-bucket share, sparse tables, raw formatting, field sparseness, duplicate
@@ -84,10 +87,10 @@ import zipfile
 from collections import Counter
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import Callable, Iterable, Iterator
 
     from docx.document import Document as DocumentType
 
@@ -103,9 +106,16 @@ if TYPE_CHECKING:
 from unified_pipeline.doctor.lints.model_review import (
     KIND_LABELS as MODEL_REVIEW_KIND_LABELS,
 )
-from unified_pipeline.doctor.lints.model_review import MODEL_REVIEW_LINT
+from unified_pipeline.doctor.lints.model_review import (
+    MODEL_REVIEW_LINT,
+    message_severity,
+)
 from unified_pipeline.doctor.lints.protected_data import lint_protected_data_in_output
-from unified_pipeline.doctor.precision import finding_precision, load_gate_ledger
+from unified_pipeline.doctor.precision import (
+    finding_precision,
+    load_gate_ledger,
+    load_must_fix_ledger,
+)
 from unified_pipeline.doctor.shared import (
     docx_body_blocks,
 )
@@ -1045,12 +1055,30 @@ GREEN_MAX_CLEANUP_SHARE = 0.02
 DOCTOR_HALF_WEIGHT_SHARE = GREEN_MAX_CLEANUP_SHARE * (
     DOCTOR_FINDINGS_WEIGHT - (100 - BAND_GREEN)) / (100 - BAND_GREEN)
 
+#: The findings that are must-fix, as (lint, the kind label its message opens
+#: with): each costs MUST_FIX_POINTS x its must-fix precision on top of its
+#: cleanup minutes, whatever the CV's length (Paul on #1595, 2026-12-08, HFQYOM
+#: I7 Option 3). A model_review lost record only: wrong_value (60% as worded)
+#: and the deterministic lost-record lints stay out until they clear the bar.
+#: Each shape's precision is its row of PRECISION.md's must-fix table.
+MUST_FIX_SHAPES: frozenset[tuple[str, str]] = frozenset({
+    (MODEL_REVIEW_LINT, MODEL_REVIEW_KIND_LABELS["record_lost"]),
+})
+
+#: The points one must-fix finding costs at a precision of 1: one more than the
+#: points between 100 and the GREEN line, so a certain one takes any run out of
+#: GREEN. At the 14 of 18 the owner accepted, a finding costs about 12 points,
+#: and one finding alone does not flip a run at 100. Inside the doctor
+#: dimension's weight, so findings alone still never go below YELLOW.
+MUST_FIX_POINTS = 100 - BAND_GREEN + 1
+
 #: Which model a cached score was computed on, written into every result as
 #: ``score_model``. Bump it when the same findings would score differently, so
 #: `backfill_quality_score.py --rescore-stale` recomputes the stored scores
 #: and one scale is never read beside another. Absent on scores from before
-#: the cleanup share, which were absolute minutes.
-SCORE_MODEL = "cleanup_share"
+#: the cleanup share, which were absolute minutes; ``cleanup_share`` before the
+#: must-fix points (#1595, 2026-12-08).
+SCORE_MODEL = "cleanup_share_must_fix"
 
 #: The cap on a run with no readable doctor report (#1593: IXJMKS scored 97
 #: GREEN with none). The score is built from the doctor's findings, so a run
@@ -1090,37 +1118,81 @@ def finding_fix_minutes(lint: str, message: str) -> float:
     return LINT_FIX_MINUTES.get(lint, DEFAULT_FIX_MINUTES)
 
 
-def estimate_cleanup(findings: Iterable[object]) -> list[LintCost]:
-    """Each lint's estimated cleanup minutes over a doctor report's findings,
-    costliest first: per finding, its precision x severity weight x fix minutes.
+class CountedFinding(NamedTuple):
+    """A doctor finding the score counts, as `counted_findings` reads it."""
+    lint: str
+    message: str  # "" when the stored message is not a string
+    severity: float  # its SEVERITY_WEIGHT, never 0
 
-    A finding counts only if its lint ran and its severity is one
-    SEVERITY_WEIGHT weights; anything else in the list (a malformed entry, a
-    skipped lint's placeholder) is ignored.
+
+def counted_findings(findings: Iterable[object]) -> Iterator[CountedFinding]:
+    """The findings the score counts: a lint that ran, at a severity
+    SEVERITY_WEIGHT weights. Anything else in the list (a malformed entry, a
+    skipped lint's placeholder, an INFO note) is skipped.
+
+    A model_review finding counts at the severity the lint gives its kind
+    today (`model_review.message_severity`), not the one its stored report
+    recorded: its severity is a function of its kind alone, so a report
+    written before a kind became WARN scores as a new one does (#1595,
+    2026-12-08: rescore the stored runs so all are scored the same way).
     """
-    counts: Counter[str] = Counter()
-    weighted: Counter[str] = Counter()
-    trusted: Counter[str] = Counter()  # sum of precision x severity
-    minutes: Counter[str] = Counter()  # sum of precision x severity x fix minutes
     for finding in findings:
         if not isinstance(finding, dict) or not isinstance(finding.get("lint"), str):
             continue
         if finding.get("status", _DOCTOR_STATUS_RAN) != _DOCTOR_STATUS_RAN:
             continue
-        severity = SEVERITY_WEIGHT.get(finding.get("severity"), 0.0)
-        if not severity:
-            continue
         lint = finding["lint"]
         message = finding.get("message")
         message = message if isinstance(message, str) else ""
-        trust = severity * lint_precision_weight(lint, message)
+        severity = finding.get("severity")
+        if lint == MODEL_REVIEW_LINT:
+            severity = message_severity(message) or severity
+        weight = SEVERITY_WEIGHT.get(severity, 0.0)
+        if weight:
+            yield CountedFinding(lint, message, weight)
+
+
+def estimate_cleanup(findings: Iterable[object]) -> list[LintCost]:
+    """Each lint's estimated cleanup minutes over a doctor report's
+    `counted_findings`, costliest first: per finding, its precision x
+    severity weight x fix minutes.
+    """
+    counts: Counter[str] = Counter()
+    weighted: Counter[str] = Counter()
+    trusted: Counter[str] = Counter()  # sum of precision x severity
+    minutes: Counter[str] = Counter()  # sum of precision x severity x fix minutes
+    for finding in counted_findings(findings):
+        lint = finding.lint
+        trust = finding.severity * lint_precision_weight(lint, finding.message)
         counts[lint] += 1
-        weighted[lint] += severity
+        weighted[lint] += finding.severity
         trusted[lint] += trust
-        minutes[lint] += trust * finding_fix_minutes(lint, message)
+        minutes[lint] += trust * finding_fix_minutes(lint, finding.message)
     costs = [LintCost(lint, n, trusted[lint] / weighted[lint], minutes[lint])
              for lint, n in counts.items()]
     return sorted(costs, key=lambda c: (-c.minutes, c.lint))
+
+
+def must_fix_precision(lint: str, shape: str) -> float:
+    """A must-fix shape's precision: its row of PRECISION.md's must-fix table
+    (`load_must_fix_ledger`), else UNMEASURED_PRECISION_PRIOR."""
+    row = load_must_fix_ledger().get((lint, shape))
+    return UNMEASURED_PRECISION_PRIOR if row is None or row.precision is None else row.precision
+
+
+def must_fix_points(findings: Iterable[object]) -> tuple[int, float]:
+    """The must-fix findings among `counted_findings`, and the points they
+    cost: MUST_FIX_POINTS x severity weight x `must_fix_precision` each. Not
+    divided by the CV's length (#1595, 2026-12-08)."""
+    count, points = 0, 0.0
+    for finding in counted_findings(findings):
+        shape = next((shape for must_fix_lint, shape in MUST_FIX_SHAPES
+                      if finding.lint == must_fix_lint and finding.message.startswith(f"{shape}: ")),
+                     None)
+        if shape is not None:
+            count += 1
+            points += finding.severity * MUST_FIX_POINTS * must_fix_precision(finding.lint, shape)
+    return count, points
 
 
 def manual_minutes(outputs_dir: Path) -> float | None:
@@ -1136,13 +1208,16 @@ def manual_minutes(outputs_dir: Path) -> float | None:
 
 
 def score_doctor_findings(outputs_dir: Path) -> tuple[float, str, int | None]:
-    """The run's estimated cleanup as a share of retyping the CV, from its
-    doctor report (#1595).
+    """The run's estimated cleanup as a share of retyping the CV, plus its
+    must-fix findings' points, from its doctor report (#1595).
 
     The penalty fraction is ``share / (share + DOCTOR_HALF_WEIGHT_SHARE)``,
-    the share being `estimate_cleanup`'s total over `manual_minutes`. With no
-    readable report, or no entry count to size the manual work, the run has no
-    estimate: no penalty, and NOT_CHECKED_CAP keeps it out of GREEN.
+    the share being `estimate_cleanup`'s total over `manual_minutes`, plus
+    `must_fix_points` over DOCTOR_FINDINGS_WEIGHT, at most 1: the dimension
+    never takes more than its weight, so findings alone never go below
+    YELLOW. With no readable report, or no entry count to size the manual
+    work, the run has no estimate: no penalty, and NOT_CHECKED_CAP keeps it
+    out of GREEN.
     """
     report, reason = _load_first(outputs_dir, f"*{DOCTOR_REPORT_SUFFIX}")
     findings = report.get("findings") if isinstance(report, dict) else None
@@ -1161,7 +1236,11 @@ def score_doctor_findings(outputs_dir: Path) -> tuple[float, str, int | None]:
     detail = (f"estimated_cleanup_minutes={minutes:.1f} of {manual:.0f} manual "
               f"({share:.1%}) from "
               f"{sum(c.findings for c in costs)} findings" + (f" ({top})" if top else ""))
-    return share / (share + DOCTOR_HALF_WEIGHT_SHARE), detail, None
+    must_fix, points = must_fix_points(findings)
+    if must_fix:
+        detail += f"; must_fix_findings={must_fix} (+{points:.1f} points)"
+    fraction = share / (share + DOCTOR_HALF_WEIGHT_SHARE) + points / DOCTOR_FINDINGS_WEIGHT
+    return min(fraction, 1.0), detail, None
 
 
 #: The WCM template stage 6 renders every CV into (`TEMPLATE_PATH` in

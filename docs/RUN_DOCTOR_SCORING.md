@@ -25,7 +25,7 @@ lint too, but caps nothing (#1174, below).
 The doctor and the score exist for the person reviewing a converted CV. They should say where the document is wrong, so the reviewer doesn't have to re-read the whole CV against the source. They also tell the team what to fix next. Each goal below names how it is measured, the current baseline, and a target.
 
 - Baselines come from batch YUYVIG (2026-10-08, dev-259 `d1e49e39`, 37 runs: 22 native PDFs and 15 docx). It was the first labelled set none of the lints was written from, so the baseline was held-out when it was measured. Lints and the score's weights have since been fitted on it, so it is no longer held out; "Ground truth" below defines today's held-out set.
-- Paul approved the targets of goals 1, 2 and 4 on 2026-10-08, unchanged. The other targets are proposals until confirmed.
+- Paul approved the targets of goals 1, 2 and 4 on 2026-10-08, unchanged. Goal 4's was re-scoped on #1595 on 2026-10-25 (below). The other targets are proposals until confirmed.
 - **Current** is the held-out measurement YUY-HO in `PRECISION.md` (origin/dev `a7ca2f66`, the same 37 runs), where it measured that goal.
 - The in-sample numbers in `src/unified_pipeline/doctor/PRECISION.md` are higher, because most lints were written from the runs they are scored on.
 
@@ -34,7 +34,7 @@ The doctor and the score exist for the person reviewing a converted CV. They sho
 | 1 | **Catch what matters.** Every serious defect is flagged, on the entry where it occurs. | Share of verified HIGH defects that a finding names, by entry | 4 of 53 fully caught, 6 partly; 121 of 444 defects at any severity (27%) | Half of HIGH (approved 2026-10-08, Paul) | 19 of 53 HIGH caught; 13 of them out of sample, the other 6 from lints written from these runs. On the R1 labels after the 2026-10-21 re-index, with the doctor at `9a9c8e18`: 209 of 315 HIGH named by entry (154 at WARN or above, 55 at INFO only), 101 not named, 5 tied to no entry. A label spanning many entries can match a finding about another defect: 3 of the 15 WARN matches on the 46 re-indexed labels were such coincidences |
 | 2 | **Don't waste the reviewer's time.** What the reviewer is shown is right. | Precision of findings shown to users (WARN and above, and Word comments in the review copy) | 279 of 397 WARN (70%); about 67 of 401 review-copy comments come from two lints that are mostly false positives (#1585) | 90% of what is shown (approved 2026-10-08, Paul) | 278 of 396 WARN true (70%) on the dev-259 doctor; about 282 of 338 (83%) on the current doctor, not re-judged and partly in-sample |
 | 3 | **A quiet doctor means something.** No finding never reads as "checked and fine" when the doctor couldn't check. | Every run has a doctor outcome, and every run lists what the doctor can't see | IXJMKS scored GREEN 97 with no doctor report (#1593). Runs with nothing to flag get no review copy, and no "not checked" list exists (#1589) | Every run | |
-| 4 | **GREEN means ship.** The score predicts the cleanup a run needs. | Share of GREEN runs carrying a verified HIGH; fit of the score to the review form's correction-time answers | 22 of 31 GREEN runs carry a verified HIGH, including all 6 runs at 100 (#822) | Under 1 in 10 GREEN runs with a HIGH (approved 2026-10-08, Paul) | 16 of 24 GREEN runs carry a HIGH with the #1595 score (YUYVIG, whose verdicts now feed the weights); bounded by goal 1, see "Measured (#1595)". On the R1 labels after the 2026-10-20 recheck, with the doctor as of #1963: 36 of 71 over the 207 labelled runs |
+| 4 | **GREEN means ship, consistently.** The score says how much cleanup a run needs, and the same defect costs the same on every run. | Per-batch rank r of the score with label cost; test-retest (the score's spread over re-runs of one CV); fit to the review form's correction-time answers. GREEN runs carrying a verified HIGH are reported, not targeted | 22 of 31 GREEN runs carry a verified HIGH, including all 6 runs at 100 (#822) | Consistency (#1595, re-scoped 2026-10-25). It replaces "under 1 in 10 GREEN runs with a HIGH" (approved 2026-10-08), because GREEN with a HIGH is bounded by goal 1's recall, which the lint issues own. A finding the doctor names as must-fix costs the same points on every run (2026-12-08, "Must-fix points" below); that counts what the doctor already names, and does not reinstate the rate | Batch-stratified rank r -0.60 over 207 labelled runs, and a within-CV score SD of 18.7 over 79 runs of 30 CVs, 6.7 without the 13 protected-data-capped runs (both 2026-10-15). GREEN with a HIGH, for reference: 16 of 24 on YUY-HO; 36 of 71 over the 207 labelled runs (R1 labels after the 2026-10-20 recheck, doctor as of #1963) |
 | 5 | **Point to the fix.** A finding sits where the problem is and shows what's wrong. | Findings anchored to the document text, quoting the source text at stake; certain fixes applied or suggested as tracked changes | Comments are anchored (#1543) but don't quote the source; no fix is applied or suggested (#1591) | Every shown finding quotes its source | |
 | 6 | **Measured, not asserted.** Every lint's precision and recall are known. | `PRECISION.md` has a held-out row for every lint that fires; labels grow from each batch autopsy and from reviewer verdicts | In-sample only (62 runs) until #1586; no reviewer verdicts (#1587) | Every lint, held-out | |
 | 7 | **Feed the pipeline.** Findings rank pipeline fixes by the cleanup they cause. | Each finding names the stage that caused it; a corpus Pareto by cause | Stage named in autopsies only, not in findings | Every finding names its stage | |
@@ -139,7 +139,8 @@ retype the CV by hand:
 minutes  = sum(precision(finding) * severity_weight * fix_minutes(lint)  for each finding)
 manual   = total_entries * 1          # MANUAL_MINUTES_PER_ENTRY, classified.json meta.total_entries
 share    = minutes / manual
-fraction = share / (share + 0.0333)
+points   = sum(16 * must_fix_precision(finding)  for each must-fix finding)
+fraction = min(1, share / (share + 0.0333) + points / 40)
 ```
 
 - **The score is not a function of the CV's length** (Paul, 2026-11-14: it
@@ -151,9 +152,10 @@ fraction = share / (share + 0.0333)
   a run that lost every record needs 100% of the manual work. A run whose
   `classified.json` carries no entry count cannot be sized and is capped at
   `NOT_CHECKED_CAP`, like a run with no report. Every result records
-  `score_model` (`cleanup_share`); after a deploy,
+  `score_model` (`cleanup_share_must_fix` since the must-fix points;
+  `cleanup_share` before them); after a deploy,
   `backfill_quality_score.py --rescore-stale --apply` recomputes the stored
-  scores that lack it, so the two scales are never read side by side.
+  scores on another model, so two scales are never read side by side.
 
 - **precision** is the finding's hand-checked TP / judged as the review copy's
   gate reads it (#1589): `doctor.precision.finding_precision` over
@@ -172,9 +174,28 @@ fraction = share / (share + 0.0333)
   not measured: refit them once #1587 records reviewers' correction times.
 - **The 0.0333** (`DOCTOR_HALF_WEIGHT_SHARE`) is derived, not chosen: it makes
   `GREEN_MAX_CLEANUP_SHARE` (2%) cost exactly the 15 points between 100 and
-  the GREEN line. The penalty never reaches the full 40 points, so more cleanup
-  always scores lower, and estimates alone never take a run below YELLOW. RED is
-  left to the hard-fail caps ("nothing below YELLOW", Paul on #822, 2026-10-02).
+  the GREEN line. The share alone never reaches the full 40 points, so more
+  cleanup always scores lower. With the must-fix points the dimension stops at
+  its 40, so findings alone never take a run below YELLOW. RED is left to the
+  hard-fail caps ("nothing below YELLOW", Paul on #822, 2026-10-02).
+- **Must-fix points** (Paul on #1595, 2026-12-08: HFQYOM I7, Option 3). A
+  must-fix finding also costs `MUST_FIX_POINTS` (16, one more than the points
+  between 100 and the GREEN line) times its must-fix precision, and that is not
+  divided by the CV's length: a 400-entry CV stays GREEN on the share alone
+  with up to 8 estimated minutes, eight certain lost records. The must-fix set (`MUST_FIX_SHAPES`) is a `model_review`
+  lost record (`record_lost`, WARN since #2259) and nothing else: its
+  `wrong_value` (60% as worded) and the deterministic lost-record lints stay
+  out until they clear the bar. The precision is the must-fix table's row in
+  `doctor/PRECISION.md` (MF-I7): 14 of 18 as worded, which the owner accepted
+  for scoring, so one finding costs about 12 points and one finding alone does
+  not take a run at 100 out of GREEN. This is the "severity-proportional,
+  same defect costs the same" shape of the 2026-10-08 ruling, not a cap.
+- **A stored model_review finding counts at today's severity.** Its severity
+  is a function of its kind alone (`model_review.WARN_KINDS`), and every
+  stored report before #2259 wrote a lost record INFO (before #2182, a lost
+  detail and a duplicate too). The score reads each `model_review` finding's
+  severity back from the kind label its message opens with
+  (`model_review.message_severity`), so a rescored run scores as a new one.
 - **No report, no GREEN (#1593).** With no readable doctor report the dimension
   costs nothing and caps the run at `NOT_CHECKED_CAP` (84), and
   `missing_evidence` names the missing report, so `data_complete` is false.
@@ -327,7 +348,8 @@ measured precision: protected personal data (RED). No lost-record or attribution
 lint has a measured precision of 80% on 20 judged findings outside the batches
 it was written from, except `multi_record_coverage`, which also fires on runs
 with no verified HIGH (2 of the 14 zero-HIGH runs of the fit set), so it does not
-cap either.
+cap either. A must-fix lost record (2026-12-08) is priced in points, not capped:
+see "Must-fix points" above.
 
 ### Bands
 
@@ -476,8 +498,8 @@ the image's own converter, their score and band are unchanged.
 - Within each batch the score's rank r with cost is between -0.34 and -0.70.
   Pooled across graders, the same runs give -0.33.
 - 39 of 75 GREEN runs carry a verified HIGH: 0 of 7 on the five batches the
-  score or the lints were fitted on, and 39 of 68 on the others. Goal 4 (under
-  1 in 10) is met only on the fit sets.
+  score or the lints were fitted on, and 39 of 68 on the others. Goal 4's
+  former target (under 1 in 10) is met only on the fit sets.
 - A batch of 6 to 14 runs does not support a decision on its own: the 95%
   bootstrap intervals of EMHFMB, OIEPQD and EOAHMI cross zero.
 - The labels set a ceiling. Two blind autopsies of the same 6 CVs agree on
@@ -505,11 +527,35 @@ and the curve were still fixed before it was scored, but the weights were not.
 The next labelled batch is the clean held-out test.
 
 The held-out rank correlation passes #1595's bar (the doctor WARN count's
-+0.59). GREEN with a HIGH does not meet goal 4 (under 1 in 10), and no GREEN
-line can: three YUYVIG runs with a verified HIGH have no WARN finding at all
++0.59). GREEN with a HIGH does not meet goal 4's former target (under 1 in
+10), and no GREEN line can: three YUYVIG runs with a verified HIGH have no WARN finding at all
 (0 estimated minutes), so a score built from the doctor is bounded by the
 doctor's recall (goal 1). The one cap on a zero-HIGH YUYVIG run is IXJMKS's,
 which had no doctor report (#1593).
+
+### Measured (must-fix points, 2026-12-08)
+
+Every stored production report with the model review on, rescored at $0 from
+its stored artifacts: the 3 HFQYOM runs and the 24 farm runs under
+`~/cviche-local/ground-truth/work/unitA/runs/` (dev-314 to dev-319), 27
+distinct CVs. Base is origin/dev `ca982cbb` (#2259 merged), which reproduces
+every stored score exactly. The farm copies hold no docx, so their score is
+the doctor dimension capped by the caps stored with the run (none fired).
+
+| Set | GREEN at base | Leave GREEN | Of which by the stored-severity read alone | Lowest score |
+|---|---|---|---|---|
+| HFQYOM (3 runs) | 3 | 2: CAZIMU 98 → 83, WZLMWB 90 → 75; KYRYIJ stays 95 | 0 | 75 |
+| Farm with a stored model review (24 runs) | 18 | 8 (8 distinct CVs) | 6 | 60 (4 runs) |
+
+- KYRYIJ stays GREEN: its HIGHs are missed or named only as low-severity
+  lost details, a recall gap (I1, I2, I3, I8), not a scoring one.
+- 6 of the 8 farm runs leave GREEN on the stored-severity read alone, because
+  their stored reports wrote a lost record (and, before #2182, a lost detail)
+  INFO. That is #2259's change reaching stored runs.
+- None of the 24 farm runs is labelled, so how many of the 8 carry a verified
+  HIGH is not known. The must-fix finding fires on 13 of the 27 runs, 21
+  findings, all judged before this change: 20 true and 1 partial (MR-P1,
+  MR-H1).
 
 ### Calibration caveat (read this before trusting an absolute number)
 
