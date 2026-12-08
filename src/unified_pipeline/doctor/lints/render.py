@@ -113,7 +113,7 @@ from ..shared import (
     offered_as_subpoint,
 )
 from .classification import is_non_record_text
-from .extraction import _leaf_strings
+from .extraction import MENTEE_NAME_FIELD, _leaf_strings
 
 # Lint 7: a source section with at least this many substantive lines whose
 # output section is empty did not just "have nothing to say".
@@ -5089,31 +5089,116 @@ def _rendered_copies(shared: frozenset, years: tuple[str, str], weights: Mapping
             >= CROSS_SECTION_RENDER_SHARE * total]
 
 
+# The mentee shape (#1435, HFQYOM KYRYIJ-09): a CV that lists its fellows
+# twice, once in a "post-training positions" list and again in the mentoring
+# roster, words each copy differently (the later job against a fellow
+# label), so `_one_fact` pairs few of them. Two mentee records under
+# different top-level headings that name one person (`_mentee_name_key`) and
+# state the same years are one mentee, rendered twice. The same person in two
+# rosters under one parent heading is the CV's own pair of lists (#2161), and
+# the same person with another period is another stint: neither pairs.
+# Precision: CSD-2 in doctor/PRECISION.md (15 of 15 hand-checked true).
+
+#: Degree and credential words a mentee's name carries ("Jane Doe, MD PhD"):
+#: one copy may print them and the other not.
+_MENTEE_NAME_CREDENTIALS = frozenset({
+    "md", "phd", "do", "ms", "msc", "mph", "mba", "ma", "ba", "bs", "bsc", "mbbs",
+    "dds", "dmd", "pharmd", "rn", "np", "pa", "mscr", "facp", "jr", "sr",
+})
+#: Name words a key needs: a given name and a surname. A surname alone names
+#: a family, not a mentee.
+MENTEE_NAME_MIN_WORDS = 2
+
+
+class _MenteeRecord(NamedTuple):
+    """One mentee record, as the mentee pairing compares it."""
+    element_idx: object
+    code: str
+    heading: str
+    years: tuple[str, str]
+    name: frozenset[str]
+
+
+def _mentee_name_key(value: object) -> frozenset[str]:
+    """The words of a mentee's name, credentials left out, or an empty set
+    when the value names no one (`MENTEE_NAME_MIN_WORDS`)."""
+    words = frozenset(_name_tokens(str(value or ""))) - _MENTEE_NAME_CREDENTIALS
+    return words if len(words) >= MENTEE_NAME_MIN_WORDS else frozenset()
+
+
+def _mentee_records(stage4: dict) -> list[_MenteeRecord]:
+    """Each mentee record (a mentee-code entry, or each record of a split
+    one) that names a mentee and states a year, under a heading."""
+    records = []
+    for entry in _fields_entries(stage4):
+        if entry.code not in MENTEE_CODES or not entry.hierarchy:
+            continue
+        for child in _split_records(entry.fields) or [entry.fields]:
+            name = _mentee_name_key(child.get(MENTEE_NAME_FIELD))
+            years = [year for key, value in child.items() if _fan_out_date_key(key)
+                     for year in _FOUR_DIGIT_YEAR_RE.findall(str(value))]
+            if name and years:
+                records.append(_MenteeRecord(entry.element_idx, entry.code,
+                                             norm(entry.hierarchy[0]),
+                                             (min(years), max(years)), name))
+    return records
+
+
+def _mentee_pairs(records: list[_MenteeRecord]) -> list[tuple[_MenteeRecord, _MenteeRecord]]:
+    """Pairs of records naming one mentee, with one period, under two
+    top-level headings."""
+    return [(first, second) for i, first in enumerate(records) for second in records[i + 1:]
+            if first.heading != second.heading and first.name == second.name
+            and first.years == second.years]
+
+
+def _mentee_copies(record: _MenteeRecord, units: list[_RenderedUnit]) -> list[_RenderedUnit]:
+    """The units printing the mentee's whole name and the record's years
+    (or no four-digit year)."""
+    return [unit for unit in units if record.name <= unit.tokens
+            and (not unit.years or set(record.years) <= unit.years)]
+
+
+def _cross_section_message(first: _CrossSectionRecord | _MenteeRecord,
+                           second: _CrossSectionRecord | _MenteeRecord,
+                           copies: list[_RenderedUnit], what: str) -> str:
+    """A finding's message: a pair of records (`what` they are), and where
+    its copies render."""
+    sections = sorted({unit.section for unit in copies if unit.section})
+    return (f"entry {first.element_idx} ({first.code}) repeats as entry {second.element_idx} "
+            f"({second.code}): {what} the CV lists under two of its headings renders "
+            f"{len(copies)} times ({', '.join(sections) or 'no section named'}); keep one "
+            f"copy, in the section the template asks for")
+
+
 def lint_cross_section_duplicate(stage4: dict, table_rows: list[list[list[str]]],
                                  blocks: list[tuple[str, str]] | None = None) -> list[dict]:
     """One fact the CV states under two top-level headings, rendered twice
-    (#1435). One finding per pair, quoting both rendered copies. Reads
+    (#1435): a pair of records `_one_fact` pairs by their words, or one
+    mentee by name and period (`_mentee_pairs`). One finding per pair,
+    quoting both rendered copies. Reads
     stage 4 and the docx's table rows; its paragraphs, for the section names
     and paragraph records, when present."""
     units = _duplicate_rendered_units(table_rows, blocks)
     records = _cross_section_records(stage4)
     weights = _token_weights(records)
+    found = [(first, second, _rendered_copies(shared, first.years, weights, units),
+              "one fact")
+             for first, second, shared in _cross_section_pairs(records, weights)]
+    found += [(first, second, _mentee_copies(first, units), "one mentee")
+              for first, second in _mentee_pairs(_mentee_records(stage4))]
     findings, seen = [], set()
-    for first, second, shared in _cross_section_pairs(records, weights):
-        copies = _rendered_copies(shared, first.years, weights, units)
+    for first, second, copies, what in found:
         # Two pairs over the same rendered rows (each record listed twice,
-        # one copy of each dropped by stage 6's dedup) are one duplicate.
+        # one copy of each dropped by stage 6's dedup; a mentee pair the
+        # text pairing also found) are one duplicate.
         key = tuple(sorted(unit.text for unit in copies))
         if not 2 <= len(copies) <= CROSS_SECTION_MAX_COPIES or key in seen:
             continue
         seen.add(key)
-        sections = sorted({unit.section for unit in copies if unit.section})
         findings.append(_finding(
             "cross_section_duplicate", CROSS_SECTION_SEVERITY,
-            f"entry {first.element_idx} ({first.code}) repeats as entry {second.element_idx} "
-            f"({second.code}): one fact the CV lists under two of its headings renders "
-            f"{len(copies)} times ({', '.join(sections) or 'no section named'}); keep one copy, "
-            f"in the section the template asks for",
+            _cross_section_message(first, second, copies, what),
             [unit.text[:CROSS_SECTION_EVIDENCE_CHARS] for unit in copies]))
     return findings
 
