@@ -4402,6 +4402,38 @@ def test_run_doctor_reads_the_tracked_insertion_not_the_deleted_source(tmp_path)
     assert owner[0]["message"].startswith("entry 115 (S1): ")
 
 
+
+def test_run_doctor_reports_a_note_left_only_in_the_struck_cv_line(tmp_path):
+    """HFQYOM KYRYIJ-01 end to end: stage 6 struck a citation's CV line and
+    inserted its rewrite, and the owner's role note was only in the struck
+    line. tracked_only_text reads the docx's tracked deletions, which
+    source_line_coverage counts as present."""
+    from docx.oxml import parse_xml
+    from docx.oxml.ns import nsdecls
+    root = _build_clean_run(tmp_path)
+    assert not [f for f in run_doctor(root, _UID)["findings"] if f["lint"] == "tracked_only_text"]
+    note = "I oversaw sprocket staining and interpreted every gizmo slide"
+    fields_path = next((root / "stage_4_field_extraction").glob(f"{_UID}*_fields.json"))
+    stage4 = json.loads(fields_path.read_text())
+    stage4["entries"].append(_publication(115, f"{_source()}\t{note}"))
+    fields_path.write_text(json.dumps(stage4))
+    docx_path = next((root / "stage_6_wcm_documents").glob(f"{_UID}*_wcm.docx"))
+    doc = Document(str(docx_path))
+    para = doc.add_paragraph("1. ")
+    para._p.append(parse_xml(f'<w:del {nsdecls("w")} w:id="1" w:author="t"><w:r>'
+                             f'<w:delText>{_source()} {note}</w:delText></w:r></w:del>'))
+    para._p.append(parse_xml(f'<w:ins {nsdecls("w")} w:id="2" w:author="t"><w:r>'
+                             f'<w:t>{_source()}</w:t></w:r></w:ins>'))
+    doc.save(str(docx_path))
+
+    [finding] = [f for f in run_doctor(root, _UID)["findings"] if f["lint"] == "tracked_only_text"]
+    assert (finding["severity"], finding["evidence"][0]) == (
+        "WARN", "oversaw, sprocket, staining, interpreted, every, gizmo, slide")
+    assert finding["message"].startswith("entry 115 (S1): ")
+    from unified_pipeline.run_doctor import LINT_PREVALENCE
+    assert LINT_PREVALENCE["tracked_only_text"] == round(11 / 454, 2)
+
+
 # --------------------------------------------- lint 14p: date_cell_shape
 
 def _dated4(text, code, start=None, end=None, *, idx, heading="Example Heading"):
@@ -6595,14 +6627,14 @@ def test_run_doctor_tolerates_missing_artifacts(tmp_path):
     root = tmp_path / "empty"
     root.mkdir()
     payload = run_doctor(root, "NOPE")
-    # One skip per lint in KNOWN_LINTS (90), except no_output: it never even
+    # One skip per lint in KNOWN_LINTS (91), except no_output: it never even
     # reached stage 4, so its "has_stage4 and not has_docx..." condition is
     # False and it emits NOTHING, not a skip -- it is dispatched by hand
     # (booleans, not `_ready()`-checked content) precisely so an incomplete
     # run like this one is silent rather than reported as "no output" (#745).
     # stage_failure_recorded skips nothing either: no stage-error record is
     # the normal clean case, read as an empty list (#1174).
-    assert len(payload["findings"]) == 88
+    assert len(payload["findings"]) == 89
     assert all(f["lint"] != "no_output" for f in payload["findings"])
     assert all(f["severity"] == "INFO" and "skipped" in f["message"]
                for f in payload["findings"])
@@ -7909,6 +7941,7 @@ _RENDER_OVERLAP_MODULES = (
     "unified_pipeline.doctor.shared",
     "unified_pipeline.doctor.lints.render",
     "unified_pipeline.doctor.lints.extraction",
+    "unified_pipeline.doctor.lints.coverage",
     "unified_pipeline.doctor.docx_diff",
     "unified_pipeline.run_doctor",
 )
