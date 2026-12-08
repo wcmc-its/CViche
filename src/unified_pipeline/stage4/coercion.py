@@ -1940,12 +1940,15 @@ def _span_source(text: str) -> str:
 
 
 #: A further year of a list whose century the CV leaves out: a list separator,
-#: then a dash and two digits ("2001-06, -09": 2001 to 2006, and 2009). Read
-#: only straight after a span written the same short way (`_elided_years`);
-#: the span it gives starts at the dash, so the gap before it is the
-#: separator alone.
+#: then a dash and two digits ("2001-06, -09": 2001 to 2006, and 2009), or a
+#: comma with the two digits straight after it ("1993-96,99", KYRYIJ 34,
+#: #1342) -- not after a space, so ", 25 lectures" is no year. Read only
+#: straight after a span written the same short way (`_elided_years`); the
+#: span it gives starts at the dash or the digits, so the gap before it is
+#: the separator alone.
 _ELIDED_YEAR_RE = re.compile(
-    rf"(?:\s*[,;])+\s*(?P<item>{_SPAN_DASH}\s?(?P<yy>\d{{2}}))(?![\d/.%])")
+    rf"(?:(?:\s*[,;])+\s*(?={_SPAN_DASH})|\s*,(?=\d))"
+    rf"(?P<item>(?:{_SPAN_DASH}\s?)?(?P<yy>\d{{2}}))(?![\d/.%])")
 #: The longest end a span writes without its century: "2001-06", "2001-6".
 _SHORT_END_DIGITS = 2
 
@@ -2062,7 +2065,7 @@ def _envelope_of_separate_spans(text: str) -> tuple[tuple[int, int], int] | None
 #: equal. No mentoring (N) code: their lines list the mentee's milestones,
 #: not the record's spans (span_count skips them for that reason).
 LISTED_SPAN_CODES = frozenset({
-    'O', 'P', 'Q1', 'Q2', 'Q3', 'Q4', 'Q4A', 'Q4B', 'Q4C', 'Q4D',
+    'C', 'O', 'P', 'Q1', 'Q2', 'Q3', 'Q4', 'Q4A', 'Q4B', 'Q4C', 'Q4D',
     'D1', 'D2', 'D3', 'K1', 'K2', 'K3', 'K4', 'K5', 'R',
 })
 #: The further-span key the derived spans are written under, and the keys a

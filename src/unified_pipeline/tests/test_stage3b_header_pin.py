@@ -490,6 +490,11 @@ def test_leaf_code_ignores_a_disagreeing_parent():
     ("2031 Example Pilot Program, Example University", ("REVIEWER", "Grants")),
     ("2031 Ad hoc reviewer, Example Research Council", ("SERVICE", "Peer review")),
     ("2031 Reviewer, Example Award grant review committee", ("SERVICE", "Peer review")),
+    # A row that names only the award it reviewed, under a study-section or review-panel heading
+    ("2031, 2033 Example Foundation Investigator Award", ("SERVICE", "IV. STUDY SECTION SERVICE")),
+    ("2031 External Referee, Example Research Council", ("SERVICE", "Study Sections")),
+    ("2031 Example Foundation Pilot Awards", ("SERVICE", "Review Panels")),
+    ("2031 Example Foundation Pilot Award", ("SERVICE", "Review Panel")),
 ])
 def test_grant_review_rows_under_a_q3_sub_heading_become_q3(text, hierarchy):
     (out,), n = apply_header_pin([_row("Q2", text, hierarchy=hierarchy)], GRANT_CTX)
@@ -502,6 +507,12 @@ def test_grant_review_rows_under_a_q3_sub_heading_become_q3(text, hierarchy):
     ("2031 Co-Chair, Example Session, Example Meeting", ("SERVICE", "Example grant review")),
     ("2031 Reviewer, all abstracts, Example Annual Meeting", ("SERVICE", "Example grant review")),
     ("2031 Example Seed Program, Example University", ("SERVICE", "Peer review")),
+    # A seat on a body stays Q2 under a study-section heading too
+    ("2031 Member, Example Study Section Advisory Committee", ("SERVICE", "Study Sections")),
+    ("2031 Member, Example Foundation Board", ("SERVICE", "Review Panels")),
+    ("2031 Example Investigator Award", ("SERVICE", "Study design")),
+    # "study" glued to a word before it is not a study-section heading
+    ("2031 Example Investigator Award", ("SERVICE", "Casestudy Sections")),
 ])
 def test_committee_rows_and_rows_with_no_review_evidence_stay_q2(text, hierarchy):
     entry = _row("Q2", text, hierarchy=hierarchy)

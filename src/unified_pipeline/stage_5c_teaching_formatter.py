@@ -210,10 +210,16 @@ def entry_records(entry: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     second line take the NEXT entry's id, shifting every later id by one, and
     dropped every record but the last from the formatted text (E20).
 
-    A multi-record entry stays ONE record when a record's line would be empty
-    or two records' lines are the same: each such id would carry the entry's
-    whole text (or a copy of another id's line), and the joined reply would
-    render the entry twice.
+    A multi-record entry stays ONE record when a record's line would be
+    empty: its id would carry the entry's whole text, and the joined reply
+    would render the entry twice. A record that repeats an earlier record
+    exactly is dropped (the first is kept), so no id carries a copy of another
+    id's line. Collapsing on any repeat kept the merged fields (the last
+    record's venue) and lost every other record (KYRYIJ-04: 4 records, two
+    alike, rendered as one with the first record's date). The entry still
+    stays ONE record when two records share a line but differ in a field the
+    line does not show (ORTXSJ 1219: 13 locations behind one line), or when
+    only one distinct record is left: the model then has the whole text once.
     """
     fields = entry.get('extracted_fields') or {}
     records = fields.get(STAGE4_RECORDS_KEY)
@@ -221,9 +227,15 @@ def entry_records(entry: Mapping[str, Any]) -> list[Mapping[str, Any]]:
             and all(isinstance(r, Mapping) and r for r in records)):
         return [fields]
     lines = [record_line(record) for record in records]
-    if not all(lines) or len(set(lines)) < len(lines):
+    if not all(lines):
         return [fields]
-    return records
+    first_by_line: dict[str, Mapping[str, Any]] = {}
+    for line, record in zip(lines, records, strict=True):
+        if first_by_line.setdefault(line, record) != record:
+            return [fields]
+    if len(first_by_line) < _MIN_STAGE4_RECORDS:
+        return [fields]
+    return list(first_by_line.values())
 
 
 def _first_text(fields: Mapping[str, Any], keys: tuple[str, ...]) -> str:

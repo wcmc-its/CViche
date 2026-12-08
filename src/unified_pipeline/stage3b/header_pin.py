@@ -216,7 +216,11 @@ _MENTORING_PROGRAM_OVERRIDABLE = frozenset({"O", "K3"})
 # in those 2 runs, nothing else.
 _CLINICAL_LEADERSHIP_PIN = "L3"
 _CLINICAL_LEADERSHIP_OVERRIDABLE = frozenset({"O"})
-_GRANT_HEADING = re.compile(r"\bgrants?\b|\bfunding\b", re.I)
+# A study-section or review-panel heading names grant review as plainly as a grant
+# heading does (CAZIMU: a foundation award listed under a STUDY SECTION SERVICE
+# heading 3a maps Q3 at 1.0 came back Q2, its row naming no review).
+_GRANT_HEADING = re.compile(
+    r"\bgrants?\b|\bfunding\b|\bstudy\s+sections?\b|\breview\s+panels?\b", re.I)
 _GRANT_REVIEW_TEXT = re.compile(r"\breview(?:er|ers|ed|s|ing)?\b|\bgrants?\b|\bstudy\s+sections?\b", re.I)
 _NOT_A_GRANT_REVIEW = re.compile(
     r"(?<!review\s)\bcommittees?\b|\badvisory\b|\bworking\s+group\b|\bco-?chair\b"

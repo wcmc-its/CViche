@@ -343,12 +343,14 @@ EXTRA_SPAN_PROSE_KEY = 'additional_info'
 # `extra_date_spans` core): O (leadership.py), P (administrative_activities.py,
 # one record per entry), Q1, Q2, Q3, Q4, Q4A, Q4B, Q4C and Q4D (service.py;
 # the last six since #1245), D1-D3 (positions.py, rows not superseded), K1-K5
-# (teaching.py) and, through `further_date_spans`, R (presentations.py). On
-# any other code (H, say) no renderer reads the span keys at all. Stage 4
-# writes a record's listed spans for these codes only
-# (`stage4.coercion.LISTED_SPAN_CODES`, a hand-kept copy a test pins equal).
-EXTRA_SPAN_CODES = frozenset({'O', 'P', 'Q1', 'Q2', 'Q3', 'Q4', 'Q4A', 'Q4B', 'Q4C', 'Q4D',
-                              'D1', 'D2', 'D3', 'K1', 'K2', 'K3', 'K4', 'K5', 'R'})
+# (teaching.py), through `further_date_spans`, R (presentations.py) and C
+# (postdoc_training.py: "1993-96,99" is a residency of 1993-1996 and 1999,
+# KYRYIJ 34, #1342; C1-C3 rows keep their own range). On any other code (H,
+# say) no renderer reads the span keys at all. Stage 4 writes a record's
+# listed spans for these codes only (`stage4.coercion.LISTED_SPAN_CODES`, a
+# hand-kept copy a test pins equal).
+EXTRA_SPAN_CODES = frozenset({'C', 'O', 'P', 'Q1', 'Q2', 'Q3', 'Q4', 'Q4A', 'Q4B', 'Q4C',
+                              'Q4D', 'D1', 'D2', 'D3', 'K1', 'K2', 'K3', 'K4', 'K5', 'R'})
 
 # How the spans of one record are joined in its date cell: "2019-2020, 2021".
 DATE_SPAN_SEPARATOR = ', '

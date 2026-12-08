@@ -896,6 +896,24 @@ def test_normalize_start_only_dates_read_the_entry_source_text(text, expected):
     assert record.dates == expected
 
 
+@pytest.mark.parametrize("code, further, expected", [
+    # The range is only the envelope of the listed spans: they replace it.
+    ("C", ["1993-1996", "1999"], "1993-1996, 1999"),
+    # A span outside the range follows it.
+    ("C", ["2001"], "1993-1999, 2001"),
+    # C1-C3 are not further-span codes: their cell keeps its own range.
+    ("C2", ["1993-1996", "1999"], "1993-1999"),
+])
+def test_normalize_c_dates_show_the_records_further_spans(code, further, expected):
+    """KYRYIJ 34 (#1342): a residency "1993-96,99" stored as 1993-1999, the
+    spans under `additional_dates`, printed a continuous residency."""
+    record = _normalize_training_entry(
+        {"text": "1993-96,99 Example Residency, Fern Hospital",
+         "extracted_fields": {"training_type": "Residency", "start_date": "1993",
+                              "end_date": "1999", "additional_dates": further}}, code)
+    assert record.dates == expected
+
+
 def test_normalize_prefers_training_type_over_title():
     """Precedence, both aliases present and non-empty."""
     record = _normalize_training_entry(
