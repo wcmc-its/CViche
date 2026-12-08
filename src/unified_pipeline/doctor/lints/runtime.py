@@ -54,6 +54,14 @@ provenance record of which model answered.
 at all: a batch reply item numbered past its group's entries, which stage 4
 can give to no entry (#1417) and so stamps on the group instead.
 
+`lint_own_range_record_dropped` (KYRYIJ-05, #2248) is the same kind of
+stamp for a record stage 4's grounding removed as another entry's
+(`STAGE4_FOREIGN_RECORDS_KEY`). The stamp holds only a count, so this reads
+the entry: a year inside a range the entry writes ("2019-21", "2003, 06-08")
+that no kept record holds is the year of the record that was dropped. The
+range reader here is its own, wider than grounding's, so a range shape
+grounding does not read is the case it still reports.
+
 `lint_stage_failure_recorded` (#1174) reports what `lint_pipeline_errors`
 cannot: a stage the driver recorded as failed in the stage-error record
 (#745), which the quality score reads for its fatal gate but the doctor never
@@ -73,6 +81,9 @@ to `doctor.shared`. Bodies are unmodified; `run_doctor` re-exports the name it
 exported before.
 """
 
+import re
+from collections.abc import Iterator, Mapping
+
 from unified_pipeline.llm_provenance import (
     STAGE4_5_CALL_FAILURES_KEY,
     STAGE4_5_CALL_SUMMARY,
@@ -90,10 +101,20 @@ from unified_pipeline.quality_score import (
     stage3b_fallback_ratio_exceeded,
     stage4_group_failures,
 )
-from unified_pipeline.stage4.schemas import STAGE4_UNPLACED_ITEMS_KEY
+from unified_pipeline.stage4.schemas import (
+    STAGE4_FOREIGN_RECORDS_KEY,
+    STAGE4_RECORDS_KEY,
+    STAGE4_UNPLACED_ITEMS_KEY,
+)
 from unified_pipeline.stage_errors import CallFailure, StageError
 
 from ..shared import _finding
+
+#: own_range_record_dropped's severity: WARN, its one fire on the unitA farm's
+#: 454 runs a real loss (ORD-1 in doctor/PRECISION.md), and how much of the
+#: entry's text its evidence quotes.
+_OWN_RANGE_RECORD_DROPPED_SEVERITY = "WARN"
+_OWN_RANGE_EVIDENCE_CHARS = 120
 
 #: The stage id the drivers record for the research-summary stage.
 STAGE_4_5_ID = "4.5"
@@ -273,6 +294,97 @@ def lint_stage4_unplaced_items(stage_4: dict) -> list[dict]:
         f"group(s): the reply numbered them past the group's entries, so no "
         f"entry took them and the records they hold are not in the document",
         evidence)]
+
+
+# --------------------------------------------------------------------------
+# A record grounding dropped as another entry's, inside the entry's own range
+# (KYRYIJ-05, #2248).
+
+#: A range the entry writes with its start in full: "2019-2021", "2019-21",
+#: "2019 to 2021". Not a run of an identifier ("#2012-2016", "12:2003-08").
+#: A short end must be past the start's own two digits ("2019-03" is a month).
+_OWN_RANGE_RE = re.compile(
+    r"(?<![\d#:/])(?P<start>(?:19|20)\d\d)\s*(?:[-\u2013\u2014]|\bto\b|\bthrough\b)\s*"
+    r"(?P<end>(?:19|20)\d\d|\d\d)(?![\d/])", re.IGNORECASE)
+#: A further range of a list whose century the CV leaves out, after a comma
+#: or semicolon: "2003, 06-08" (NJHLUR 95). Its century is the last full year
+#: written before it.
+_LISTED_SHORT_RANGE_RE = re.compile(
+    r"[,;]\s*(?P<start>\d\d)\s*[-\u2013\u2014]\s*(?P<end>\d\d)(?![\d/])")
+_FULL_YEAR_RE = re.compile(r"(?<!\d)(?:19|20)\d\d(?!\d)")
+_CENTURY_DIGITS = 2
+
+
+def _full_ranges(text: str) -> Iterator[tuple[int, int]]:
+    for match in _OWN_RANGE_RE.finditer(text):
+        start, end = match["start"], match["end"]
+        yield int(start), int(start[:-len(end)] + end) if len(end) < len(start) else int(end)
+
+
+def _listed_ranges(text: str) -> Iterator[tuple[int, int]]:
+    for match in _LISTED_SHORT_RANGE_RE.finditer(text):
+        years = _FULL_YEAR_RE.findall(text, 0, match.start())
+        if years:
+            century = years[-1][:_CENTURY_DIGITS]
+            yield int(century + match["start"]), int(century + match["end"])
+
+
+def _range_interior(text: str) -> set[int]:
+    """The years strictly inside each range `text` writes."""
+    return {year for first, last in (*_full_ranges(text), *_listed_ranges(text))
+            for year in range(first + 1, last)}
+
+
+def _strings_of(value: object) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, Mapping):
+        for item in value.values():
+            yield from _strings_of(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings_of(item)
+
+
+def _kept_years(fields: Mapping[str, object]) -> set[int]:
+    """The years the entry's kept records stand for: each record's years
+    and every year between its first and its last (a start and an end date)."""
+    records = fields.get(STAGE4_RECORDS_KEY)
+    if not isinstance(records, list):
+        records = [fields]
+    held: set[int] = set()
+    for record in records:
+        years = [int(year) for text in _strings_of(record) for year in _FULL_YEAR_RE.findall(text)]
+        if years:
+            held.update(range(min(years), max(years) + 1))
+    return held
+
+
+def lint_own_range_record_dropped(stage_4: dict) -> list[dict]:
+    """A record stage 4's grounding dropped as another entry's
+    (`STAGE4_FOREIGN_RECORDS_KEY`) when a year inside a range the entry
+    itself writes is held by none of its kept records (KYRYIJ-05, #2248:
+    "March 2019-21" over three meetings kept 2019 and 2021, and lost 2020
+    because an abstract entry also states 2020). The stamp counts the
+    dropped records but does not keep them, so the missing interior year is
+    the evidence that one was the entry's own. One WARN finding per entry."""
+    findings = []
+    for entry in stage_4.get("entries") or []:
+        dropped = entry.get(STAGE4_FOREIGN_RECORDS_KEY)
+        if not isinstance(dropped, int) or dropped <= 0:
+            continue
+        fields = entry.get("extracted_fields") or {}
+        missing = sorted(_range_interior(str(entry.get("text") or "")) - _kept_years(fields))
+        if not missing:
+            continue
+        findings.append(_finding(
+            "own_range_record_dropped", _OWN_RANGE_RECORD_DROPPED_SEVERITY,
+            f"entry {entry.get('element_idx_start')} ({entry.get('taxonomy_code')}): stage 4 "
+            f"dropped {dropped} record(s) as another entry's, and no kept record holds "
+            f"{', '.join(map(str, missing))}, inside a range this entry writes -- the "
+            f"record for that year is not in the document",
+            [str(entry.get("text") or "")[:_OWN_RANGE_EVIDENCE_CHARS]]))
+    return findings
 
 
 # --------------------------------------------------------------------------

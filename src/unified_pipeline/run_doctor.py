@@ -658,6 +658,22 @@ Lints, ranked by the severity of the failure class they catch:
                           `model_review=True` (the orchestrator does, unless
                           CVICHE_DOCTOR_MODEL_REVIEW=0); dispatched by hand
                           after the gates. Reads stage 2 and the docx
+14bj. teaching_records_merged a teaching entry whose stage-5c text has fewer
+                          lines than the entry has distinct stage-4 records,
+                          and leaves out the values that set one or more of
+                          them apart (KYRYIJ-04, #2247: four talks at three
+                          meetings rendered as one line naming one meeting).
+                          Counts the records itself, so a merge 5c's own
+                          `entry_records` makes, which 14r reads the same
+                          way, is still seen; an entry 14r already reports
+                          is left to it. INFO. Reads stage 5d
+14bk. own_range_record_dropped a record stage 4's grounding dropped as another
+                          entry's (`stage4_foreign_records_dropped`) when a
+                          year inside a range the entry itself writes is
+                          held by no kept record (KYRYIJ-05, #2248: "2019-21"
+                          lost its 2020 meeting). Reads the range itself,
+                          wider than grounding does ("2003, 06-08"). WARN.
+                          Reads stage 4
 
 Lints 14-17 (plus 5a, stage3b_fallback_ratio, above) are the quality-score
 HARD-FAIL gates and sit outside that ranking: they are the only ERROR-by-
@@ -801,6 +817,7 @@ from unified_pipeline.doctor.lints.extraction import (  # noqa: F401,E402
 from unified_pipeline.doctor.lints.formatting import (  # noqa: F401,E402
     lint_citation_grounding,
     lint_teaching_postcheck,
+    lint_teaching_records_merged,
 )
 from unified_pipeline.doctor.lints.protected_data import (  # noqa: F401,E402
     lint_protected_data_in_output,
@@ -876,6 +893,7 @@ from unified_pipeline.doctor.lints.model_review import (  # noqa: F401,E402
 from unified_pipeline.doctor.lints.runtime import (  # noqa: F401,E402
     lint_llm_fallback_served,
     lint_no_output,
+    lint_own_range_record_dropped,
     lint_pipeline_errors,
     lint_research_summary_call_failed,
     lint_stage3b_fallback_ratio,
@@ -1084,6 +1102,8 @@ KNOWN_LINTS = (
     "licensure_row_not_licence",
     "dedup_merged",
     "stage3b_duplicate_drops",
+    "teaching_records_merged",
+    "own_range_record_dropped",
     "owner_contact_missing",
     "pipeline_errors_present",
     "no_output",
@@ -1441,6 +1461,12 @@ LINT_PREVALENCE = {
     # model_review (MR-V2 in doctor/PRECISION.md): findings on 31 of 32
     # labelled runs, the 16 KFUTTD/BRAQDE and 16 older ones, 2026-11-20.
     "model_review": 0.97,
+    # teaching_records_merged (KYRYIJ-04, #2247; TRM-1 in doctor/PRECISION.md):
+    # 0 of the unitA farm's 454 stored runs, 2026-12-08, so the floor.
+    "teaching_records_merged": 0.001,
+    # own_range_record_dropped (KYRYIJ-05, #2248; ORD-1 in doctor/PRECISION.md):
+    # 1 of the unitA farm's 454 stored runs, 2026-12-08.
+    "own_range_record_dropped": 0.002,
 }
 
 
@@ -2096,6 +2122,8 @@ LINT_REGISTRY: tuple[LintSpec, ...] = (
     LintSpec("dedup_merged", lint_dedup_merged, ("stage_6_report",),
              optional=("blocks", "stage_5d")),
     LintSpec("stage3b_duplicate_drops", lint_stage3b_duplicate_drops, ("stage_3b",)),
+    LintSpec("teaching_records_merged", lint_teaching_records_merged, ("stage_5d",)),
+    LintSpec("own_range_record_dropped", lint_own_range_record_dropped, ("stage_4",)),
 )
 
 #: The views read from the stage-6 docx.

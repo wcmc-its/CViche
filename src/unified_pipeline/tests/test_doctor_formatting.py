@@ -1,5 +1,5 @@
-"""teaching_postcheck (EBYSBC E20) and citation_grounding (#1570),
-doctor/lints/formatting.py.
+"""teaching_postcheck (EBYSBC E20), teaching_records_merged (KYRYIJ-04,
+#2247) and citation_grounding (#1570), doctor/lints/formatting.py.
 
 Synthetic fixtures only: invented titles, places and years.
 
@@ -15,6 +15,7 @@ if str(_SRC) not in sys.path:
 from unified_pipeline.doctor.lints.formatting import (  # noqa: E402
     lint_citation_grounding,
     lint_teaching_postcheck,
+    lint_teaching_records_merged,
 )
 
 
@@ -251,3 +252,92 @@ def test_citation_grounding_exempts_the_owner_the_artifact_names():
     artifact = {"entries": [entry], "cv_owner": {"first_name": "Ann", "middle_name": "B", "last_name": "Quill"}}
     assert lint_citation_grounding(artifact) == []
 
+
+
+# --- teaching_records_merged (KYRYIJ-04, #2247) ---------------------------------
+
+_TALK = {"activity_title": "Example Pitfalls Course", "role": "Presenter",
+         "start_date": "2012", "end_date": "2014"}
+_TALK_TEXT = ("March 2012-14 Example Pitfalls Course\tAlpha Society 101st Meeting, Springfield"
+              "\tAlpha Society 102nd Meeting, Shelbyville\tAlpha Society 102nd Meeting, Shelbyville"
+              "\tBeta Practical Seminars, Ogdenville")
+
+
+def _talks(formatted, code="K4", source="stage_5c_llm"):
+    """Four talks at three venues, two of them alike, as stage 4 kept them."""
+    venues = ["Alpha Society 101st Meeting, Springfield", "Alpha Society 102nd Meeting, Shelbyville",
+              "Alpha Society 102nd Meeting, Shelbyville", "Beta Practical Seminars, Ogdenville"]
+    records = [{**_TALK, "institution": venue} for venue in venues]
+    entry = _k(719, _TALK_TEXT, {**records[-1], "stage4_records": records}, formatted, code=code)
+    entry["extracted_fields"]["formatting_source"] = source
+    return entry
+
+
+def _merged(*entries):
+    return lint_teaching_records_merged({"entries": list(entries)})
+
+
+def test_records_merged_into_one_line_naming_one_venue_are_reported():
+    entry = _talks('**3/2012** - Presenter, "Example Pitfalls Course" (Beta Practical Seminars, Ogdenville)')
+    assert _run(entry) == []
+    [finding] = _merged(entry)
+    assert (finding["lint"], finding["severity"]) == ("teaching_records_merged", "INFO")
+    assert "1 line(s) for 3 distinct stage-4 records, and 2 of them" in finding["message"]
+    assert finding["message"].startswith("entry 719 (K4): ")
+
+
+def test_records_merged_only_in_5c_teaching_text_with_lines_short():
+    one_line = '**3/2012** - Presenter, "Example Pitfalls Course" (Beta Practical Seminars, Ogdenville)'
+    three_lines = "\n".join(f"**2012** - Example Pitfalls Course ({venue})" for venue in (
+        "Springfield", "Shelbyville", "Ogdenville"))
+    assert _merged(_talks(one_line, code="S1"), _talks(one_line, source="fields_text"),
+                   _talks(""), _talks(three_lines)) == []
+    # No title and no date, so teaching_postcheck finds no record left out
+    # of the empty text; it is still not a 5c line.
+    places = [{"institution": "Springfield Clinic"}, {"institution": "Shelbyville Clinic"}]
+    assert _merged(_k(4, "Springfield Clinic; Shelbyville Clinic",
+                      {**places[0], "stage4_records": places}, "")) == []
+    single = _k(9, "2014 Example Workshop", {"activity_title": "Example Workshop", "date": "2014"},
+                "**2014** - Example Workshop")
+    assert _merged(single) == []
+
+
+def test_one_line_naming_every_record_is_clean():
+    shared = {"activity_title": "Example Grand Rounds", "date": "2016",
+              "role": "Invited Visiting Faculty Lecturer Speaker Moderator"}
+    records = [{**shared, "institution": "Springfield Clinic"},
+               {**shared, "institution": "Shelbyville Hospital"},
+               {**shared, "institution": "Ogdenville Center", "date": "2019"}]
+    entry = _k(5, "2016 Example Grand Rounds, Springfield Clinic; Shelbyville Hospital; Ogdenville Center",
+               {**records[0], "stage4_records": records},
+               "**2016** - Example Grand Rounds (Springfield; Shelbyville Hospital; Ogdenville Center)")
+    assert not [f for f in _run(entry) if "record_unformatted" in f["message"]]
+    assert _merged(entry) == []
+
+
+def test_a_record_told_apart_by_its_year_is_missing_when_the_year_is():
+    # Two 2017 records share a line but not a room, so 5c's entry_records
+    # sends the entry as one record and teaching_postcheck reads it as one.
+    records = [{"activity_title": "Example Rounds", "date": "2015"},
+               {"activity_title": "Example Rounds", "date": "2017", "location": "Hall One"},
+               {"activity_title": "Example Rounds", "date": "2017", "location": "Hall Two"}]
+    entry = _k(6, "Example Rounds 2015, 2017 (Hall One; Hall Two)",
+               {**records[0], "stage4_records": records}, "**2015** - Example Rounds (Hall One)",
+               code="K2")
+    assert _run(entry) == []
+    [finding] = _merged(entry)
+    assert "1 line(s) for 2 distinct stage-4 records, and 1 of them" in finding["message"]
+
+
+def test_repeated_or_empty_record_lines_are_not_separate_records():
+    record = {"activity_title": "Example Rounds", "institution": "Springfield Memorial Clinic",
+              "date": "2015"}
+    entry = _k(7, "2015 Example Rounds", {**record, "stage4_records": [record, record, {"institution": ""}]},
+               "**2015** - Example Rounds")
+    assert not [f for f in _run(entry) if "record_unformatted" in f["message"]]
+    assert _merged(entry) == []
+
+
+def test_an_entry_teaching_postcheck_reports_is_left_to_it():
+    entry = _two_records("**2005-2012** - Example Case Leader")
+    assert _run(entry) and _merged(entry) == []

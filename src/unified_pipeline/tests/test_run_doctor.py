@@ -102,6 +102,7 @@ from unified_pipeline.run_doctor import (  # noqa: E402
     lint_stage2_unaccounted,
     lint_stage3b_fallback_ratio,
     lint_stage4_group_failures,
+    lint_own_range_record_dropped,
     lint_stage4_unplaced_items,
     lint_stage6_warnings,
     lint_stage_failure_recorded,
@@ -6240,6 +6241,85 @@ def test_stage4_unplaced_items_runs_from_the_registry(tmp_path):
     assert [f["lint"] for f in report["findings"]].count("stage4_unplaced_items") == 1
 
 
+# ------- KYRYIJ-05, #2248: own_range_record_dropped (WARN) --------------------
+#
+# Stage 4's grounding stamps the count of records it dropped as another
+# entry's; synthetic entries carry that stamp.
+
+def _grounded_entry(text, records, dropped=1, code="K4"):
+    from unified_pipeline.stage4.schemas import STAGE4_FOREIGN_RECORDS_KEY
+
+    fields = {**records[-1], "stage4_records": records} if len(records) > 1 else dict(records[0])
+    entry = {"taxonomy_code": code, "element_idx_start": 739, "text": text,
+             "extracted_fields": fields}
+    if dropped is not None:
+        entry[STAGE4_FOREIGN_RECORDS_KEY] = dropped
+    return entry
+
+
+def _own_range(*entries):
+    return lint_own_range_record_dropped({"entries": list(entries)})
+
+
+def test_own_range_record_dropped_names_the_year_no_kept_record_holds():
+    entry = _grounded_entry("March 2019-21 Example Course\tAlpha Meeting\tBeta Meeting\tGamma Meeting",
+                            [{"institution": "Alpha Meeting", "date": "2019-03"},
+                             {"institution": "Gamma Meeting", "date": "2021"}])
+    (finding,) = _own_range(entry)
+    assert (finding["lint"], finding["severity"]) == ("own_range_record_dropped", "WARN")
+    assert finding["message"].startswith("entry 739 (K4): stage 4 dropped 1 record(s)")
+    assert "no kept record holds 2020," in finding["message"]
+
+
+def test_own_range_record_dropped_reads_a_listed_range_without_its_century():
+    entry = _grounded_entry("2003, 06-08 Example Award, Sample Council",
+                            [{"award_name": "Example Award", "date": year}
+                             for year in ("2003", "2006", "2008")], code="H")
+    (finding,) = _own_range(entry)
+    assert "no kept record holds 2007," in finding["message"]
+
+
+def test_own_range_record_dropped_reads_to_and_through():
+    for text in ("2010 to 2012 Example Lecture", "2010 through 2012 Example Lecture"):
+        (finding,) = _own_range(_grounded_entry(text, [{"date": "2010"}, {"date": "2012"}]))
+        assert "no kept record holds 2011," in finding["message"]
+
+
+def test_own_range_record_dropped_quiet_when_a_kept_record_spans_the_year():
+    spanning = _grounded_entry("2019-21 Example Course", [{"start_date": "2019", "end_date": "2021"}])
+    inside = _grounded_entry("2019-21 Example Course", [{"date": "2020"}, {"date": "2020"}])
+    assert _own_range(spanning, inside) == []
+
+
+def test_own_range_record_dropped_quiet_without_a_drop_or_an_own_range():
+    kept = [{"date": "2019"}, {"date": "2021"}]
+    assert _own_range(_grounded_entry("2019-21 Example", kept, dropped=None),
+                      _grounded_entry("2019-21 Example", kept, dropped=0),
+                      _grounded_entry("Grant #2012-2016 Example", kept),
+                      _grounded_entry("Example 2019-03 and 2021", kept),
+                      _grounded_entry("Example Award, 06-08", kept),
+                      _grounded_entry("Example Hall, Room 2019-213", kept)) == []
+    assert _own_range() == [] and lint_own_range_record_dropped({}) == []
+
+
+def test_new_stage4_and_5d_lints_run_from_the_registry(tmp_path):
+    stage_dir = tmp_path / "stage_4_field_extraction"
+    stage_dir.mkdir()
+    (stage_dir / "ABCDEF_fields.json").write_text(json.dumps({"entries": [
+        _grounded_entry("2019-21 Example", [{"date": "2019"}, {"date": "2021"}])]}))
+    venues = ("Springfield Hall", "Shelbyville Center")
+    records = [{"activity_title": "Example Course", "institution": venue} for venue in venues]
+    stage_5d = tmp_path / "stage_5d_citation_formatted"
+    stage_5d.mkdir()
+    (stage_5d / "ABCDEF_citation_formatted.json").write_text(json.dumps({"entries": [{
+        "taxonomy_code": "K4", "element_idx_start": 3, "text": "Example Course; " + "; ".join(venues),
+        "extracted_fields": {**records[0], "stage4_records": records, "formatting_source": "stage_5c_llm",
+                             "formatted_text": "Example Course (Springfield Hall)"}}]}))
+    lints = [f["lint"] for f in run_doctor(tmp_path, "ABCDEF")["findings"]]
+    assert lints.count("own_range_record_dropped") == 1
+    assert lints.count("teaching_records_merged") == 1
+
+
 # --------------------- #1174: llm_fallback_served (WARN, caps nothing) -------
 #
 # Synthetic provenance: stage 4 stamps the entries of a taxonomy group the
@@ -6595,14 +6675,14 @@ def test_run_doctor_tolerates_missing_artifacts(tmp_path):
     root = tmp_path / "empty"
     root.mkdir()
     payload = run_doctor(root, "NOPE")
-    # One skip per lint in KNOWN_LINTS (90), except no_output: it never even
+    # One skip per lint in KNOWN_LINTS (92), except no_output: it never even
     # reached stage 4, so its "has_stage4 and not has_docx..." condition is
     # False and it emits NOTHING, not a skip -- it is dispatched by hand
     # (booleans, not `_ready()`-checked content) precisely so an incomplete
     # run like this one is silent rather than reported as "no output" (#745).
     # stage_failure_recorded skips nothing either: no stage-error record is
     # the normal clean case, read as an empty list (#1174).
-    assert len(payload["findings"]) == 88
+    assert len(payload["findings"]) == 90
     assert all(f["lint"] != "no_output" for f in payload["findings"])
     assert all(f["severity"] == "INFO" and "skipped" in f["message"]
                for f in payload["findings"])

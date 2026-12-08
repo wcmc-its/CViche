@@ -590,6 +590,19 @@ LINT_COPY = {
         "to any entry, so they are not in the document.",
         "Check the entries in the named categories against the source CV and add any missing "
         "records."),
+    # Proposed in the HFQYOM I8 PR; awaiting Paul's approval.
+    "teaching_records_merged": LintCopy(
+        "Teaching records run together",
+        "A teaching entry that lists several records (the same talk at several meetings, say) "
+        "was rewritten as fewer lines than it has records, and some of those records are not "
+        "in it.",
+        "Compare the entry with the source CV and add back each record it leaves out."),
+    # Proposed in the HFQYOM I8 PR; awaiting Paul's approval.
+    "own_range_record_dropped": LintCopy(
+        "Record for one year dropped",
+        "An entry covers a span of years, and the record for a year inside that span was "
+        "removed as if it belonged to another entry, so that year is missing.",
+        "Check the entry against the source CV and add back the record for the named year."),
     # Proposed in #1554's PR; awaiting Paul's approval.
     "summary_unsupported_claim": LintCopy(
         "Research summary claims something the CV does not list",
