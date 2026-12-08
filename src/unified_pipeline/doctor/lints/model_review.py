@@ -73,8 +73,9 @@ KIND_LABELS = {
 #: of 22. record_lost 25 of 29 (86%) with MR-H1's 13 autopsy-checked
 #: production findings (13 of 13; the 4 misses are partial, real but worded
 #: partly wrong). wrong_value (60%, and no better on the model's own high
-#: severity or confidence), merged (2 of 3), split (1 of 2) and the rest stay
-#: INFO until more verdicts.
+#: severity or confidence; a discriminator for its misleading cases is
+#: #2257), merged (2 of 3), split (1 of 2) and the rest stay INFO until more
+#: verdicts.
 WARN_KINDS = frozenset({"field_lost", "duplicated", "record_lost"})
 #: The model's word for an output quote it could not find.
 ABSENT = "ABSENT"

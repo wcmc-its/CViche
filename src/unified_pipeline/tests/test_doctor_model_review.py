@@ -113,6 +113,9 @@ def test_a_claim_becomes_an_info_finding_the_scorer_can_locate():
 
 #: The measurement behind each WARN kind's PRECISION.md shape row.
 WARN_KIND_MEASUREMENTS = {"field_lost": "MR-P1", "duplicated": "MR-P1", "record_lost": "MR-H1"}
+#: PRECISION.md's WARN bar: 80% as worded, on 10 or more judged.
+WARN_BAR_PRECISION = 0.8
+WARN_BAR_JUDGED = 10
 
 
 @pytest.mark.parametrize("kind", sorted(mr.KIND_LABELS))
@@ -130,6 +133,8 @@ def test_a_warn_kind_is_warn_and_reads_its_own_precision_row(kind):
     row = finding_precision(finding["lint"], finding["message"])
     assert (row.shape == mr.KIND_LABELS[kind]) is warn
     assert row.measured == WARN_KIND_MEASUREMENTS.get(kind, "MR-V2")
+    if warn:
+        assert row.precision >= WARN_BAR_PRECISION and row.judged >= WARN_BAR_JUDGED
 
 
 def test_an_absent_output_quote_is_dropped_and_a_bare_index_is_read():
