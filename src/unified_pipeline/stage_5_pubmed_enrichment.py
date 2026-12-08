@@ -1251,6 +1251,27 @@ def record_is_another_item_on_the_paper(fields: dict, record: dict) -> bool:
             and record_lacks_the_owner(fields, record))
 
 
+# A title-search hit can be the reply twin of the CV's item: the authors'
+# reply to letters on their article, by the same authors in the same journal,
+# under a title that holds the article's (CAZIMU, #2246: an "In Reply" letter
+# took the replied article's record, and an article and its "Authors
+# Response" took each other's). Each shares every author and overlaps 1.0, so
+# no other guard refuses it. Over 5,727 title-search hits stored for 176 runs
+# (2026-12-07), 11 that pass every other guard have a reply word on one side
+# only; 8 of them are the CV's own paper ("immune responses" against "immune
+# response", "in response to" dropped). Their first pages agree, and the
+# 3 reply twins' do not, so the rule needs both.
+def record_is_the_reply_twin(fields: dict, record: dict) -> bool:
+    """Whether the record is the reply to the CV's item, or the item the CV's
+    reply answers: a reply word (`REPLY_RECORD_TITLE_PATTERN`) is in the CV's
+    title or the record's titles but not both, and the CV's first page is
+    outside the record's pages (`cv_first_page_outside_record`)."""
+    record_titles = f"{record.get('title') or ''} {record.get('vernacular_title') or ''}"
+    return (bool(REPLY_RECORD_TITLE_PATTERN.search(cv_title(fields)))
+            != bool(REPLY_RECORD_TITLE_PATTERN.search(record_titles))
+            and cv_first_page_outside_record(fields.get('pages'), record.get('pages')))
+
+
 def cv_names_a_correction(entry: dict) -> bool:
     """Whether the CV's line or title calls the entry a correction."""
     fields = entry.get('extracted_fields') or {}
@@ -2003,8 +2024,9 @@ class PubMedEnricher:
         year is plausible for the CV's, the CV's year and volume do not
         make it another paper (#2153), it is not the article whose
         pages hold the CV's item (#2168), the CV's journal, volume and
-        pages do not put it in another journal (#2191), and it is not another
-        author's item on the CV's paper (#2217). `_accept_record`'s
+        pages do not put it in another journal (#2191), it is not another
+        author's item on the CV's paper (#2217), and it is not the reply
+        twin of the CV's item (#2246). `_accept_record`'s
         reply check (#1438) cannot refuse such a hit: a record sharing a CV
         author is never taken for the item a reply answers."""
         fields = entry.get('extracted_fields') or {}
@@ -2014,7 +2036,8 @@ class PubMedEnricher:
                 and not record_names_another_paper(fields, record)
                 and not record_holds_another_item(fields, record)
                 and not record_in_another_journal(fields, record)
-                and not record_is_another_item_on_the_paper(fields, record))
+                and not record_is_another_item_on_the_paper(fields, record)
+                and not record_is_the_reply_twin(fields, record))
 
     def _search_pmids_by_title(self, title: str) -> list[str]:
         params = {
