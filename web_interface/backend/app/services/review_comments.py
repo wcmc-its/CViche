@@ -149,6 +149,9 @@ REVIEW_FLAGS = {
     "dedup_drops": "An entry was removed as a near-duplicate.",
     "dedup_merged": "An entry was removed as a near-duplicate.",
     "stage3b_duplicate_drops": "An entry was removed as a near-duplicate.",
+    "tracked_only_text": ("Words from your CV in this entry are only in text marked for deletion: "
+                          "accepting all changes removes them. Reject that deletion, or add the "
+                          "words back."),
     "pipe_leaks": "Citations run together: split them.",
     "table_shape": "One award split across rows: merge them.",
     "duplicate_passages": "Repeated: delete this copy.",

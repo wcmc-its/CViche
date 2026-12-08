@@ -667,6 +667,17 @@ Lints, ranked by the severity of the failure class they catch:
                           (HFQYOM CAZIMU-02, #2067), or a real second role
                           the owner mentored them in. 4 of 19 farm fires
                           were the defect, so INFO. Reads stage 4
+14bj. tracked_only_text   a stage-4 entry with three or more lower-case
+                          words the document holds only inside a tracked
+                          deletion: no accepted-view text and no #1205
+                          sub-point holds them, so Accept All deletes them
+                          (HFQYOM KYRYIJ-01: role notes under 28 citations
+                          lived only in the struck CV line). Lint 14ak reads
+                          deleted text as present, so it cannot see this.
+                          WARN (TRK-ONLY: 20 of 20 hand-checked real) and
+                          review-copy only, one per entry. Reads
+                          stage 4 and the docx's blocks, its tracked
+                          deletions and its sub-points
 
 Lints 14-17 (plus 5a, stage3b_fallback_ratio, above) are the quality-score
 HARD-FAIL gates and sit outside that ranking: they are the only ERROR-by-
@@ -751,6 +762,7 @@ from unified_pipeline.doctor.lints.contact import (  # noqa: F401,E402
 )
 from unified_pipeline.doctor.lints.coverage import (  # noqa: F401,E402
     lint_source_line_coverage,
+    lint_tracked_only_text,
 )
 from unified_pipeline.doctor.lints.enrichment import (  # noqa: F401,E402
     _OWNER_CAP,
@@ -1095,6 +1107,7 @@ KNOWN_LINTS = (
     "dedup_merged",
     "stage3b_duplicate_drops",
     "fanned_mentee_records",
+    "tracked_only_text",
     "owner_contact_missing",
     "pipeline_errors_present",
     "no_output",
@@ -1449,6 +1462,9 @@ LINT_PREVALENCE = {
     # 498 stored runs, stage 3b's marks replayed on origin/dev ddcd64b3,
     # 2026-11-19.
     "stage3b_duplicate_drops": 0.08,
+    # tracked_only_text (TRK-ONLY in doctor/PRECISION.md): 11 of the 454
+    # unitA farm runs, re-rendered on origin/dev 74013e49, 2026-12-08.
+    "tracked_only_text": 0.02,
     # model_review (MR-V2 in doctor/PRECISION.md): findings on 31 of 32
     # labelled runs, the 16 KFUTTD/BRAQDE and 16 older ones, 2026-11-20.
     "model_review": 0.97,
@@ -2111,6 +2127,10 @@ LINT_REGISTRY: tuple[LintSpec, ...] = (
              optional=("blocks", "stage_5d")),
     LintSpec("stage3b_duplicate_drops", lint_stage3b_duplicate_drops, ("stage_3b",)),
     LintSpec("fanned_mentee_records", lint_fanned_mentee_records, ("stage_4",)),
+    # `deleted_blocks` and `subpoints` read the same docx as `blocks`, as for
+    # protected_data_in_output and source_line_coverage.
+    LintSpec("tracked_only_text", lint_tracked_only_text, ("stage_4", "blocks"),
+             optional=("deleted_blocks", "subpoints")),
 )
 
 #: The views read from the stage-6 docx.

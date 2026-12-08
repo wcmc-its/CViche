@@ -1220,8 +1220,14 @@ _WORK_LABEL_AFTER_EMAIL_RE = re.compile(
 # corpus has an institutional .edu address keyed `personal_email` because it
 # sits in a Home block.
 _FIELD_PERSONAL_EMAIL = 'personal_email'
-_EMAIL_FIELD_KEYS = ('email', 'primary_email', 'institutional_email',
+_FIELD_INSTITUTIONAL_EMAIL = 'institutional_email'
+_EMAIL_FIELD_KEYS = ('email', 'primary_email', _FIELD_INSTITUTIONAL_EMAIL,
                      _FIELD_WORK_EMAIL, _FIELD_PERSONAL_EMAIL)
+# A shared label cell naming both rows, "Work Email: / Personal Email:"
+# (JWVTMA-08, ZHEUZD-10, WHBCRO-11; #1222). Its "personal" labels only one
+# of the addresses, so the text-wide "personal" test cannot route either.
+_WORK_EMAIL_LABEL_RE = re.compile(r'\b(?:work|office|business|institutional)[ \t]+e-?mail\b')
+_PERSONAL_EMAIL_LABEL_RE = re.compile(r'\bpersonal[ \t]+e-?mail\b')
 
 
 @dataclass(frozen=True, slots=True)
@@ -1240,16 +1246,34 @@ class _EmailAddress:
         return self.address.rsplit('@', 1)[-1] in _CONSUMER_EMAIL_DOMAINS
 
 
-def _is_personal_email(email: _EmailAddress, text: str, field_key: str | None) -> bool:
+def _names_both_email_rows(text: str) -> bool:
+    """Whether the entry's lowercased text labels a work email and a
+    personal email both (`_WORK_EMAIL_LABEL_RE`, `_PERSONAL_EMAIL_LABEL_RE`)."""
+    return bool(_WORK_EMAIL_LABEL_RE.search(text) and _PERSONAL_EMAIL_LABEL_RE.search(text))
+
+
+def _is_personal_email(email: _EmailAddress, text: str, field_key: str | None,
+                       shared: bool = False) -> bool:
     """Whether an email belongs in the Personal email row.
 
     `text` is the entry's lowercased text and `field_key` the stage-4 field
     the email came from (None for one found in the text). A `work_email` key
-    decides. Otherwise the word "personal" anywhere in the text still
-    decides, as before; otherwise a consumer-domain address does, unless a
-    work word labels it (#946)."""
+    decides. `shared` says the record holds more than one address or the
+    text labels both rows (`_names_both_email_rows`): then each address is
+    decided on its own, by its key where stage 4 named its row
+    (`institutional_email` to Work; `personal_email` to Personal when the
+    text says "personal", so the key was read off a label, not guessed),
+    else by its domain (JWVTMA-08). Otherwise the word "personal" anywhere
+    in the text still decides, as before; otherwise a consumer-domain
+    address does, unless a work word labels it (#946)."""
     if field_key == _FIELD_WORK_EMAIL:
         return False
+    if shared and field_key == _FIELD_INSTITUTIONAL_EMAIL:
+        return False
+    if field_key == _FIELD_PERSONAL_EMAIL and 'personal' in text:
+        return True
+    if shared:
+        return email.is_consumer
     if 'personal' in text:
         return True
     if not email.is_consumer:
@@ -1273,11 +1297,12 @@ def _work_label_owns_email(address: str, text: str) -> bool:
 
 
 def _route_email(email: str, text: str, field_key: str | None,
-                 work_email: str | None,
-                 personal_email: str | None) -> tuple[str | None, str | None]:
-    """(work_email, personal_email) once `email` is offered to its row. A
-    row that is already filled keeps its first value."""
-    if _is_personal_email(_EmailAddress.parse(email), text, field_key):
+                 work_email: str | None, personal_email: str | None,
+                 shared: bool = False) -> tuple[str | None, str | None]:
+    """(work_email, personal_email) once `email` is offered to its row
+    (`_is_personal_email`, which reads `shared`). A row that is already
+    filled keeps its first value."""
+    if _is_personal_email(_EmailAddress.parse(email), text, field_key, shared):
         return work_email, personal_email or email
     return work_email or email, personal_email
 
@@ -1388,7 +1413,8 @@ def _email_in_text(entry: dict, ctx: _RoutingContext, slots: _ContactSlots) -> N
     email_match = re.search(r'[\w.+-]+@[\w-]+\.[\w.-]+', entry.get('text', ''))
     if email_match and not _from_pii_fragment(email_match.group(0), ctx.pii_fragments):
         slots.work_email, slots.personal_email = _route_email(
-            email_match.group(0), ctx.text, None, slots.work_email, slots.personal_email)
+            email_match.group(0), ctx.text, None, slots.work_email, slots.personal_email,
+            _names_both_email_rows(ctx.text))
 
 
 def _record_emails(fields: dict, pii_fragments: list[str]) -> list[tuple[str, _JsonValue]]:
@@ -1448,9 +1474,11 @@ def _route_contact_record(fields: dict, ctx: _RoutingContext, slots: _ContactSlo
             slots.home_address, slots.office_address, address_rank, ctx.withheld)
         address_fates.append((fate, _address_cell_text(address, 'office') or ''))
 
-    for email_key, email in _record_emails(fields, ctx.pii_fragments):
+    emails = _record_emails(fields, ctx.pii_fragments)
+    shared = len(emails) > 1 or _names_both_email_rows(ctx.text)
+    for email_key, email in emails:
         slots.work_email, slots.personal_email = _route_email(
-            email, ctx.text, email_key, slots.work_email, slots.personal_email)
+            email, ctx.text, email_key, slots.work_email, slots.personal_email, shared)
     return address_fates, _orcid_of(fields, ctx.pii_fragments)
 
 
