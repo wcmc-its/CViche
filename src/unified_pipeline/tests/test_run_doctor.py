@@ -6595,14 +6595,14 @@ def test_run_doctor_tolerates_missing_artifacts(tmp_path):
     root = tmp_path / "empty"
     root.mkdir()
     payload = run_doctor(root, "NOPE")
-    # One skip per lint in KNOWN_LINTS (90), except no_output: it never even
+    # One skip per lint in KNOWN_LINTS (91), except no_output: it never even
     # reached stage 4, so its "has_stage4 and not has_docx..." condition is
     # False and it emits NOTHING, not a skip -- it is dispatched by hand
     # (booleans, not `_ready()`-checked content) precisely so an incomplete
     # run like this one is silent rather than reported as "no output" (#745).
     # stage_failure_recorded skips nothing either: no stage-error record is
     # the normal clean case, read as an empty list (#1174).
-    assert len(payload["findings"]) == 88
+    assert len(payload["findings"]) == 89
     assert all(f["lint"] != "no_output" for f in payload["findings"])
     assert all(f["severity"] == "INFO" and "skipped" in f["message"]
                for f in payload["findings"])
@@ -6930,6 +6930,29 @@ def test_run_doctor_wires_stage3b_duplicate_drops_to_stage_3b(tmp_path):
     assert finding["evidence"][0].startswith("entry 53: K1 (same text as entry 50, entry 52, D1, between)")
     from unified_pipeline.run_doctor import LINT_PREVALENCE
     assert LINT_PREVALENCE["stage3b_duplicate_drops"] == round(40 / 498, 2)
+
+
+def test_run_doctor_wires_fanned_mentee_records_to_stage_4(tmp_path):
+    """#2067: a mentee's later job filed as a second record of the same
+    mentee is listed at INFO, from stage 4 alone."""
+    root = _build_clean_run(tmp_path)
+    assert not [f for f in run_doctor(root, _UID)["findings"] if f["lint"] == "fanned_mentee_records"]
+    path = next((root / "stage_4_field_extraction").glob(f"{_UID}*_fields.json"))
+    data = json.loads(path.read_text())
+    data["entries"].append({
+        "element_idx_start": 90, "element_idx_end": 90, "taxonomy_code": "N3B",
+        "hierarchy": ["MENTORING"], "text": "Jane Doe, PhD student, 2013-2015. Example Pharma, 2019-",
+        "extracted_fields": {
+            "mentee_name": "Jane Doe", "start_date": "2019", "end_date": "present",
+            "stage4_records": [
+                {"mentee_name": "Jane Doe", "start_date": "2013", "end_date": "2015"},
+                {"mentee_name": "Jane Doe", "start_date": "2019", "end_date": "present"}]}})
+    path.write_text(json.dumps(data))
+    [finding] = [f for f in run_doctor(root, _UID)["findings"] if f["lint"] == "fanned_mentee_records"]
+    assert finding["severity"] == "INFO"
+    assert finding["message"].startswith("entry 90 (N3B): mentee 'Jane Doe' is 2 tables")
+    from unified_pipeline.run_doctor import LINT_PREVALENCE
+    assert LINT_PREVALENCE["fanned_mentee_records"] == round(11 / 454, 3)
 
 
 def test_run_doctor_hard_fail_gate_makes_an_undeliverable_run_an_error(tmp_path):
