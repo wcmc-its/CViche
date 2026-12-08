@@ -1303,6 +1303,13 @@ def flatten_table_to_text(table_data: dict[str, Any], skip_first_row: bool = Fal
 _PERCENT_EFFORT_RE = re.compile(r"(?<![\d\s])\s*%\s*effort", re.IGNORECASE)
 # A bare percent column label ("(%)" or "%") in an effort table's header row.
 _PERCENT_COLUMN_LABELS = frozenset({"(%)", "%"})
+# An effort table's activity row label: "CLINICAL", "Other (specify):". Only
+# these rows stay content; "ACTIVE" / "COMPLETED" in a grant table with a "%"
+# column are real sub-headers.
+_EFFORT_ACTIVITY_LABEL_RE = re.compile(
+    r"(?:teaching|clinical|administrative|administration|research|other|total)\s*(?:\([^)]*\))?\s*:?",
+    re.IGNORECASE,
+)
 
 
 def _is_percent_effort_table(table_rows: list[list[dict[str, Any]]]) -> bool:
@@ -1335,13 +1342,14 @@ def _classify_subheader_row_content(
     for the header-left/content-right layout (real header, no colon,
     distinct content -- web064).
 
-    Every body row of a percent-effort table (`_is_percent_effort_table`) is
-    a form row that never qualifies, so it stays content under the table's
-    header (#2265).
+    An activity row (`_EFFORT_ACTIVITY_LABEL_RE`) of a percent-effort table
+    (`_is_percent_effort_table`) is a form row that never qualifies, so it
+    stays content under the table's header (#2265). Other rows of that table
+    keep the checks below.
 
     Pure move out of `extract_unified_elements` (#811 round 3, finding 2).
     """
-    if _is_percent_effort_table(table_rows):
+    if _EFFORT_ACTIVITY_LABEL_RE.fullmatch(cell_text) and _is_percent_effort_table(table_rows):
         return True, False
     has_value_cells = row_has_nonblank_value_cells(row)
     header_left_content_right = has_value_cells and is_header_left_content_right_row(

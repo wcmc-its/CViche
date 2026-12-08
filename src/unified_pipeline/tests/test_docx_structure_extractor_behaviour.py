@@ -54,6 +54,7 @@ from unified_pipeline.core.docx_structure_extractor import (  # noqa: E402
     _fold_orphan_date_tail,
     _is_date_column,
     _is_date_only_text,
+    _EFFORT_ACTIVITY_LABEL_RE,
     _is_percent_effort_table,
     _pad_lines_to_slots,
     create_simplified_layout_json,
@@ -3450,6 +3451,35 @@ def test_activity_rows_under_a_non_effort_header_still_become_sub_headers(tmp_pa
     assert "CLINICAL" in [e["text"] for e in elements if e.get("style") == "TableSubHeader"]
 
 
+_GRANT_ROWS = [["ACTIVE", "", "", ""], ["R01 study of sleep", "PI", "10%", "2020-2025"], ["COMPLETED", "", "", ""], ["K23 award", "PI", "75%", "2015-2020"]]
+
+
+@pytest.mark.parametrize(
+    ("rows", "sub_headers"),
+    [
+        ([["RESEARCH SUPPORT", "Role", "%", "Dates"], *_GRANT_ROWS], ["ACTIVE", "COMPLETED"]),
+        ([["RESEARCH SUPPORT (Role, % Effort)", "Role", "Effort", "Dates"], *_GRANT_ROWS], ["ACTIVE", "COMPLETED"]),
+        (
+            [["TEACHING", "Hours", "%"], ["LECTURES", "", ""], ["Pharmacology lectures for second-year students", "10", "5%"], ["SMALL GROUPS", "", ""], ["Small group case discussions for residents", "4", "2%"]],
+            ["LECTURES", "SMALL GROUPS"],
+        ),
+        (
+            [["CURRENT % EFFORT", "(%)", "Trainees?"], *_EFFORT_BODY_ROWS, ["CLINICAL RESPONSIBILITIES", "", ""], ["Committee chair", "2020", ""]],
+            ["CLINICAL RESPONSIBILITIES"],
+        ),
+    ],
+)
+def test_only_activity_rows_of_an_effort_table_lose_sub_header_status(tmp_path, rows, sub_headers):
+    """#2265 over-reach controls: a table that passes the row-0 gate (a "%"
+    column, "% Effort" in its title) keeps its real sub-headers; only the
+    effort activity rows (TEACHING / CLINICAL / ... / TOTAL) stay content."""
+    path = _stacked_table_docx(tmp_path / "t.docx", [[[text] if text else [] for text in row] for row in rows])
+
+    elements = extract_unified_elements(path)["elements"]
+
+    assert [e["text"] for e in elements if e.get("style") == "TableSubHeader"] == sub_headers
+
+
 @pytest.mark.parametrize(
     ("row0", "expected"),
     [
@@ -3469,3 +3499,22 @@ def test_is_percent_effort_table_reads_row_zero(row0, expected):
     rows = [[{"text": text} for text in row0], [{"text": "CLINICAL"}, {"text": "90%"}]]
 
     assert _is_percent_effort_table(rows) is expected
+
+
+@pytest.mark.parametrize(
+    ("label", "expected"),
+    [
+        ("CLINICAL", True),
+        ("Teaching", True),
+        ("ADMINISTRATIVE", True),
+        ("Administration:", True),
+        ("RESEARCH", True),
+        ("Other (specify)", True),
+        ("TOTAL", True),
+        ("RESEARCH SUPPORT", False),
+        ("ACTIVE", False),
+        ("Clinical teaching", False),
+    ],
+)
+def test_effort_activity_label_matches_only_whole_activity_names(label, expected):
+    assert bool(_EFFORT_ACTIVITY_LABEL_RE.fullmatch(label)) is expected
