@@ -52,6 +52,7 @@ from typing import Any
 try:
     from docx.oxml import OxmlElement
     from docx.oxml.ns import qn
+    from docx.shared import Twips
     from docx.text.paragraph import Paragraph
 except ImportError as exc:
     raise ImportError(
@@ -63,6 +64,7 @@ from unified_pipeline.log_redaction import redacted_error_label
 
 from ..fan_out import fallback_text
 from ..formatting import (
+    PLAIN_ENTRY_LEVEL_STEP_TWIPS,
     _format_citation,
     _set_font,
     citation_with_stored_year,
@@ -71,6 +73,7 @@ from ..formatting import (
     with_event_status,
 )
 from ..normalization import split_fused_citation_entries
+from ..normalization.citation_note import CitationNote, split_citation_note
 from ..normalization.owner_alias import (
     OwnerAlias,
     author_segment,
@@ -82,6 +85,7 @@ from ..normalization.owner_alias import (
 from ..normalization.publication import resolve_publication
 from ..parsing import _extract_last_name_from_uid, _strip_appended_initials
 from ..sorting import sort_entries_reverse_chronological
+from ..supplementary import withholds_prose
 
 logger = logging.getLogger(__name__)
 
@@ -188,6 +192,23 @@ def _source_heading_note(citation: str, pub: Mapping) -> str:
     written as its own plain run after the citation, so rejecting a PubMed
     enrichment's tracked insertion does not take the note with it."""
     return _with_source_heading(citation, pub)[len(citation):]
+
+#: The left indent of a citation's note (`_add_citation_note`): one list
+#: step, half an inch. Off the plain-entry grid (`plain_entry_level`), so no
+#: pass reads the note as an entry of its own.
+CITATION_NOTE_INDENT_TWIPS = PLAIN_ENTRY_LEVEL_STEP_TWIPS
+
+
+def _unprinted_note(pub: Mapping, text: str, citation: str) -> CitationNote:
+    """`text` split at the note it carries (`split_citation_note`), or no
+    note when `citation` already prints it, or when `pub` holds protected
+    data (`withholds_prose`, as a #1205 sub-point is kept off the page): a
+    note is the owner's own words, which can name a spouse or a phone."""
+    cv_note = split_citation_note(text)
+    if cv_note.note and (norm(cv_note.note) in norm(citation) or withholds_prose(pub)):
+        return CitationNote('', text)
+    return cv_note
+
 
 # Tracked-insertion citation runs are built as raw w:r XML -- python-docx has
 # no API to add a run *into* a w:ins element, so this path cannot call
@@ -922,7 +943,8 @@ class BibliographySection:
                 citation_text, target_name, enriched_fields = _format_citation(pub, citation_num)
                 citation_text = _with_abstract_status(code, citation_text, pub, citation_num)
                 source_heading_note = _source_heading_note(citation_text, pub)
-                original_text = enrichment.text
+                cv_note = _unprinted_note(pub, enrichment.text, citation_text)
+                original_text = cv_note.line
                 enrichment_status = enrichment.enrichment_status
 
                 # Insert citation paragraph before the anchor
@@ -944,6 +966,8 @@ class BibliographySection:
                                                         cv_owner_last_name, owner_alias)
                 if source_heading_note:
                     _set_font(para.add_run(self._sanitize_run_text(source_heading_note)))
+                if cv_note.note:
+                    self._add_citation_note(para, cv_note.note)
                 self._plan_citation_as(para, citation_text,
                                        _citation_without_line_details(code, pub, citation_num))
 
@@ -971,6 +995,21 @@ class BibliographySection:
 
                 self.stats['entries_inserted'] += 1
         return declined
+
+    def _add_citation_note(self, para: Paragraph, note: str) -> None:
+        """The CV's note on the citation `para` prints (`split_citation_note`):
+        a live paragraph straight under it, indented `CITATION_NOTE_INDENT_TWIPS`
+        (owner ruling 2026-12-07). The #1205 planner reads it as no line
+        (`_planner_lines`): notes repeat the same role wording from paper to
+        paper, so one would vouch for another paper's unprinted note and keep
+        it from its sub-point (BMAMWE, SJWASY). The planner leaves each
+        paper's own note out of what it offers instead (`_own_citation_line`)."""
+        p = OxmlElement('w:p')
+        para._p.addnext(p)
+        note_para = Paragraph(p, para._parent)
+        note_para.paragraph_format.left_indent = Twips(CITATION_NOTE_INDENT_TWIPS)
+        _set_font(note_para.add_run(self._sanitize_run_text(note)))
+        self._planner_lines[p] = (note_para.text, ())
 
     def _plan_citation_as(self, para: Paragraph, citation: str, unadded: str) -> None:
         """Have the #1205 planner read `para`, which prints `citation`, as if

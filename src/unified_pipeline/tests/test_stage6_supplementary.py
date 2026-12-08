@@ -2603,7 +2603,7 @@ _PAPER_JOURNAL = "Journal of Estuarine Sediment Studies"
 _PAPER_CITATION = f"{_PAPER_AUTHORS}. {_PAPER_TITLE}. {_PAPER_JOURNAL}. 2014;12(3):45-52."
 _LATER_PAPER_CITATION = (f"{_PAPER_AUTHORS}. {_PAPER_TITLE} after a decade. {_PAPER_JOURNAL}. "
                          "2018;16(1):1-9.")
-_PAPER_PROSE = "Designed the sampling study, analysed the sediment cores and wrote the manuscript"
+_PAPER_PROSE = "Sampling spanned three restored marshes, whose sediment cores were dated by isotope decay"
 
 
 def _paper(text=f"{_PAPER_CITATION}\t{_PAPER_PROSE}", code="S1", **fields):
@@ -2842,14 +2842,24 @@ def test_a_publication_fragment_that_is_no_other_papers_citation_is_offered(frag
     assert [p.paragraphs for p in _plan_paper(entry)] == [(fragment,)]
 
 
+def test_a_publications_own_role_note_is_not_offered_the_bibliography_prints_it():
+    # The bibliography prints it live under the citation (#1259), and the
+    # planner reads that paragraph as no line, so it is left out here.
+    note = "As the study pathologist, I reviewed every sediment core and drafted the methods."
+    entry = _paper(f"{_PAPER_CITATION}\t\u2022 {note}")
+    assert sp._own_citation_line(entry) == _PAPER_CITATION
+    assert _plan_paper(entry) == []
+
+
 def test_a_publication_line_restating_its_own_citation_in_another_form_is_offered_without_it():
     # The CV's own line, list number, author markers and journal abbreviation
-    # and all, then what the owner did: it opens like a citation and holds
+    # and all, then a note on the paper: it opens like a citation and holds
     # the entry's title, so it is the entry's own, not another paper's. The
     # authors and title the citation prints are cut (owner decision
     # 2026-10-25, #1205); the list number, and the journal and date written
-    # in a form the citation does not print, stay with the note.
-    note = "*Designed the sampling study, analysed the sediment cores, drafted every figure and wrote the manuscript"
+    # in a form the citation does not print, stay with the note. (A note on
+    # the owner's part prints live under the citation instead, #1259.)
+    note = "*Featured on the issue's cover, with a press release on the sediment cores and their dating"
     line = ("39. Quill AM*, Rook BT, Marblegate Q. Sediment Budgets of Restored Tidal Marshes. J Estuar "
             f"Sediment Stud. 2014 Mar;12(3):45-52. {note}")
     entry = _paper(line)

@@ -8971,13 +8971,14 @@ def test_editorial_board_prose_holding_protected_data_is_not_offered_through_the
 _PAPER_AUTHORS = "Quill AM, Rook BT, Marblegate Q"
 _PAPER_TITLE = "Sediment budgets of restored tidal marshes"
 _PAPER_JOURNAL = "Journal of Estuarine Sediment Studies"
-_PAPER_PROSE = "Designed the sampling study, analysed the sediment cores and wrote the manuscript"
-_LATER_PAPER_PROSE = "Led the field campaign across the three restored marshes and drafted the figures"
+_PAPER_PROSE = "Sampling spanned three restored marshes, whose sediment cores were dated by isotope decay"
+_LATER_PAPER_PROSE = "Field campaigns crossed the three restored marshes over two consecutive summers"
 
 
 def _publication(idx=1200, code="S1", title=_PAPER_TITLE, year="2014", prose=_PAPER_PROSE, **fields):
-    """A paper whose source line goes on past its citation into what the
-    owner did for it, on a line of its own (EBYSBC SJWASY's shape). A later
+    """A paper whose source line goes on past its citation into prose about
+    it, on a line of its own (EBYSBC SJWASY's shape; a note on the owner's
+    part prints live under the citation instead, #1259). A later
     paper of the same group in the same journal shares every distinctive
     word of its citation but the title's last ones."""
     citation = f"{_PAPER_AUTHORS}. {title}. {_PAPER_JOURNAL}. {year};12(3):45-52."
