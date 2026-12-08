@@ -427,6 +427,37 @@ def test_5c_entry_records_keeps_one_id_when_a_record_line_is_empty_or_repeated()
         assert raw.count(entry["text"]) == 1
 
 
+def _repeated_venue_entry() -> dict:
+    """A K4 course given at three venues, the second listed twice (invented values)."""
+    venues = ["Harbor Hall", "Mill Annex", "Mill Annex", "Ridge Center"]
+    records = [{"activity_title": "Knot Tying", "institution": v, "date": "2012"} for v in venues]
+    return {"taxonomy_code": "K4", "text": "Knot Tying 2012: " + "; ".join(venues),
+            "extracted_fields": {**records[-1], "stage4_records": records}}
+
+
+def test_5c_entry_records_drops_an_exact_repeat_and_keeps_the_other_records():
+    # KYRYIJ-04: one repeated record collapsed the entry to its merged fields
+    # (the last venue), losing the other venues.
+    entry = _repeated_venue_entry()
+    records = entry["extracted_fields"]["stage4_records"]
+    assert s5c.entry_records(entry) == [records[0], records[1], records[3]]
+    raw, id_map = s5c.build_raw_content({"K4": [entry]})
+    assert list(id_map) == ["EC-0001", "EC-0002", "EC-0003"]
+    assert raw.count("Mill Annex\n") == 1
+    assert "[EC-0001] 2012 | Knot Tying | Harbor Hall\n" in raw
+    assert "[EC-0003] 2012 | Knot Tying | Ridge Center\n" in raw
+
+
+def test_5c_entry_records_keeps_one_id_when_a_shared_line_hides_a_difference():
+    # ORTXSJ 1219: records alike in their line but not in `location` would
+    # each lose their location; one id sends the whole text once.
+    records = [{"activity_title": "Pond Walk", "date": "2001", "location": place}
+               for place in ("Elm Ford", "Oak Bend")] + [{"activity_title": "Bird Count", "date": "2001"}]
+    entry = {"text": "Pond Walk 2001 at Elm Ford, Oak Bend; Bird Count 2001",
+             "extracted_fields": {**records[-1], "stage4_records": records}}
+    assert s5c.entry_records(entry) == [entry["extracted_fields"]]
+
+
 def test_run_stage_5c_formats_both_talks_of_a_k4_entry_once_each(tmp_path, monkeypatch):
     reply = ('- [EC-0001] **2011** - "Lantern Making"\n'
              '- [EC-0002] **2013** - "Paper Boats"\n')
