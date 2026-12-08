@@ -515,9 +515,10 @@ def with_event_status(text: str, source_text: str, shown_text: str = '') -> str:
 # The presentation type an S8 line states: "Poster presentation", "Oral
 # session", "(oral)". No S8 schema field holds it, so stage 4 drops it, 5d's
 # citation often does too, and a poster then reads the same as a talk
-# (LPPQAJ 208, 210, 219, 255, #1570).
+# (LPPQAJ 208, 210, 219, 255, #1570). A "Slide presentation" is a spoken
+# type too (JWVTMA 210-230, VFUZUF; #1259).
 _POSTER_HEAD = r'(?:e-?)?poster'
-_SPOKEN_HEAD = r'oral|podium|platform|plenary'
+_SPOKEN_HEAD = r'oral|podium|platform|plenary|slide'
 _POSTER_KIND = r'presentation|session|discussion|abstract|talk'
 _SPOKEN_KIND = r'presentation|session|talk|abstract'
 #: A type as the line writes it. A poster may stand alone; a spoken type
@@ -527,9 +528,20 @@ _PRESENTATION_TYPE_RE = re.compile(
     rf'(?<![\w-])(?:{_POSTER_HEAD}(?:\s+(?:{_POSTER_KIND}))?'
     rf'|(?:{_SPOKEN_HEAD})\s+(?:{_SPOKEN_KIND})'
     rf'|(?<=[(\[])(?:{_SPOKEN_HEAD})(?=[)\]]))(?![\w-])', re.IGNORECASE)
-#: A type's head word as a word of its own, in a title or a citation.
+#: A talk as a line states one: "Talk" opening the line or a sentence of it,
+#: with "presented" or "given", then "at" or "by", after it ("<Title>.  Talk
+#: presented at <meeting>"; JWVTMA 204-208, #1259), or "talk" in brackets of
+#: its own, as a spoken type may stand ("<meeting>. July 2015. [Talk]";
+#: VFUZUF). Only the word "Talk" is the match. "talk" anywhere else is left
+#: unread, because titles use it ("A Talk on Larks").
+_TALK_GIVEN_RE = re.compile(
+    r'(?:^|(?<=[.!?]\s)|(?<=[.!?]\s\s))talk(?=\s+(?:presented|given)\s+(?:at|by)\b)'
+    r'|(?<=[(\[])talk(?=[)\]])', re.IGNORECASE)
+#: A type's head word as a word of its own, in a title or a citation. "talk"
+#: counts here, so a row whose title or citation already says "talk" gets no
+#: "(Talk)" note.
 _PRESENTATION_HEAD_RE = re.compile(
-    rf'(?<![\w-])(?:{_POSTER_HEAD}|{_SPOKEN_HEAD})(?![\w-])', re.IGNORECASE)
+    rf'(?<![\w-])(?:{_POSTER_HEAD}|{_SPOKEN_HEAD}|talk)(?![\w-])', re.IGNORECASE)
 #: An award, a judging or a session role up to two words before a type
 #: ("Best poster", "Judges, poster session", "Moderator, oral session"): the
 #: type is then not how this work was given.
@@ -662,14 +674,16 @@ def presentation_type_note(source_text: str, title: str, shown_text: str) -> str
     And '' when any type the line states follows a prize word or a word that
     qualifies it (`_is_prize_or_qualified`), so a prize's category or a
     qualified format is not printed as how the work was given (#1570 round 3).
+    A talk counts only as `_TALK_GIVEN_RE` states it (#1259).
     And '' when the line says the meeting or talk did not take place
     (`_NOT_GIVEN_RE`), or lists several presentations
     (`_lists_several_presentations`) (#1570 round 4).
     """
     if _NOT_GIVEN_RE.search(source_text) or _lists_several_presentations(source_text):
         return ''
-    matches = [match for match in _PRESENTATION_TYPE_RE.finditer(source_text)
-               if not _is_award_or_role(source_text, match)]
+    found = [*_PRESENTATION_TYPE_RE.finditer(source_text), *_TALK_GIVEN_RE.finditer(source_text)]
+    matches = sorted((match for match in found if not _is_award_or_role(source_text, match)),
+                     key=lambda match: match.start())
     heads = {_presentation_head(match[0]) for match in matches}
     heads |= _spoken_heads_beside_a_poster(source_text)
     if (not matches or len(heads) != 1

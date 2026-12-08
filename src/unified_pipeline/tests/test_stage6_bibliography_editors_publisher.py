@@ -2076,6 +2076,81 @@ def test_presentation_type_note_keeps_the_type_of_one_presentation(text, expecte
     assert presentation_type_note(text, _TALK_TITLE, _TALK_SHOWN) == expected
 
 
+# --- #1259: a slide presentation and a talk the line states (JWVTMA, VFUZUF) ---
+
+_LARK_TITLE = 'Larks in Winter'
+_LARK_SHOWN = '1. Rook J. Larks in Winter. Quillfern Meeting; 2004; Larchmere.'
+
+
+@pytest.mark.parametrize('text,expected', [
+    # A slide presentation is a spoken type, like an oral one.
+    ('Rook J. Larks in Winter.  Slide presentation at the Quillfern Meeting, 2004.',
+     'Slide presentation'),
+    ('Rook J. Larks in Winter. Slide presentation in Wren Rounds, Quillfern, 2004.',
+     'Slide presentation'),
+    ('Rook J. Larks in Winter (slide). Quillfern Meeting, 2004.', 'Slide'),
+    # "Talk" opening a sentence, with "presented" or "given", then "at" or
+    # "by", is a talk; the note is the one word.
+    ('Rook J. Larks in Winter.  Talk presented at the Quillfern Meeting, 2004.', 'Talk'),
+    ('Rook J. Larks in Winter. Talk presented by Wren K. at the Quillfern Meeting.', 'Talk'),
+    ('Rook J. Larks in Winter? Talk given at the Quillfern Meeting, 2004.', 'Talk'),
+    ('Talk given at the Quillfern Meeting: Larks in Winter. 2004.', 'Talk'),
+    ('Rook J. Larks in Winter. TALK PRESENTED AT the Quillfern Meeting.', 'TALK'),
+    # "talk" in brackets of its own, as "(oral)" stands (VFUZUF's shape).
+    ('Rook J. Larks in Winter. Quillfern Meeting. July 2015. [Talk]', 'Talk'),
+    ('Rook J. Larks in Winter (talk). Quillfern Meeting, 2004.', 'Talk'),
+])
+def test_presentation_type_note_reads_a_slide_presentation_and_a_stated_talk(text, expected):
+    assert presentation_type_note(text, _LARK_TITLE, _LARK_SHOWN) == expected
+
+
+@pytest.mark.parametrize('text', [
+    # "talk" anywhere else is title prose, not a type.
+    'Rook J. Larks in Winter: a talk presented at the Quillfern Meeting.',
+    'Rook J. Pillow talk presented at the Quillfern Meeting.',
+    'Rook J. Larks in Winter. Talk, Quillfern Meeting, 2004.',
+    'Rook J. Larks in Winter. Talk on larks at the Quillfern Meeting.',
+    'Rook J. Larks in Winter. Talk series at the Quillfern Meeting.',
+    'Rook J. Larks in Winter. Talks presented at the Quillfern Meeting.',
+    'Rook J. Larks in Winter. Talk presented, Quillfern Meeting.',
+    'Rook J. Larks in Winter (talk show). Quillfern Meeting.',
+    'Rook J. Larks in Winter (invited talk). Quillfern Meeting.',
+    # "slide" inside a longer word, or with no kind, is not a type.
+    'Rook J. Slide-based larks. Quillfern Meeting, 2004.',
+    'Rook J. Glass slide scanning of larks. Quillfern Meeting, 2004.',
+    'Rook J. Larks in Winter. Slideshow presentation, Quillfern Meeting.',
+    # #2120's guards still hold: an award or role context ...
+    'Rook J. Larks in Winter. Best slide presentation, Quillfern Meeting.',
+    'Rook J. Larks in Winter. Moderator, slide session, Quillfern Meeting.',
+    'Rook J. Larks in Winter. Prize. Talk presented at the Quillfern Meeting.',
+    # ... two types ...
+    'Rook J. Larks in Winter. Slide or poster presentation, Quillfern Meeting.',
+    'Rook J. Larks in Winter. Talk presented at the Quillfern Meeting. Poster, Wren Meeting.',
+    'Rook J. Larks in Winter. Talk presented at the Quillfern Meeting (oral presentation).',
+    # ... a word that qualifies it ...
+    'Rook J. Larks in Winter. Short slide presentation, Quillfern Meeting.',
+    # ... and a talk that did not take place.
+    'Rook J. Larks in Winter. Talk presented at the Quillfern Meeting (cancelled).',
+])
+def test_presentation_type_note_is_empty_for_talk_and_slide_outside_a_plain_statement(text):
+    assert presentation_type_note(text, _LARK_TITLE, _LARK_SHOWN) == ''
+
+
+@pytest.mark.parametrize('title,phrase', [
+    ('A Talk on Larks', 'Talk presented at'),
+    ('Larks on Slide Rules', 'Slide presentation at'),
+])
+def test_presentation_type_note_is_empty_when_the_title_names_talk_or_slide(title, phrase):
+    text = f'Rook J. {title}. {phrase} the Quillfern Meeting, 2004.'
+    assert presentation_type_note(text, title, _LARK_SHOWN) == ''
+
+
+def test_presentation_type_note_is_empty_when_the_row_already_prints_the_talk():
+    text = 'Rook J. Larks in Winter.  Talk presented at the Quillfern Meeting, 2004.'
+    shown = '1. Rook J. Larks in Winter. Talk presented at the Quillfern Meeting; 2004.'
+    assert presentation_type_note(text, _LARK_TITLE, shown) == ''
+
+
 def test_pubmed_title_question_keeps_its_mark_without_a_period():
     """#2069 through the enrichment path: an untitled line that names the
     PMID renders PubMed's title, and its "?" is not followed by a "."."""
