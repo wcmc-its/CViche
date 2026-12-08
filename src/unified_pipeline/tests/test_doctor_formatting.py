@@ -395,3 +395,27 @@ def test_a_record_that_is_not_a_mapping_is_not_a_record():
     entry = _k(11, "Example Rounds 2015", {**records[0], "stage4_records": records},
                "**2015** - Example Rounds")
     assert _merged(entry) == []
+
+
+def test_a_year_inside_a_shown_range_is_shown():
+    """Four per-year records 5c folds into one "2015-2018" line are all
+    shown: 2016 and 2017 lie inside the range, so nothing is merged away."""
+    records = [{"activity_title": "Example Anatomy", "role": "Lecturer", "date": year}
+               for year in ("2015", "2016", "2017", "2018")]
+    entry = _k(8, "Example Anatomy 2015, 2016, 2017, 2018",
+               {**records[0], "stage4_records": records}, "**2015-2018** - Lecturer, Example Anatomy",
+               code="K1")
+    assert _merged(entry) == []
+
+
+def test_a_sub_bullet_is_not_a_record_line():
+    """5c indents a line's own sub-bullets under it: one record line with two
+    venue sub-bullets still leaves the third venue's record out."""
+    records = [{"activity_title": "Example Imaging", "role": "Speaker", "date": "2015",
+                "institution": venue}
+               for venue in ("Springfield Clinic", "Shelbyville Hospital", "Ogdenville Center")]
+    entry = _k(10, "2015 Example Imaging: Springfield Clinic; Shelbyville Hospital; Ogdenville Center",
+               {**records[0], "stage4_records": records},
+               '**2015** - Speaker, "Example Imaging"\n  - Springfield Clinic\n  - Shelbyville Hospital')
+    [finding] = _merged(entry)
+    assert "1 line(s) for 3 distinct stage-4 records" in finding["message"]
