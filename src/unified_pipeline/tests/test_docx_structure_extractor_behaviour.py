@@ -792,6 +792,7 @@ def test_split_merged_cells_date_label_dropped_around_blank_lines_259(cell):
     "Dates",  # a label with no date under it
     "Dates\nMay 2013\nsee note",  # a line that is not a date
     "Updated dates\nMay 2013",  # not a bare label
+    "Dates of service\nMay 2013",  # label word followed by more text
 ])
 def test_split_merged_cells_date_label_kept_unless_bare_and_over_dates_only_259(cell):
     row = [{"text": "Workshop lead"}, {"text": cell}]
