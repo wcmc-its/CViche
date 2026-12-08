@@ -106,6 +106,7 @@ from unified_pipeline.core.credential_lines import (
     opens_board_block,
 )
 from unified_pipeline.core.honor_lines import YEAR_RE
+from unified_pipeline.core.template_boilerplate import is_template_label_line
 from unified_pipeline.core.text_norm import date_clauses, record_date_anchors
 
 from ..fan_out import LAST_STAGE4_RECORD, fallback_text
@@ -113,7 +114,7 @@ from ..formatting import EXPIRES_PREFIX, _set_font, format_date_for_section
 from ..normalization import CAT_DEA, WithheldItem, line_without_edge_dates
 from ..normalization.pii import _dea_check_digit_ok
 from ..parsing.dates import CURRENT_DATE_VALUES, EXPIRY_LABEL
-from ..parsing.text import is_label_only_record
+from ..parsing.text import _is_blank_field, is_label_only_record
 from ..sorting import sort_entries_reverse_chronological
 
 logger = logging.getLogger(__name__)
@@ -312,8 +313,9 @@ class LicensureResult:
     identifiers: IdentifierSet
     dea_withheld: bool = False
     #: Raw entries that write no licence row on purpose (#534): a DEA record
-    #: (withheld with notice), the NPI the identifier table shows, and the
-    #: source table's own header row (#1254).
+    #: (withheld with notice), the NPI the identifier table shows, the
+    #: source table's own header row (#1254), and a form question left
+    #: unanswered (`_is_unanswered_form_question`).
     no_row: tuple[Mapping[str, Any], ...] = ()
 
 
@@ -691,6 +693,57 @@ def _has_npi_shaped_token(text: str) -> bool:
     return any(_NPI_SHAPE_RE.match(run) for run in re.findall(r'\d+', text))
 
 
+def _sole_npi_token(text: str) -> str:
+    """The one NPI-shaped run of digits in `text`, or '' when there is none
+    or more than one: two candidates are a choice this function will not make."""
+    runs = [run for run in re.findall(r'\d+', text) if _NPI_SHAPE_RE.match(run)]
+    return runs[0] if len(runs) == 1 else ''
+
+
+def _claim_text_npis(npi_number: str | None, text_npis: Sequence[tuple[str, Mapping[str, Any]]],
+                     no_row: list[Mapping[str, Any]]) -> str | None:
+    """Claim the NPI an NPI-labelled entry holds only in its text (JWVTMA-04).
+
+    Stage 4 sometimes leaves `license_number` empty on an "NPI number:" row
+    whose number sits in the text. Such a number is claimed after every
+    entry whose number cell holds one, so it only fills a slot those left
+    empty, and with the same keep-first-and-warn rule. An entry whose number
+    is the one the slot shows writes no row (`no_row`); a different one is
+    left off it, so the receipt reports it lost, as before.
+    """
+    for token, raw in text_npis:
+        npi_number = _claim_identifier_slot('NPI', npi_number, token, str(raw.get('text') or ''))
+        if npi_number == token:
+            no_row.append(raw)
+    return npi_number
+
+
+# The answer cell of a form question nobody answered: the template's own
+# "Yes/No/NA" (or "Yes/No") placeholder, still in place (JWVTMA-09b). Both
+# are template labels (`is_template_label_line`); a respaced one is not, and
+# would fail that test anyway.
+_FORM_PLACEHOLDERS = frozenset({'yes/no', 'yes/no/na'})
+_FORM_PIECE_SPLIT_RE = re.compile(r'[|\t\n]')
+
+
+def _is_unanswered_form_question(raw: Mapping[str, Any]) -> bool:
+    """Whether an F1 entry is a template question left unanswered: stage 4
+    extracted nothing, one of its pieces is still the form's Yes/No
+    placeholder, and every piece is a known template label
+    (`is_template_label_line`, the test the Appendix drops such a line on).
+
+    The licence table wrote it as a row, its whole text in the State cell
+    ("If no license: | Yes/No/NA ..."). A filled answer ("Yes") or any piece
+    that is not template text keeps the entry a row.
+    """
+    text = str(raw.get('text') or '')
+    if not _is_blank_field(raw.get('extracted_fields') or {}):
+        return False
+    pieces = (piece.strip().lower() for piece in _FORM_PIECE_SPLIT_RE.split(text))
+    return (any(piece in _FORM_PLACEHOLDERS for piece in pieces)
+            and is_template_label_line(text))
+
+
 # The words of a licence table's column labels ("State | License Number |
 # Date of Issue | Date of Last Registration"). A record stage 4 extracted
 # nothing from whose cells are all these words is the source table's header
@@ -743,12 +796,13 @@ def _resolve_licensure(
     dea_withheld = False
     licenses: list[LicenseRecord] = []
     no_row: list[Mapping[str, Any]] = []
+    text_npis: list[tuple[str, Mapping[str, Any]]] = []
     under_expiry_header = _rows_under_expiry_header(entries)
 
     for raw in sort_entries_reverse_chronological(entries):
         if is_label_only_record(raw.get('extracted_fields'), str(raw.get('text') or ''),
-                                _LICENSURE_LABEL_WORDS):
-            no_row.append(raw)  # the source table's header row (#1254)
+                                _LICENSURE_LABEL_WORDS) or _is_unanswered_form_question(raw):
+            no_row.append(raw)  # the source table's header row (#1254), or a form question
             continue
         entry = _normalize_licensure_entry(raw)
         if id(raw) in under_expiry_header:
@@ -773,6 +827,10 @@ def _resolve_licensure(
         dea_withheld = dea_withheld or fused
 
         if kind == KIND_NPI:
+            text_npi = '' if entry.number else _sole_npi_token(entry.original_text)
+            if text_npi:
+                text_npis.append((text_npi, raw))  # claimed after the loop
+                continue
             npi_number = _claim_identifier_slot(
                 'NPI', npi_number, entry.number, entry.original_text)
             # The identifier table shows the claimed NPI; a label with no
@@ -788,6 +846,7 @@ def _resolve_licensure(
         if record is not None:
             licenses.append(replace(record, source=raw))
 
+    npi_number = _claim_text_npis(npi_number, text_npis, no_row)
     return LicensureResult(
         licenses=tuple(licenses),
         identifiers=IdentifierSet(dea=None, npi=npi_number),
