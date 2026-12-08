@@ -6572,6 +6572,14 @@ def test_fanned_mentee_records_flags_a_record_starting_the_year_the_other_ends()
     assert len(_fanned(_fanned_record(start="2015", end="2018"), _fanned_record(start="2018", end="2021"))) == 1
 
 
+def test_fanned_mentee_records_flags_the_later_record_when_it_is_listed_first():
+    """WLUZVM 835's order (synthesized): stage 4 lists the later-dated record
+    before the earlier one, so the pair must be read in both orders."""
+    findings = _fanned(_fanned_record(start="2019", end="2020"), _fanned_record())
+    assert len(findings) == 1
+    assert "one starting 2019 after another ends 2015" in findings[0]["message"]
+
+
 def test_fanned_mentee_records_spares_records_that_overlap():
     assert _fanned(_fanned_record(start="2015", end="2018"), _fanned_record(start="2016", end="2017")) == []
 

@@ -658,7 +658,7 @@ Lints, ranked by the severity of the failure class they catch:
                           `model_review=True` (the orchestrator does, unless
                           CVICHE_DOCTOR_MODEL_REVIEW=0); dispatched by hand
                           after the gates. Reads stage 2 and the docx
-14bj. fanned_mentee_records two mentee tables stage 6's fan-out renders
+14bq. fanned_mentee_records two mentee tables stage 6's fan-out renders
                           from one mentee entry's stage-4 records name the
                           same mentee, the later starting in or after the
                           year the earlier ends: a later job, training post
