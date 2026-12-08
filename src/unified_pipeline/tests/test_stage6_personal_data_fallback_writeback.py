@@ -955,6 +955,13 @@ def test_a_lone_address_under_a_personal_label_still_routes_to_personal(tmp_path
     ("office: 1300 york ave\tpersonal email: x", False),
     ("network email: x\tpersonal email: y", False),
     ("work email: x\tpersonal: y", False),
+    # each label ends and starts on a word boundary, and its words are
+    # separated by spaces or tabs
+    ("work emailing: x\tpersonal email: y", False),
+    ("work email: x\timpersonal email: y", False),
+    ("work email: x\tpersonal emailing: y", False),
+    ("work email: x\tpersonalemail: y", False),
+    ("workemail: x\tpersonal email: y", False),
 ])
 def test_names_both_email_rows_needs_a_work_and_a_personal_email_label(text, expected):
     assert personal_data_module._names_both_email_rows(text) is expected
