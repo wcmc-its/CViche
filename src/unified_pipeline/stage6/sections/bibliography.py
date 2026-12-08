@@ -85,6 +85,7 @@ from ..normalization.owner_alias import (
 from ..normalization.publication import resolve_publication
 from ..parsing import _extract_last_name_from_uid, _strip_appended_initials
 from ..sorting import sort_entries_reverse_chronological
+from ..supplementary import withholds_prose
 
 logger = logging.getLogger(__name__)
 
@@ -198,11 +199,13 @@ def _source_heading_note(citation: str, pub: Mapping) -> str:
 CITATION_NOTE_INDENT_TWIPS = PLAIN_ENTRY_LEVEL_STEP_TWIPS
 
 
-def _unprinted_note(text: str, citation: str) -> CitationNote:
+def _unprinted_note(pub: Mapping, text: str, citation: str) -> CitationNote:
     """`text` split at the note it carries (`split_citation_note`), or no
-    note when `citation` already prints it."""
+    note when `citation` already prints it, or when `pub` holds protected
+    data (`withholds_prose`, as a #1205 sub-point is kept off the page): a
+    note is the owner's own words, which can name a spouse or a phone."""
     cv_note = split_citation_note(text)
-    if cv_note.note and norm(cv_note.note) in norm(citation):
+    if cv_note.note and (norm(cv_note.note) in norm(citation) or withholds_prose(pub)):
         return CitationNote('', text)
     return cv_note
 
@@ -940,7 +943,7 @@ class BibliographySection:
                 citation_text, target_name, enriched_fields = _format_citation(pub, citation_num)
                 citation_text = _with_abstract_status(code, citation_text, pub, citation_num)
                 source_heading_note = _source_heading_note(citation_text, pub)
-                cv_note = _unprinted_note(enrichment.text, citation_text)
+                cv_note = _unprinted_note(pub, enrichment.text, citation_text)
                 original_text = cv_note.line
                 enrichment_status = enrichment.enrichment_status
 
@@ -996,12 +999,17 @@ class BibliographySection:
     def _add_citation_note(self, para: Paragraph, note: str) -> None:
         """The CV's note on the citation `para` prints (`split_citation_note`):
         a live paragraph straight under it, indented `CITATION_NOTE_INDENT_TWIPS`
-        (owner ruling 2026-12-07)."""
+        (owner ruling 2026-12-07). The #1205 planner reads it as no line
+        (`_planner_lines`): notes repeat the same role wording from paper to
+        paper, so one would vouch for another paper's unprinted note and keep
+        it from its sub-point (BMAMWE, SJWASY). The planner leaves each
+        paper's own note out of what it offers instead (`_own_citation_line`)."""
         p = OxmlElement('w:p')
         para._p.addnext(p)
         note_para = Paragraph(p, para._parent)
         note_para.paragraph_format.left_indent = Twips(CITATION_NOTE_INDENT_TWIPS)
         _set_font(note_para.add_run(self._sanitize_run_text(note)))
+        self._planner_lines[p] = (note_para.text, ())
 
     def _plan_citation_as(self, para: Paragraph, citation: str, unadded: str) -> None:
         """Have the #1205 planner read `para`, which prints `citation`, as if

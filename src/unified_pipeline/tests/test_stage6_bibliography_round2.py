@@ -1766,14 +1766,22 @@ NOTED_LINE = ("Doe J, Roe K. An example trial. Journal X. 2031;4(2):10-19.\t• 
 NOTE = "As the study pathologist, I reviewed every slide and drafted the methods."
 
 
-def _noted_render(track_changes, **entry_fields):
-    gen = WCMTemplateGenerator(verbose=False, emit_track_changes=track_changes)
+def _noted_render(track_changes, gen=None, **entry_fields):
+    gen = gen or WCMTemplateGenerator(verbose=False, emit_track_changes=track_changes)
     gen.doc = Document(gen.template_path)
     entry = _citation_entry(BODY, "Doe J", 2031)
     entry.update(text=NOTED_LINE, **entry_fields)
     gen._fill_bibliography({"S1": [entry]}, cv_owner={}, document_uid="")
     header_idx = gen._find_paragraph_with_text(_SECTION_HEADERS["S1"])
     return gen.doc.paragraphs[header_idx + 2], gen.doc.paragraphs[header_idx + 3]
+
+
+def test_the_sub_point_planner_reads_a_note_as_no_line():
+    # Role notes repeat their wording from paper to paper, so one read by the
+    # #1205 planner would vouch for another paper's unprinted note.
+    gen = WCMTemplateGenerator(verbose=False)
+    _, note = _noted_render(False, gen=gen)
+    assert gen._planner_lines[note._p] == (NOTE, ())
 
 
 def test_a_citations_note_is_a_live_indented_paragraph_under_it():
@@ -1806,4 +1814,10 @@ def test_a_note_the_citation_already_prints_is_not_written_again():
     _, following = _noted_render(False, extracted_fields={
         "formatted_citation": f"{BODY} {NOTE}", "formatting_source": "stage_5d_llm",
         "target_name": "Doe J", "year": 2031})
+    assert NOTE not in following.text
+
+
+def test_a_note_on_an_entry_holding_protected_data_is_not_printed():
+    # The PII pass touched the entry (#892): its note could name what it withheld.
+    _, following = _noted_render(False, _pii_withheld=True)
     assert NOTE not in following.text

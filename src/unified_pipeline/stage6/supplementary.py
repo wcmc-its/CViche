@@ -147,6 +147,7 @@ from .formatting import (
 )
 from .formatting.dates import _span_years
 from .normalization import _cell_text, _pii_fragments, _squash
+from .normalization.citation_note import split_citation_note
 from .normalization.owner_alias import (
     SURNAME_PARTICLES,
     author_segment,
@@ -1722,8 +1723,10 @@ def _own_citation_line(entry: Mapping) -> str:
     under this one's citation. Another paper's citation with no list number
     is read with the fragments the line offers (`unrendered_prose`,
     `_cites_another_paper`). Not seen: one in the same part as the entry's
-    own."""
-    own = _own_record_line(entry)
+    own. The note the CV writes after the citation is left out
+    (`split_citation_note`): the bibliography prints it live under the
+    citation, and the planner does not read that paragraph (#1259)."""
+    own = split_citation_note(_own_record_line(entry)).line
     numbered = sum(bool(_NUMBERED_CITATION_RE.match(part)) for part in _split_fragments(own))
     return '' if numbered >= SUBPOINT_NUMBERED_CITATIONS_MIN else own
 
@@ -2381,7 +2384,7 @@ def _printed_line(anchor: AnchorCandidate) -> tuple[str, str | None]:
             ' '.join(text for cells in rows for text in cells[1:] if text))
 
 
-def _withholds_prose(entry: Mapping) -> bool:
+def withholds_prose(entry: Mapping) -> bool:
     """Whether the entry's prose is kept off the page as protected data. The
     PII pass touched the entry (`PII_WITHHELD_KEY`): it cut a fragment of its
     text, or dropped a field named for protected data ("spouse_name") or one
@@ -2449,7 +2452,7 @@ def plan_subpoints(entries_by_code: Mapping[str, list[Mapping]], haystack: _Hays
     still carries Q2), so what rendered decides, not the code. Its prose is
     not offered under any later entry either.
 
-    Nor does an entry holding protected data (`_withholds_prose`).
+    Nor does an entry holding protected data (`withholds_prose`).
 
     A fragment that writes the line it goes under again and then adds words
     is written without that span (`_written_paragraphs`, `unrestated`; owner
@@ -2470,7 +2473,7 @@ def plan_subpoints(entries_by_code: Mapping[str, list[Mapping]], haystack: _Hays
                          if f not in offered and not (code in CLINICAL_LEADERSHIP_CODES and _is_sentence_tail(f))]
             records = record_lines(code, entry) if fragments and record_lines else ()
             fragments = [f for f in fragments if not _left_to_recovery(f, code, records)]
-            if not fragments or _withholds_prose(entry):
+            if not fragments or withholds_prose(entry):
                 continue
             anchor_tokens = _value_tokens(entry, code) or (
                 _tokens(entry.get('text') or '') - set().union(*(_tokens(f) for f in fragments)))
