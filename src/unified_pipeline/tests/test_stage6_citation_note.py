@@ -28,6 +28,7 @@ def test_a_first_person_note_after_a_separator_is_split_off(separator):
     "Role: Senior Author",
     "Joint Senior Author (with editorial)",
     "My role was the imaging analysis.",
+    "Based on my thesis work.",
 ])
 def test_a_note_opening_with_a_contributions_wording_is_split_off(note):
     assert split_citation_note(f"{CITATION}\t{note}").note == note
@@ -41,6 +42,30 @@ def test_a_closing_parenthetical_note_prints_without_its_brackets():
 
 def test_a_lower_case_note_after_a_full_stop_is_a_note():
     assert split_citation_note(f"{CITATION}\tcontributed to the analysis.").note == "contributed to the analysis."
+
+
+def test_a_parenthetical_mid_line_is_no_note():
+    text = f"{CITATION} (I am co-PI of the grant) and the follow-up trial."
+    assert split_citation_note(text).note == ''
+
+
+@pytest.mark.parametrize("byline", ["Doe, J., & Roe, K. (2019).", "Doe, J. (2019, March).", "Doe J (2019)"])
+def test_a_block_after_an_apa_bylines_year_is_its_title(byline):
+    text = f"{byline}\nReflections on my career in surgery. New York: Example Press."
+    assert split_citation_note(text).note == ''
+
+
+@pytest.mark.parametrize("citation", [
+    "Doe J. An example trial. Example J 4:10-19 (2031).",  # a bracketed year closing the citation
+    "Doe, J. (2031). An example trial. Example J, 4, 10-19.",  # an APA citation, its title and journal
+])
+def test_a_note_after_a_whole_citation_with_a_bracketed_year_is_a_note(citation):
+    assert split_citation_note(f"{citation}\tI designed the study.").note == "I designed the study."
+
+
+def test_a_year_opening_a_later_sentence_of_a_note_is_no_journal_year():
+    note = "I was the site PI. 2029 to 2031 I led enrollment at our site."
+    assert split_citation_note(f"{CITATION}\t{note}").note == note
 
 
 def test_a_lower_case_parenthetical_after_no_full_stop_is_a_note():
@@ -57,7 +82,12 @@ def test_an_asterisk_led_note_runs_across_its_line_breaks():
     "Roe K, Doe J, Poe L. A second example trial. Example J. 2030;3:1-9.",  # the next citation (#446)
     # one citation shape each
     "I drafted the follow-up in Example J 2030;3 later.",
+    "I drafted the follow-up in Example J 2030:3 later.",
     "I drafted the follow-up in Example J 3(2):e5 later.",
+    "Reflections on my career in surgery. Example J, 3(2), 10-19.",  # APA vol(issue), pages
+    "Why my patients matter. Example J. 2030 Jan.",  # a journal and year end it
+    "I drafted it for Example J. 2030.",
+    "I drafted it for Example J, 2030.",
     "I drafted the follow-up in Example J 3:10-19 later.",
     "I reviewed it; see https://example.io/item for the dataset.",
     "I reviewed it; see https//example.io/item for the dataset.",  # a link missing its colon
@@ -74,9 +104,12 @@ def test_an_asterisk_led_note_runs_across_its_line_breaks():
     "I drafted it. In: Roe K, editor.",
     "I drafted it with Roe et al. later.",
     "Contributed to the analysis with Roe K, Poe L, Moe M and others.",
+    "Contributed to the analysis with Roe K, Poe L, and others.",  # a two-author byline
     "Analysis of Sex Differences in a Novel Example Cohort for Parkinson Disease. Example J.",
     # no owner's part
     "Contributed presentation",
+    "Developed countries and the burden of an example disease.",
+    "Directed evolution of an example enzyme.",
     "revised",
     "Results were later extended to a second cohort.",
 ])

@@ -21,11 +21,14 @@ The note is read by an explicit positive shape, never as "what is left over":
   contribution's wording ("Contributed to", "Acquisition of data",
   "Designed the study", "Senior author", `_CONTRIBUTION_LEAD_RE`), in at
   least `NOTE_MIN_WORDS` words;
-- it has no citation shape (`_CITATION_SHAPE_RE`): no year;volume or
-  volume(issue):pages, no URL, DOI, PMID, PMCID or ISBN, no "et al.", no
-  editor or page-range trailer and no author byline, and its first sentence
-  is not a title (`_is_title_case`). A stage-2 head or tail of the next
-  citation (#446) has one of those, and so does a URL or PMID line.
+- it has no citation shape (`_CITATION_SHAPE_RE`): no year;volume,
+  volume(issue):pages or volume(issue), pages, no journal-and-year ending,
+  no URL, DOI, PMID, PMCID or ISBN, no "et al.", no editor or page-range
+  trailer and no author byline, and its first sentence is not a title
+  (`_is_title_case`). A stage-2 head or tail of the next citation (#446) has
+  one of those, and so does a URL or PMID line. Nor does it open right after
+  an APA year ("Doe, J. (2019).", `_APA_YEAR_END_RE`): that slot holds the
+  title.
 
 The earliest block that passes is the note, through the end of the line. A
 line with none carries no note, and renders as before.
@@ -50,6 +53,11 @@ _NOTE_START_RE = re.compile(
     r'|(?<=\s)(?=\([^()]*\)[\s.]*$)')
 #: What the citation before a note must state: its year.
 _YEAR_RE = re.compile(r'\b(?:19|20)\d{2}\b')
+#: An APA byline's year closing the text before a block ("Doe, J., & Roe, K.
+#: (2019).", "(2019, March)."): what follows it is the title, not a note. The
+#: byline ends in a letter or a full stop; a year in brackets after a digit
+#: ("12:34-56 (2019).") closes a whole citation, and a note may follow it.
+_APA_YEAR_END_RE = re.compile(r'(?:[^\W\d_]|\.)\s*\((?:19|20)\d{2}[a-z]?(?:,[^()]*)?\)\.?$')
 #: The marks a sentence ends with; a block opening in lower case after any
 #: other is the rest of a sentence a line break cut.
 _SENTENCE_END = '.!?)]"”'
@@ -67,7 +75,7 @@ _CONTRIBUTION_LEAD_RE = re.compile(
     r'|(?:acquisition|analysis|interpretation|conception|design|drafting|writing|critical\s+revision)'
     r'\s+(?:of|and)\b'
     r'|(?:co-?)?(?:designed|wrote|drafted|conceived|performed|supervised|mentored|oversaw|participated'
-    r'|assisted|analy[sz]ed|collected|authored|edited|revised|led|directed|developed|conducted'
+    r'|assisted|analy[sz]ed|collected|authored|edited|revised|led|conducted'
     r'|coordinated|served|reviewed)\b'
     r'|(?:senior|first|last|corresponding|co-?first|co-?senior|joint\s+first|joint\s+senior)\s+author\b',
     re.IGNORECASE)
@@ -76,12 +84,14 @@ _CONTRIBUTION_LEAD_RE = re.compile(
 NOTE_MIN_WORDS = 2
 #: A citation's shape, any one of which turns a block away: a year with its
 #: volume ("2015;37"), a volume with its issue or pages ("37(3):386",
-#: "51:438-45"), a link (also one written without its colon) or an
+#: "37(3), 386", "51:438-45"), a journal and year ending the block ("J Y.
+#: 2030 Jan."), a link (also one written without its colon) or an
 #: identifier, "et al.", a book's editor or page
 #: range, or an author byline of two or more "Surname AB" authors.
 _CITATION_SHAPE_RE = re.compile(
     r'\b(?:19|20)\d{2}\s*[;:]\s*\d'
-    r'|\b\d+\s*\(\s*[\w\s-]+\)\s*:\s*\w'
+    r'|\b\d+\s*\(\s*[\w\s-]+\)\s*(?::\s*\w|,\s*[eE]?\d)'
+    r'|[.,]\s+(?:19|20)\d{2}[a-z]?(?:\s+[a-z]{3,9}\.?(?:\s+\d{1,2})?)?[\s.;]*$'
     r'|\b\d+\s*:\s*[eE]?\d+\s*[-–]\s*[eE]?\d+'
     r'|https?:?//|www\.|\.(?:com|org|edu|gov|net)/|\bdoi\b|\bPMID\b|\bPMCID\b|\bPMC\d|\b10\.\d{4,9}/|\bISBN\b|\bet\s+al\b'
     r'|\(Eds?\.?\)|\bpp\.?\s*\d|\bIn:\s'
@@ -129,7 +139,7 @@ def _opens_note(text: str, start: int, block: str, parenthetical: bool) -> bool:
     it states a year, and a block in lower case is a closing parenthetical
     or follows a sentence's end."""
     before = text[:start].rstrip()
-    return (bool(_YEAR_RE.search(before))
+    return (bool(_YEAR_RE.search(before)) and not _APA_YEAR_END_RE.search(before)
             and (parenthetical or not block[:1].islower() or before.endswith(tuple(_SENTENCE_END))))
 
 
