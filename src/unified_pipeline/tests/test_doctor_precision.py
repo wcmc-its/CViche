@@ -29,6 +29,7 @@ from unified_pipeline.doctor.precision import (  # noqa: E402
     fold_review_verdicts,
     load_gate_ledger,
     load_ledger,
+    load_must_fix_ledger,
     load_shape_ledger,
     parse_held_out,
     parse_ledger,
@@ -124,6 +125,18 @@ def test_the_committed_ledger_parses_to_known_lints():
     ledger = load_ledger()
     assert len(ledger) >= 10
     assert set(ledger) <= set(KNOWN_LINTS)
+
+
+def test_the_must_fix_table_is_read_apart_from_the_per_lint_table(tmp_path):
+    """#1595, 2026-12-08: the must-fix precision is its own table, so the
+    gate's rows and the score's must-fix rows cannot leak into each other."""
+    path = tmp_path / "PRECISION.md"
+    path.write_text(_LEDGER + "\n## Must-fix precision (#1595)\n\n| lint | TP / judged | measured |\n"
+                    "|---|---|---|\n| `alpha_lint`: `Lost` | 14 / 18 (78%) | MF-1 |\n", encoding="utf-8")
+    assert load_must_fix_ledger(path) == {
+        ("alpha_lint", "Lost"): LintPrecision("alpha_lint", 14, 18, "MF-1", "Lost")}
+    assert ("alpha_lint", "Lost") not in load_shape_ledger(path)
+    assert load_must_fix_ledger(tmp_path / "missing.md") == {}
 
 
 # --- #813's remediation gate -------------------------------------------------

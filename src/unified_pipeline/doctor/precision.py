@@ -30,6 +30,11 @@ not changed since the dev-259 doctor they judged (`HELD_OUT_CHANGED`). It is
 the one ledger for #1589's consumers to share: the review copy's gate, the
 run page's Fix list and the quality score's precision weights (#1595).
 
+`load_must_fix_ledger` reads the "Must-fix precision" table the same way: the
+precision the quality score charges a must-fix finding's points at
+(`quality_score.MUST_FIX_SHAPES`), kept apart from the gate's rows because the
+owner fixed it on its own measurement (#1595, 2026-12-08).
+
 A missing or unreadable file is logged and yields an empty ledger: the doctor
 still runs, and every lint reads as unmeasured.
 
@@ -124,6 +129,10 @@ _HELD_OUT_HEADING_PREFIX = "held-out precision"
 _HELD_OUT_COLUMN = "held-out tp / judged"
 _HELD_OUT_IN_SAMPLE_COLUMN = "in-sample tp / judged"
 HELD_OUT_MEASUREMENT = "YUY-HO"
+#: The must-fix table: the precision a must-fix finding's points are charged
+#: at (`quality_score.MUST_FIX_SHAPES`, Paul on #1595, 2026-12-08). Same
+#: columns as the per-lint table.
+_MUST_FIX_HEADING_PREFIX = "must-fix precision"
 
 #: Held-out rows that judged code since changed, so the gate does not fold
 #: them in. Owner decision (Paul, 2026-10-08): fold YUY-HO into a lint's
@@ -213,12 +222,13 @@ def _ledger_table_rows(text: str, heading: str = _TABLE_HEADING_PREFIX) -> list[
 ShapeKey = tuple[str, str | None]
 
 
-def parse_shape_ledger(text: str) -> dict[ShapeKey, LintPrecision]:
+def parse_shape_ledger(text: str, heading: str = _TABLE_HEADING_PREFIX) -> dict[ShapeKey, LintPrecision]:
     """Parse PRECISION.md's text into {(lint, shape): LintPrecision}, one per
-    row, unpooled. A row listed twice keeps its first entry; a `none` row is
+    row of the first table under ``heading`` (the per-lint table by default),
+    unpooled. A row listed twice keeps its first entry; a `none` row is
     listed with judged == 0."""
     rows: dict[ShapeKey, LintPrecision] = {}
-    for row in _ledger_table_rows(text):
+    for row in _ledger_table_rows(text, heading):
         lint_match = _LINT_CELL_RE.match(row.get(_LINT_COLUMN, ""))
         if not lint_match:
             continue
@@ -369,6 +379,13 @@ def load_gate_ledger(path: Path = PRECISION_LEDGER_PATH) -> dict[ShapeKey, LintP
     verdicts of unchanged lints folded in (`fold_held_out`). Call this, not
     `load_shape_ledger`, to judge a finding as the review copy does."""
     return fold_held_out(load_shape_ledger(path), parse_held_out(_ledger_text(path)))
+
+
+@functools.lru_cache(maxsize=None)
+def load_must_fix_ledger(path: Path = PRECISION_LEDGER_PATH) -> dict[ShapeKey, LintPrecision]:
+    """The must-fix table's rows, read once per process: the precision each
+    must-fix shape's points are charged at. Empty when the file cannot be read."""
+    return parse_shape_ledger(_ledger_text(path), _MUST_FIX_HEADING_PREFIX)
 
 
 @functools.lru_cache(maxsize=None)

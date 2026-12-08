@@ -15,7 +15,9 @@ exactly as worded). It is review-copy only: each finding is a comment on the
 output text it quotes, or a review note. A finding is INFO, and costs no
 score, unless its kind is in WARN_KINDS: the kinds whose findings clear the
 WARN bar (80% exactly as worded on 10 or more judged) on that measurement
-pooled with production batch UNSKBH (MR-P1).
+pooled with production batch UNSKBH (MR-P1). A lost record is also must-fix:
+the score charges it points whatever the CV's length
+(`quality_score.MUST_FIX_SHAPES`, #1595).
 
 The model call is injected (`call`, `llm_client.call_llm`'s signature), so this
 module does no I/O itself, and run_doctor passes one only when its caller
@@ -231,8 +233,24 @@ def claim_finding(claim: Mapping, chunk: SourceChunk) -> dict | None:
     reason = " ".join(str(claim.get("why") or "").split())[:MAX_REASON_CHARS]
     quotes = [q for q in (_quote(claim.get("output_quote")), _quote(claim.get("source_quote"))) if q]
     entries = [f"entry {_fmt_idx(i)}" for i in idxs]
-    severity = "WARN" if kind in WARN_KINDS else "INFO"
-    return _finding(MODEL_REVIEW_LINT, severity, f"{KIND_LABELS[kind]}: {reason}", quotes + entries)
+    return _finding(MODEL_REVIEW_LINT, _kind_severity(kind), f"{KIND_LABELS[kind]}: {reason}",
+                    quotes + entries)
+
+
+def _kind_severity(kind: str) -> str:
+    return "WARN" if kind in WARN_KINDS else "INFO"
+
+
+def message_severity(message: str) -> str | None:
+    """The severity `claim_finding` gives today to a finding with this
+    message, read from the kind label it opens with; None for a message that
+    opens with no kind's label (the not-checked finding). The quality score
+    reads a stored report through it, so a report written before a kind
+    became WARN scores as the lint would write it now (#1595, 2026-12-08)."""
+    for kind, label in KIND_LABELS.items():
+        if message.startswith(f"{label}: "):
+            return _kind_severity(kind)
+    return None
 
 
 def _review_chunk(call: Callable[..., dict], system: str, chunk: SourceChunk,
