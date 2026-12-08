@@ -1160,12 +1160,13 @@ def estimate_cleanup(findings: Iterable[object]) -> list[LintCost]:
     weighted: Counter[str] = Counter()
     trusted: Counter[str] = Counter()  # sum of precision x severity
     minutes: Counter[str] = Counter()  # sum of precision x severity x fix minutes
-    for lint, message, severity in counted_findings(findings):
-        trust = severity * lint_precision_weight(lint, message)
+    for finding in counted_findings(findings):
+        lint = finding.lint
+        trust = finding.severity * lint_precision_weight(lint, finding.message)
         counts[lint] += 1
-        weighted[lint] += severity
+        weighted[lint] += finding.severity
         trusted[lint] += trust
-        minutes[lint] += trust * finding_fix_minutes(lint, message)
+        minutes[lint] += trust * finding_fix_minutes(lint, finding.message)
     costs = [LintCost(lint, n, trusted[lint] / weighted[lint], minutes[lint])
              for lint, n in counts.items()]
     return sorted(costs, key=lambda c: (-c.minutes, c.lint))
@@ -1183,12 +1184,13 @@ def must_fix_points(findings: Iterable[object]) -> tuple[int, float]:
     cost: MUST_FIX_POINTS x severity weight x `must_fix_precision` each. Not
     divided by the CV's length (#1595, 2026-12-08)."""
     count, points = 0, 0.0
-    for lint, message, severity in counted_findings(findings):
+    for finding in counted_findings(findings):
         shape = next((shape for must_fix_lint, shape in MUST_FIX_SHAPES
-                      if lint == must_fix_lint and message.startswith(f"{shape}: ")), None)
+                      if finding.lint == must_fix_lint and finding.message.startswith(f"{shape}: ")),
+                     None)
         if shape is not None:
             count += 1
-            points += severity * MUST_FIX_POINTS * must_fix_precision(lint, shape)
+            points += finding.severity * MUST_FIX_POINTS * must_fix_precision(finding.lint, shape)
     return count, points
 
 
