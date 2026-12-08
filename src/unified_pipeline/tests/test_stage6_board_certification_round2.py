@@ -736,6 +736,35 @@ class TestTheSourceTablesOwnHeaderRowIsNotACertification:
         receipt, = gen._row_receipts.receipts({"board_certification": [header, real]})
         assert (receipt.given, receipt.written, receipt.elsewhere, receipt.lost) == (2, 1, 1, ())
 
+    START_END_HEADER = ("Full Name of Board | Certificate # | "
+                        "Dates of Certification (mm/dd/yyyy) – \nStart and End Dates")
+
+    def test_an_all_null_start_and_end_dates_header_renders_no_row(self):
+        """#1365 (ZHEUZD-12, JWVTMA-09a): a header row whose date column reads
+        "Dates of Certification (mm/dd/yyyy) - Start and End Dates" wrote
+        each of its 4 lines as a certification row. It now writes none."""
+        header = {"taxonomy_code": "F2", "element_idx_start": "30.0",
+                  "text": self.START_END_HEADER,
+                  "extracted_fields": dict(self.ALL_NULL)}
+        real = {"taxonomy_code": "F2", "element_idx_start": "30.1",
+                "text": "American Board of Fictional Medicine | 13579 | 01/01/2012 - 01/01/2022",
+                "extracted_fields": {**self.ALL_NULL,
+                                     "certifying_board": "American Board of Fictional Medicine",
+                                     "certificate_number": "13579"}}
+        gen = _generator()
+        gen._fill_board_certification([header, real])
+        assert [row[0] for row in _rows_after_board(gen)] == ["American Board of Fictional Medicine"]
+
+    def test_a_start_and_end_dates_header_with_a_value_still_renders(self):
+        """The new label words do not relax the all-null condition: one
+        extracted value keeps the entry."""
+        entry = {"taxonomy_code": "F2", "element_idx_start": "30.0",
+                 "text": self.START_END_HEADER,
+                 "extracted_fields": {**self.ALL_NULL, "year_certified": "2012"}}
+        gen = _generator()
+        gen._fill_board_certification([entry])
+        assert _rows_after_board(gen) != []
+
     def test_an_all_null_record_with_real_text_still_renders(self):
         """All-null fields alone are not a header: a one-line credential
         stage 4 extracted nothing from renders from its text, as before."""
