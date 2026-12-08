@@ -45,6 +45,7 @@ def test_a_note_opening_with_a_role_label_is_split_off(note):
     "Analysis of data and manuscript writing.",
     "Designed the study and wrote the manuscript.",
     "Participated in data collection",
+    "Conception and design of the study.",
 ])
 def test_a_contributions_wording_after_a_bullet_or_an_asterisk_is_a_note(separator, note):
     # KYRYIJ's form: "\t\u2022 Acquisition of data, analysis and ..."
@@ -57,6 +58,7 @@ def test_a_contributions_wording_after_a_bullet_or_an_asterisk_is_a_note(separat
     "\tWrote manuscript",  # SJWASY's form, turned away with the rest
     " (Designed the study and wrote the manuscript.)",
     "\t\u2022 (Collected in the best papers of the year)",
+    "\t\u2022 Meta-analysis of sepsis outcomes",  # the wording opens the block, not inside it
 ])
 def test_a_contributions_wording_behind_no_bullet_or_asterisk_is_no_note(tail):
     # A tab, a line break or a bracket also leads a title or the next citation.
@@ -66,6 +68,9 @@ def test_a_contributions_wording_behind_no_bullet_or_asterisk_is_no_note(tail):
 @pytest.mark.parametrize("tail", [
     "Role of the clinician in sepsis care",
     "Contributions of genetic variants to sepsis risk",
+    "Significant contribution of rare variants to sepsis",
+    "Factors that contributed to sepsis mortality",  # the label opens the block, not inside it
+    "*Co-first authors",  # a legend for the byline's asterisks
     "Based on my thesis work.",  # "my" alone is no clause of the owner's
     "I Was Wrong: Lessons from a Failed Trial",  # a title's "I", in title case
 ])
@@ -81,6 +86,10 @@ def test_an_i_clause_after_and_is_the_first_person():
 def test_an_asterisk_on_a_name_is_that_authors_footnote_mark():
     # "Roe K*" marks Roe K: what follows is Roe K's part, not the owner's.
     assert split_citation_note(f"{CITATION} Roe K*Contributed reagents.").note == ''
+
+
+def test_a_lower_case_note_after_a_full_stop_and_a_space_is_a_note():
+    assert split_citation_note(f"{CITATION} \t*corresponding author").note == "corresponding author"
 
 
 @pytest.mark.parametrize("end", ["?", "!"])
@@ -167,8 +176,8 @@ def test_an_asterisk_led_note_runs_across_its_line_breaks():
     "I drafted the follow-up in Example J 2030;3 later.",
     "I drafted the follow-up in Example J 2030:3 later.",
     "I drafted the follow-up in Example J 3(2):e5 later.",
-    "Reflections on my career in surgery. Example J, 3(2), 10-19.",  # APA vol(issue), pages
-    "Why my patients matter. Example J. 2030 Jan.",  # a journal and year end it
+    "I drafted the follow-up in Example J, 3(2), 10-19 later.",  # APA vol(issue), pages
+    "I drafted it for Example J. 2030 Jan.",  # a journal and year end it
     "I drafted the follow-up in Am Heart J 2030.",  # a journal and year, no full stop between
     "I drafted it for Example J. 2030.",
     "I drafted it for Example J, 2030.",
@@ -178,6 +187,7 @@ def test_an_asterisk_led_note_runs_across_its_line_breaks():
     "I reviewed it; see example.com/item for the dataset.",
     "I reviewed it; see www.example.io for the dataset.",
     "Contributed to the analysis (doi pending).",
+    "Contributed to the analysis (DOI pending).",
     "Contributed to the analysis, 10.1000/xyz123.",
     "Contributed to the analysis, PMID 1234567.",
     "Contributed to the analysis, PMCID pending.",
