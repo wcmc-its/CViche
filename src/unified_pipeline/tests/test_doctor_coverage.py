@@ -8,6 +8,8 @@ Synthetic fixtures only: invented titles, people and places.
 import sys
 from pathlib import Path
 
+import pytest
+
 _SRC = Path(__file__).resolve().parents[2]
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
@@ -888,6 +890,15 @@ def test_a_capitalised_word_is_a_name_or_title_not_prose():
 
 def test_citation_furniture_is_no_lost_word():
     text = f"{_CITATION_20} epub ahead of print, ecollection, available online, accepted in press"
+    assert _tracked(text=text, deleted=(text,)) == []
+
+
+@pytest.mark.parametrize("word", ["ahead", "print", "ecollection", "available",
+                                  "online", "press", "accepted", "submitted"])
+def test_each_furniture_word_is_no_lost_word(word):
+    """Two lost words sit one below the floor, so the furniture word alone
+    decides: AQAJHD 92 fires on "accepted" or "press" if either drops out."""
+    text = f"{_CITATION_20} sprocket gizmo {word}"
     assert _tracked(text=text, deleted=(text,)) == []
 
 
