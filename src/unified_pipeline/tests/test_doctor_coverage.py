@@ -914,6 +914,13 @@ def test_lower_case_words_quoted_in_prose_are_still_read():
     # A field code ends at its own closing quote, not the line's last one.
     after = 'HYPERLINK \u201cx\u201d oversaw sprocket staining, \u201cgizmo\u201d'
     assert len(_tracked(text=after, deleted=(after,))) == 1
+    # A field name is a whole token: the upper-case tail of "mRNA" is none.
+    tail = 'profiled mRNA "sprocket gizmo widget"'
+    assert len(_tracked(text=tail, deleted=(tail,))) == 1
+    # Word writes a space between a field name or switch and its argument:
+    # an acronym or a backslash glued to a quote is the owner's text.
+    for glued in ('funded by NIH"sprocket gizmo widget"', 'oversaw \\o"sprocket gizmo widget"'):
+        assert len(_tracked(text=glued, deleted=(glued,))) == 1
 
 
 def test_a_word_one_printed_word_starts_is_delivered():
