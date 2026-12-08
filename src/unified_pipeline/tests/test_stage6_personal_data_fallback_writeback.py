@@ -878,6 +878,130 @@ def test_record_emails_lists_each_address_once_in_key_order(fields, fragments, e
     assert personal_data_module._record_emails(fields, fragments) == expected
 
 
+# JWVTMA-08 (also ZHEUZD-10, WHBCRO-11; #1222): one label cell naming both
+# rows. Its "personal" used to send the work address to Personal email,
+# where the row kept it and dropped the personal one.
+_BOTH_LABELS = "Work Email: / Personal Email:"
+
+
+def test_a_shared_work_and_personal_label_routes_each_address_to_its_row(
+        tmp_path, example_org_is_consumer):
+    rows, _gen = _render(tmp_path, entries=[
+        _a(f"{_BOTH_LABELS}\t{_INST} / {_HOME}",
+           {"institutional_email": _INST, "personal_email": _HOME}),
+    ])
+
+    assert rows.get("work email:") == _INST
+    assert rows.get("personal email:") == _HOME
+
+
+def test_two_addresses_on_one_record_route_apart_under_a_personal_heading(
+        tmp_path, example_org_is_consumer):
+    """No label names both rows, but the record holds two addresses, so the
+    heading's "personal" decides neither."""
+    rows, _gen = _render(tmp_path, entries=[
+        _a(f"Personal Contact\t{_INST}\t{_HOME}", {"email": _INST, "personal_email": _HOME}),
+    ])
+
+    assert rows.get("work email:") == _INST
+    assert rows.get("personal email:") == _HOME
+
+
+def test_two_institutional_addresses_under_a_shared_label_fill_both_rows(tmp_path):
+    """A personal address at a non-consumer domain: the stage-4 keys, read
+    off each row's own label, decide."""
+    other = "jdoe@example.net"
+    rows, _gen = _render(tmp_path, entries=[
+        _a(f"Work Email: {_INST} Personal Email: {other}",
+           {"institutional_email": _INST, "personal_email": other}),
+    ])
+
+    assert rows.get("work email:") == _INST
+    assert rows.get("personal email:") == other
+
+
+@pytest.mark.parametrize("fields", [
+    pytest.param({"email": _INST}, id="one-record-address"),
+    # no email field: the text fallback reads the first address
+    pytest.param({"phone": "212-555-0100"}, id="text-fallback"),
+])
+def test_one_address_under_a_shared_label_routes_by_its_domain(tmp_path, fields):
+    """Under a label naming both rows the word "personal" no longer decides
+    even a lone address; its domain does."""
+    rows, _gen = _render(tmp_path, entries=[_a(f"{_BOTH_LABELS}\t{_INST}", fields)])
+
+    assert rows.get("work email:") == _INST
+    assert rows.get("personal email:", "") == ""
+
+
+def test_a_lone_address_under_a_personal_label_still_routes_to_personal(tmp_path):
+    """One address and one label: today's rule, unchanged."""
+    rows, _gen = _render(tmp_path, entries=[
+        _a(f"Personal Email:\t{_INST}", {"email": _INST}),
+    ])
+
+    assert rows.get("personal email:") == _INST
+    assert rows.get("work email:", "") == ""
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("work email: / personal email:", True),
+    ("office e-mail: x\tpersonal e-mail: y", True),
+    ("business email: x; personal email: y", True),
+    ("institutional email: x\npersonal email: y", True),
+    ("personal email: x", False),
+    ("work email: x", False),
+    # an office word that labels no email
+    ("office: 1300 york ave\tpersonal email: x", False),
+    ("network email: x\tpersonal email: y", False),
+    ("work email: x\tpersonal: y", False),
+])
+def test_names_both_email_rows_needs_a_work_and_a_personal_email_label(text, expected):
+    assert personal_data_module._names_both_email_rows(text) is expected
+
+
+@pytest.mark.parametrize("email, field_key, expected", [
+    ("jdoe@example.edu", "institutional_email", False),
+    ("jdoe@example.edu", "email", False),
+    ("jdoe@example.edu", None, False),
+    # a key naming the personal row outranks the institutional domain
+    ("jdoe@example.edu", "personal_email", True),
+    ("jdoe.cvtest@gmail.com", "personal_email", True),
+    ("jdoe.cvtest@gmail.com", "email", True),
+    ("jdoe.cvtest@gmail.com", None, True),
+    # a key naming the work row outranks the consumer domain
+    ("jdoe.cvtest@gmail.com", "institutional_email", False),
+    ("jdoe.cvtest@gmail.com", "work_email", False),
+])
+def test_a_shared_record_routes_each_address_by_key_and_domain(email, field_key, expected):
+    """Under `shared` the text's work labels are not read, and its "personal"
+    only lets a `personal_email` key decide."""
+    parsed = personal_data_module._EmailAddress.parse(email)
+    for text in ("work email: / personal email:", f"personal email: {email}"):
+        assert personal_data_module._is_personal_email(
+            parsed, text, field_key, shared=True) is expected, text
+
+
+@pytest.mark.parametrize("email, expected", [
+    ("jdoe@example.edu", False),
+    ("jdoe.cvtest@gmail.com", True),
+])
+def test_a_personal_email_key_with_no_personal_label_falls_to_the_domain(email, expected):
+    """Stage 4 keyed it `personal_email` with nothing in the text calling it
+    personal: a guess, so the domain decides."""
+    parsed = personal_data_module._EmailAddress.parse(email)
+    assert personal_data_module._is_personal_email(
+        parsed, f"e-mail\t{email}", "personal_email", shared=True) is expected
+
+
+def test_route_email_passes_shared_through():
+    text = "work email: / personal email:"
+    assert personal_data_module._route_email(
+        _INST, text, "institutional_email", None, None, shared=True) == (_INST, None)
+    assert personal_data_module._route_email(
+        _INST, text, "institutional_email", None, None) == (None, _INST)
+
+
 @pytest.mark.parametrize("email, work, personal, expected", [
     ("jdoe2.cvtest@gmail.com", None, "jdoe.cvtest@gmail.com", (None, "jdoe.cvtest@gmail.com")),
     ("zzz9998@med.cornell.edu", "zzz9999@med.cornell.edu", None,
