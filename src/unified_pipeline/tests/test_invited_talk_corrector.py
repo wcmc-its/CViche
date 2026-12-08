@@ -82,7 +82,7 @@ def test_a_dotted_byline_of_exactly_two_authors_keeps_s8():
 
 
 def test_an_accented_two_author_byline_keeps_s8():
-    text = "Ñúñez JA, Éclair KB. Marker X. Plenary Presentation, Example Symposium, 2015."
+    text = "Ñúñez JA, Øster KB. Marker X. Plenary Presentation, Example Symposium, 2015."
     assert correct_invited_talk(_s8(text, ABSTRACTS))["taxonomy_code"] == "S8"
 
 
@@ -114,8 +114,9 @@ def test_places_after_the_cue_are_not_a_byline():
 
 
 def test_society_acronyms_after_the_cue_are_not_a_byline():
-    text = "Plenary Speaker, Example Congress ESC, Annual Meeting AAN, 2015."
-    assert correct_invited_talk(_s8(text, ABSTRACTS))["taxonomy_code"] == "R"
+    for cue in ("Plenary Speaker", "keynote speaker"):
+        text = f"{cue}, Example Congress ESC, Annual Meeting AAN, 2015."
+        assert correct_invited_talk(_s8(text, ABSTRACTS))["taxonomy_code"] == "R", cue
 
 
 def test_moderators_named_after_the_cue_are_not_a_byline():
@@ -141,3 +142,25 @@ def test_a_dc_place_in_the_opening_names_is_not_a_second_author():
 def test_grand_rounds_beside_a_plenary_still_flips():
     text = "Doe JA, Roe KB, Poe M. Marker X. Plenary Grand Rounds, Example Hospital, 2015."
     assert correct_invited_talk(_s8(text, ABSTRACTS))["taxonomy_code"] == "R"
+
+
+def test_a_lowercase_or_all_caps_plenary_without_a_byline_still_flips():
+    for cue in ("plenary lecture", "PLENARY LECTURE"):
+        text = f"{cue}: Marker X in practice. Example Society Annual Symposium, 2015."
+        assert correct_invited_talk(_s8(text, ABSTRACTS))["taxonomy_code"] == "R", cue
+
+
+def test_et_al_after_the_cue_is_not_a_byline():
+    text = "Keynote Speaker: Marker X in Practice. Example Symposium. Moderators: Roe KB et al."
+    assert correct_invited_talk(_s8(text, ABSTRACTS))["taxonomy_code"] == "R"
+
+
+def test_a_short_title_after_a_single_author_is_not_a_second_author():
+    for title in ("Vitamin D", "Vitamin D and Hepatitis C"):
+        text = f"Doe JA. {title}. Plenary Lecture, Example Symposium, 2015."
+        assert correct_invited_talk(_s8(text, ABSTRACTS))["taxonomy_code"] == "R", title
+
+
+def test_an_undotted_byline_joined_by_and_keeps_s8():
+    text = "Doe J and Roe KB. Marker X. Plenary Presentation, Example Symposium, 2019."
+    assert correct_invited_talk(_s8(text, ABSTRACTS))["taxonomy_code"] == "S8"

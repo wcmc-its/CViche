@@ -90,29 +90,20 @@ S8_PATTERNS_COMPILED = [re.compile(p, re.IGNORECASE) for p in S8_PATTERNS]
 # "invited plenary") still flips.
 SESSION_ONLY_CUES = frozenset({r'\bKeynote\b', r'\bPlenary\b'})
 SESSION_CUE = re.compile(r'\b(?:Keynote|Plenary)\b', re.IGNORECASE)
-INVITED_WORD = re.compile(r'\binvited\b', re.IGNORECASE)
-ABSTRACTS_HEADING = re.compile(r'\babstracts?\b', re.IGNORECASE)
-# Upper-case letters, Latin-1 included ("Ñ", "É", "Å").
-_UPPER = 'A-Z\u00c0-\u00d6\u00d8-\u00de'
-_NAME_WORD = rf"[{_UPPER}][^\W\d_]*(?:['\u2019-][^\W\d_]+)*"
-_NAME_TOKEN = (rf"(?:[{_UPPER}]\.(?:\s?[{_UPPER}]\.)*|{_NAME_WORD}\.?"
-               r"|(?:van|von|de|der|del|da|di|du|la|le|et\s+al)\.?)")
-_NAME_CHUNK = rf"{_NAME_TOKEN}(?:\s+{_NAME_TOKEN}){{0,5}}"
-# The run of comma-separated names a line opens with, after any numbering
-# ("12.", "54.*"). Session names and places later in the line ("<City> NY,",
-# "<Society> ESC,") are not a byline (#2250 review).
-LEADING_NAMES = re.compile(
-    rf"[\s\d.*#()\[\]-]*{_NAME_CHUNK}"
-    rf"(?:\s*(?:[,;&]|\band\b)\s*(?:and\s+)?{_NAME_CHUNK})*"
-)
-# One author: "Doe, J.A." / "Doe J." / "Doe JA" (the stage-3b header pin's
+INVITED_WORD = re.compile('invited', re.IGNORECASE)
+ABSTRACTS_HEADING = re.compile('abstract', re.IGNORECASE)
+# The byline a line opens with ends at its first sentence end (a period not
+# after a lone initial, so "Kim B. Roe" stays whole), number or Keynote/Plenary
+# cue: names after the cue, or a title after "Doe JA.", are not authors (#2250).
+BYLINE_END = re.compile(r"(?<!\b[A-Z])\.\s|\d|(?i:keynote|plenary)")
+BYLINE_NUMBERING = '0123456789.'
+# One author: "Doe, J.A." / "Kim B. Roe" / "Doe JA" (the stage-3b header pin's
 # _AUTHOR_LIST shape; "Washington, D.C." is a place, removed first).
 BYLINE_AUTHOR = re.compile(
-    rf"\b{_NAME_WORD},?\s+(?:[{_UPPER}]\.\s?){{1,3}}(?=[,;.\s*]|$)"
-    rf"|\b{_NAME_WORD}\s+[{_UPPER}]{{1,3}}(?=[,;.]|$)"
+    r"\w+,?\s+[A-Z]\."
+    r"|\w+\s+[A-Z]+(?=,|\s+and|$)"
 )
-PLACE_INITIALS = re.compile(r'\bD\.\s?C\.')
-ET_AL = re.compile(r'\bet\s+al\b', re.IGNORECASE)
+PLACE_INITIALS = 'D.C.'
 # Two names at least: one name-and-initials is as often a place ("<City> NY,").
 MIN_BYLINE_AUTHORS = 2
 
@@ -132,18 +123,15 @@ def matched_invited_cues(text: str) -> set[str]:
 
 
 def leading_byline(line: str) -> str:
-    """The names a line opens with, up to its first Keynote/Plenary cue."""
-    run = LEADING_NAMES.match(line)
-    names = run.group() if run else ''
-    cue = SESSION_CUE.search(names)
-    return names[:cue.start()] if cue else names
+    """The names a line opens with, after any numbering ("12.", "54.*")."""
+    return BYLINE_END.split(line.lstrip(BYLINE_NUMBERING), maxsplit=1)[0]
 
 
 def has_multi_author_byline(line: str) -> bool:
     """Whether a line opens with two authors or more, or "et al"."""
     byline = leading_byline(line)
-    names = BYLINE_AUTHOR.findall(PLACE_INITIALS.sub('', byline))
-    return len(names) >= MIN_BYLINE_AUTHORS or bool(ET_AL.search(byline))
+    names = BYLINE_AUTHOR.findall(byline.replace(PLACE_INITIALS, ''))
+    return len(names) >= MIN_BYLINE_AUTHORS or 'et al' in byline
 
 
 def is_abstract_at_session(text: str, hierarchy: list[str]) -> bool:
