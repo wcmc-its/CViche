@@ -257,9 +257,10 @@ def test_a_role_line_fills_type_of_supervision_when_nothing_else_does():
     assert _normalize_mentee(entry, ongoing=True).supervision_type == "MPH Advisor"
 
 
-def test_a_role_line_is_added_to_the_inferred_supervision_type():
+def test_a_role_line_is_not_given_a_type_guessed_from_the_level():
+    # #2194 item 4: the level states no type of supervision, so the role stands alone.
     entry = {"text": "Jane Roe, 2019-2021\tRole: PhD Advisor", "extracted_fields": {"mentee_level": "PhD"}}
-    assert _normalize_mentee(entry, ongoing=True).supervision_type == "Research (PhD Advisor)"
+    assert _normalize_mentee(entry, ongoing=True).supervision_type == "PhD Advisor"
 
 
 def test_a_role_line_is_added_to_an_extracted_supervision_type():
@@ -269,22 +270,22 @@ def test_a_role_line_is_added_to_an_extracted_supervision_type():
     assert _normalize_mentee(entry, ongoing=True).supervision_type == "Research"
 
 
-def test_the_template_supervision_row_beats_the_level_inference():
-    # FINSIS: a resident's table row read "Research + Teaching"; inference said "Clinical".
+def test_the_template_supervision_row_beats_the_level():
+    # FINSIS: a resident's table row read "Research + Teaching"; the old level guess said "Clinical".
     entry = {"text": "Name | Jane Roe\nSite/Position | Cornell - Resident\n"
                      "Type of Supervision (Research, clinical, teaching, leadership) | Research + Teaching",
              "extracted_fields": {"mentee_level": "Resident"}}
     assert _normalize_mentee(entry, ongoing=True).supervision_type == "Research + Teaching"
 
 
-def test_an_empty_template_supervision_row_falls_back_to_inference():
+def test_an_empty_template_supervision_row_leaves_the_type_blank():
     entry = {"text": "Name | Jane Roe\nType of Supervision (Research, clinical, teaching, leadership) | \n"
                      "Name | Next Mentee",
              "extracted_fields": {"mentee_level": "Resident"}}
-    assert _normalize_mentee(entry, ongoing=True).supervision_type == "Clinical"
+    assert _normalize_mentee(entry, ongoing=True).supervision_type == ""
 
 
-def test_an_inline_supervision_value_beats_the_level_inference():
+def test_an_inline_supervision_value_beats_the_level():
     # #1973, YTPMZK: the label and its value share one cell, no pipe.
     entry = {"text": "Name Jane Roe\tCurrent Position\tType of Supervision Clinical",
              "extracted_fields": {"mentee_level": "PhD"}}
@@ -316,9 +317,9 @@ def test_a_template_label_split_by_its_value_yields_the_value():
     "Type of Supervision: N/A",
     "Type of Supervision -",
 ])
-def test_a_supervision_label_without_a_value_falls_back_to_inference(text):
+def test_a_supervision_label_without_a_value_leaves_the_type_blank(text):
     entry = {"text": text, "extracted_fields": {"mentee_level": "Resident"}}
-    assert _normalize_mentee(entry, ongoing=True).supervision_type == "Clinical"
+    assert _normalize_mentee(entry, ongoing=True).supervision_type == ""
 
 
 def test_the_pipe_row_still_wins_over_an_inline_value():
@@ -327,97 +328,23 @@ def test_the_pipe_row_still_wins_over_an_inline_value():
     assert _normalize_mentee(entry, ongoing=True).supervision_type == "Research"
 
 
-def _inferred_supervision(mentee_level="", site_position=""):
+@pytest.mark.parametrize(("mentee_level", "site_position"), [
+    ("Clinical Fellow", ""),               # KYRYIJ-08 shape: a fellow's CV states no type (#2194 item 4)
+    ("Postdoctoral Fellow", ""),
+    ("Surgery Resident", ""),
+    ("PhD student", ""),
+    ("Ph.D.", ""),
+    ("MS", ""),
+    ("Molecular Biology", "PhD student"),
+    ("", "Internal Medicine Resident"),
+    ("", "Ph.D., Genetics Program"),
+    ("", "Fictional Masters in Medical Science Program"),
+])
+def test_the_type_of_supervision_is_not_guessed_from_the_level_or_site(mentee_level, site_position):
+    # Owner ruling (2026-12-07, #2194 item 4): a type the CV does not state is left blank.
     fields = {"mentee_name": "Jane Roe", "mentee_level": mentee_level, "site_position": site_position}
-    return _normalize_mentee({"text": "Jane Roe", "extracted_fields": fields}, ongoing=True).supervision_type
-
-
-@pytest.mark.parametrize("site_position", [
-    "Acme Pharma Institute",         # "ma" inside a word (#2066, OXCCQM)
-    "Programs Office",               # "ms" inside a word
-    "Northfield Medical Center, AMI",
-    "Department of Pharmacology",
-    "Primary Advisor",
-])
-def test_a_level_word_inside_another_word_infers_nothing(site_position):
-    assert _inferred_supervision(site_position=site_position) == ""
-
-
-@pytest.mark.parametrize("mentee_level", ["MS1", "MS3", "MS1-4", "MS-4", "ms-2 student", "MA-3",
-                                          "Freshman", "Undergraduate major"])
-def test_a_medical_student_year_or_a_major_is_not_a_masters_degree(mentee_level):
-    assert _inferred_supervision(mentee_level) == ""
-
-
-@pytest.mark.parametrize(("mentee_level", "expected"), [
-    ("PhD student", "Research"),
-    ("Predoctoral Trainee", "Research"),
-    ("MSTP Student", "Research"),
-    ("Postdoctoral Fellow", "Research"),
-    ("Clinical fellow", "Research"),       # fellow is tried before clinical
-    ("Surgery residents", "Clinical"),
-    ("Vice President", ""),                # "resident" must start a word
-    ("Preclinical student", ""),
-    ("MS", "Research"),
-    ("MSc candidate", "Research"),
-    ("MSPH", "Research"),
-    ("MSW", "Research"),
-    ("MS-Epidemiology", "Research"),       # only a hyphen and a DIGIT is a student year (#2194)
-    ("Masters student", "Research"),
-])
-def test_level_words_infer_the_supervision_type(mentee_level, expected):
-    assert _inferred_supervision(mentee_level) == expected
-
-
-@pytest.mark.parametrize("mentee_level", ["Ph.D.", "Ph. D.", "Ph D (joint)", "M.S.", "M.A. (Psychology)",
-                                          "M.Sc. student", "M.S.P.H.", "B.S., M.S."])
-def test_a_dotted_degree_in_the_level_is_research(mentee_level):
-    assert _inferred_supervision(mentee_level) == "Research"
-
-
-def test_a_resident_with_a_dotted_phd_stays_clinical():
-    assert _inferred_supervision("M.D., Ph.D., PGY-2 surgery resident") == "Clinical"
-
-
-def test_a_dotted_degree_in_site_position_counts_only_at_its_start():
-    assert _inferred_supervision(site_position="Ph.D., Genetics Program") == "Research"
-    assert _inferred_supervision(site_position="P.I. John Doe, Ph.D., Genetics") == ""
-
-
-def test_site_position_naming_a_phd_backs_up_an_uninformative_level():
-    # The level is a department, so it implies nothing; the site names the PhD.
-    assert _inferred_supervision("Molecular Biology", "PhD student") == "Research"
-    assert _inferred_supervision("Biostatistics", "Thesis Committee") == "Research"
-    # Only the research-degree words are read there: a state is not a degree.
-    assert _inferred_supervision("MPH Student", "Riverside Hospital, MA") == ""
-    assert _inferred_supervision("MPH Student", "Clinical Research Unit") == ""
-
-
-@pytest.mark.parametrize("site_position", [
-    "Department of Clinical and Health Psychology",   # #2066: a department
-    "Dept. of Psychology (Clinical)",
-    "Paper published in Fictional Clinical Practice",  # a journal (ZDKMKD-05)
-    "Assistant Clinical Professor",                    # a job title
-    "Clinical Research Center",
-    "Fictional University (Springfield, MA)",          # a state, not a degree
-    "Fictional Pharma, Springfield, MA",
-    "Fictional College, Jackson, MS",
-])
-def test_with_no_level_a_site_clinical_or_state_infers_nothing(site_position):
-    assert _inferred_supervision(site_position=site_position) == ""
-
-
-@pytest.mark.parametrize(("site_position", "expected"), [
-    ("Clinical Mentor", "Clinical"),
-    ("Clinical Education Advising", "Clinical"),
-    ("Clinical Supervisor, Fictional Clinic", "Clinical"),
-    ("Internal Medicine Resident", "Clinical"),
-    ("Clinical fellow", "Research"),
-    ("MS", "Research"),
-    ("Fictional Masters in Medical Science Program", "Research"),
-])
-def test_with_no_level_a_site_naming_the_supervision_still_infers_it(site_position, expected):
-    assert _inferred_supervision(site_position=site_position) == expected
+    entry = {"text": "Jane Roe", "extracted_fields": fields}
+    assert _normalize_mentee(entry, ongoing=True).supervision_type == ""
 
 
 # --- what the CV states outside a labelled field: role cells and sub-headings ---
@@ -439,14 +366,14 @@ def _stated(text="Jane Roe", hierarchy=("Mentoring",), context_heading=None, **f
     ("Jane Roe  2019-2021  Research mentor and Co-advisor for Dissertation",
      "Research (Research mentor and Co-advisor for Dissertation)"),
 ])
-def test_an_unlabelled_role_cell_beats_the_level_guess(text, expected):
-    # A resident's level alone reads "Clinical"; the line's own role cell says otherwise.
+def test_an_unlabelled_role_cell_fills_the_type_for_a_resident(text, expected):
+    # A resident's level states no type; the line's own role cell does.
     assert _stated(text, mentee_level="Surgery Resident").supervision_type == expected
 
 
-def test_an_unlabelled_role_cell_naming_no_category_joins_the_inferred_type():
+def test_an_unlabelled_role_cell_naming_no_category_stands_alone():
     record = _stated("Jane Roe, MS  2012-2014  Co –advisor for Master’s dissertation", mentee_level="MS")
-    assert record.supervision_type == "Research (Co –advisor for Master’s dissertation)"
+    assert record.supervision_type == "Co –advisor for Master’s dissertation"
     assert _stated("Jane Roe\tThesis advisor").supervision_type == "Thesis advisor"
 
 
@@ -463,7 +390,7 @@ def test_an_unlabelled_role_cell_naming_no_category_joins_the_inferred_type():
 ])
 def test_a_cell_that_is_not_only_a_role_phrase_is_not_read(text):
     assert _stated(text).supervision_type == ""
-    assert _stated(text, mentee_level="Resident").supervision_type == "Clinical"
+    assert _stated(text, mentee_level="Resident").supervision_type == ""
 
 
 def test_a_stated_value_still_beats_the_unlabelled_role_cell():
@@ -471,7 +398,7 @@ def test_a_stated_value_still_beats_the_unlabelled_role_cell():
     assert record.supervision_type == "Teaching (Research mentor)"
     record = _stated("Jane Roe\tType of Supervision | Leadership\tResearch mentor")
     assert record.supervision_type == "Leadership (Research mentor)"
-    # A labelled role line that names the category replaces the guess the same way.
+    # A labelled role line that names the category fills the type the same way.
     record = _stated("Jane Roe\tRole: Research Mentor", mentee_level="Resident")
     assert record.supervision_type == "Research (Research Mentor)"
 
@@ -484,9 +411,9 @@ def test_a_stated_value_still_beats_the_unlabelled_role_cell():
     "Clinical mentor for research",
 ])
 def test_a_role_that_is_not_only_one_category_of_role_names_no_category(role):
-    # The guess from the level stands; the labelled role is still shown beside it.
+    # No category is read, and none is guessed from the level: the labelled role stands alone.
     record = _stated(f"Jane Roe\tRole: {role}", mentee_level="Resident")
-    assert record.supervision_type == f"Clinical ({role})"
+    assert record.supervision_type == role
 
 
 @pytest.mark.parametrize(("hierarchy", "expected"), [
@@ -513,7 +440,7 @@ def test_a_role_that_is_not_only_one_category_of_role_names_no_category(role):
 ])
 def test_a_heading_naming_the_kind_of_supervision_fills_the_type(hierarchy, expected):
     assert _stated(hierarchy=hierarchy).supervision_type == expected
-    # ...and beats the guess from the level.
+    # ...whatever the level.
     assert _stated(hierarchy=hierarchy, mentee_level="Surgery Resident").supervision_type == expected
 
 
@@ -612,7 +539,7 @@ def test_a_stamped_context_heading_is_read_before_the_hierarchy():
 ])
 def test_a_heading_that_names_no_single_category_changes_nothing(hierarchy):
     assert _stated(hierarchy=hierarchy).supervision_type == ""
-    assert _stated(hierarchy=hierarchy, mentee_level="Resident").supervision_type == "Clinical"
+    assert _stated(hierarchy=hierarchy, mentee_level="Resident").supervision_type == ""
 
 
 def test_a_stated_value_beats_a_heading_category():
@@ -646,7 +573,7 @@ def test_a_role_noun_after_faculty_is_the_owners_role_not_a_level_or_category(he
         record = _stated(hierarchy=hierarchy, site_position="Fictional University")
         assert (record.site_position, record.supervision_type) == ("Fictional University", heading)
         assert _stated(hierarchy=hierarchy).site_position == ""
-        assert _stated(hierarchy=hierarchy, mentee_level="Resident").supervision_type == "Clinical"
+        assert _stated(hierarchy=hierarchy, mentee_level="Resident").supervision_type == heading
 
 
 @pytest.mark.parametrize(("heading", "category"), [
@@ -699,7 +626,7 @@ def test_a_heading_that_is_not_a_role_phrase_fills_nothing(hierarchy):
 
 def test_a_role_heading_never_replaces_or_joins_a_type():
     hierarchy = ("Mentoring", "PhD Advisor")
-    assert _stated(hierarchy=hierarchy, mentee_level="PhD").supervision_type == "Research"
+    assert _stated("Jane Roe\tType of Supervision: Research", hierarchy=hierarchy).supervision_type == "Research"
     assert _stated(hierarchy=hierarchy, supervision_type="Teaching").supervision_type == "Teaching"
 
 
@@ -856,7 +783,7 @@ def test_a_degree_the_name_shows_leaves_room_for_the_heading_level():
     assert record.site_position == "MD"
 
 
-def test_a_heading_level_does_not_feed_the_supervision_guess():
+def test_a_heading_level_does_not_fill_the_supervision_type():
     # "Residents" as a heading states a level, not that the supervision was clinical.
     record = _stated(hierarchy=("Mentoring", "Residents"))
     assert (record.site_position, record.supervision_type) == ("Residents", "")
@@ -967,9 +894,9 @@ def test_the_template_current_position_row_fills_an_n3a_mentee():
         assert _normalize_mentee({"text": blank, "extracted_fields": {}}, ongoing=True).current_position == ""
 
 
-def test_without_a_role_line_supervision_type_is_inferred_as_before():
+def test_without_a_role_line_supervision_type_stays_blank():
     entry = {"text": "Jane Roe, PhD student; her role: none", "extracted_fields": {"mentee_level": "PhD"}}
-    assert _normalize_mentee(entry, ongoing=True).supervision_type == "Research"
+    assert _normalize_mentee(entry, ongoing=True).supervision_type == ""
 
 
 # --- #1574: a bare N3 rendered as a mentee keeps its thesis and its note ------
