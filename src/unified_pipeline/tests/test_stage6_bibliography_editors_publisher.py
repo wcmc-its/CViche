@@ -2115,6 +2115,9 @@ def test_presentation_type_note_reads_a_slide_presentation_and_a_stated_talk(tex
     'Rook J. Larks in Winter. Talk presented, Quillfern Meeting.',
     'Rook J. Larks in Winter (talk show). Quillfern Meeting.',
     'Rook J. Larks in Winter (invited talk). Quillfern Meeting.',
+    # "talk)" closes brackets that are not its own.
+    'Rook J. Larks in Winter (Larks in a talk). Quillfern Meeting.',
+    'Rook J. Larks in Winter. Quillfern Meeting [Larks in a talk].',
     # "slide" inside a longer word, or with no kind, is not a type.
     'Rook J. Slide-based larks. Quillfern Meeting, 2004.',
     'Rook J. Glass slide scanning of larks. Quillfern Meeting, 2004.',
@@ -2123,6 +2126,9 @@ def test_presentation_type_note_reads_a_slide_presentation_and_a_stated_talk(tex
     'Rook J. Larks in Winter. Best slide presentation, Quillfern Meeting.',
     'Rook J. Larks in Winter. Moderator, slide session, Quillfern Meeting.',
     'Rook J. Larks in Winter. Prize. Talk presented at the Quillfern Meeting.',
+    'Rook J. Larks in Winter. Session chair. Talk presented at the Quillfern Meeting.',
+    'Rook J. Larks in Winter. Best [Talk], Quillfern Meeting.',
+    'Rook J. Larks in Winter. Quillfern Meeting. [Talk] award.',
     # ... two types ...
     'Rook J. Larks in Winter. Slide or poster presentation, Quillfern Meeting.',
     'Rook J. Larks in Winter. Talk presented at the Quillfern Meeting. Poster, Wren Meeting.',
