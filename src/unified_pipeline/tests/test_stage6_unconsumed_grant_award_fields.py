@@ -403,6 +403,32 @@ def test_a_stated_value_still_beats_the_unlabelled_role_cell():
     assert record.supervision_type == "Research (Research Mentor)"
 
 
+@pytest.mark.parametrize(("site_position", "expected_site", "expected_type"), [
+    ("Research Mentor", "3rd Year Resident", "Research (Research Mentor)"),   # CFQNVB/JNATFN shape
+    ("Research Mentor, Global Health Track, Fictional School of Medicine",   # AOJEQD shape
+     "3rd Year Resident - Global Health Track, Fictional School of Medicine", "Research (Research Mentor)"),
+    ("Fictional Hospital, Clinical supervisor", "3rd Year Resident - Fictional Hospital",
+     "Clinical (Clinical supervisor)"),
+])
+def test_a_role_stage_4_put_in_site_position_moves_to_the_type(site_position, expected_site, expected_type):
+    # The source runs the role into the line with no cell break, so only
+    # stage 4's Site/Position holds it (79 blank cells on 15 farm runs after #2255).
+    record = _stated("Jane Roe, MD 3rd Year Resident Research Mentor  2002-2003",
+                     mentee_level="3rd Year Resident", site_position=site_position)
+    assert (record.site_position, record.supervision_type) == (expected_site, expected_type)
+
+
+@pytest.mark.parametrize("site_position", [
+    "Masters in Clinical Investigation - Mentor",         # names no type (9MKVDA)
+    "Fictional GI Fellowship, Career and research mentor",
+    "Research Mentor on the Fictional Scholars Board",
+])
+def test_a_site_position_that_is_not_a_role_phrase_is_left_alone(site_position):
+    record = _stated(mentee_level="Resident", site_position=site_position)
+    assert record.supervision_type == ""
+    assert site_position in record.site_position
+
+
 @pytest.mark.parametrize("role", [
     "Research Mentor on the Fictional Scholars Board",   # more than a role phrase
     "Not a research mentor",
