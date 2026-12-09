@@ -1401,6 +1401,23 @@ def _unlabelled_role(text: str) -> str:
     return ''
 
 
+def _site_role(site_pos_raw: str) -> tuple[str, str]:
+    """The mentor-role phrase stage 4 put in Site/Position as one of its
+    comma-separated parts (`_unlabelled_role`), and the Site/Position without
+    it; else ('', site_pos_raw). The source line runs the role into the
+    mentee's level or institution with no cell break ("<name>, MD 3rd Year
+    Resident Research Mentor 2002-2003", "Research Mentor for <name>, M.D.,
+    Research Fellow, ..."), so the cell reader never saw it, and with the
+    guess gone (#2255) 79 Type of Supervision cells on 15 farm runs were
+    blank while "Resident - Research Mentor" printed in Site/Position."""
+    parts = [part.strip() for part in site_pos_raw.split(',')]
+    for index, part in enumerate(parts):
+        role = _unlabelled_role(part)
+        if role:
+            return role, ', '.join(parts[:index] + parts[index + 1:])
+    return '', site_pos_raw
+
+
 def _mentee_headings(entry: Mapping[str, Any]) -> tuple[str, ...]:
     """The headings the CV lists this mentee under, innermost first: the
     stamped context heading, then the hierarchy from its leaf up. It stops
@@ -1510,7 +1527,8 @@ def _normalize_mentee(entry: Mapping[str, Any], *, ongoing: bool) -> MenteeRecor
     What the CV states outside a labelled field is read before anything is
     guessed (#2155, #985). Type of Supervision is, in order: stage 4's
     value; the source's labelled row; the category an unlabelled role cell
-    names (`_unlabelled_role`); the category a heading names
+    names (`_unlabelled_role`), or a role stage 4 put in Site/Position
+    (`_site_role`, which moves it out of that cell); the category a heading names
     (`_heading_supervision_type`); and, only when all of those are blank, a
     heading that is itself a role (`_heading_role`). When the CV states none
     of them the cell is left blank (owner ruling, #2194 item 4): it is not
@@ -1522,6 +1540,10 @@ def _normalize_mentee(entry: Mapping[str, Any], *, ongoing: bool) -> MenteeRecor
     name = _text(fields.get('name') or fields.get('mentee_name'))
     mentee_level = _text(fields.get('mentee_level'))       # e.g. "PhD, MBSB"
     site_pos_raw = _text(fields.get('site_position'))      # e.g. "Thesis"
+    role_match = _ROLE_LINE_RE.search(_text(entry.get('text')))
+    role = role_match.group(1).strip() if role_match else _unlabelled_role(_text(entry.get('text')))
+    if not role:
+        role, site_pos_raw = _site_role(site_pos_raw)
     headings = _mentee_headings(entry)
     site_position = _with_site_extras(
         _level_and_site(name, mentee_level, site_pos_raw, headings, _text(entry.get('text'))),
@@ -1547,8 +1569,6 @@ def _normalize_mentee(entry: Mapping[str, Any], *, ongoing: bool) -> MenteeRecor
     supervision_type = _text(fields.get('supervision_type'))
     if not supervision_type:
         supervision_type = _source_supervision_type(_text(entry.get('text')))
-    role_match = _ROLE_LINE_RE.search(_text(entry.get('text')))
-    role = role_match.group(1).strip() if role_match else _unlabelled_role(_text(entry.get('text')))
     if not supervision_type:
         supervision_type = _role_category(role) or _heading_supervision_type(headings)
     if role and role.casefold() not in supervision_type.casefold():
