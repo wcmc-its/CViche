@@ -678,6 +678,15 @@ Lints, ranked by the severity of the failure class they catch:
                           review-copy only, one per entry. Reads
                           stage 4 and the docx's blocks, its tracked
                           deletions and its sub-points
+14br. teaching_records_merged a teaching entry whose stage-5c text has fewer
+                          lines than the entry has distinct stage-4 records,
+                          and leaves out the values that set one or more of
+                          them apart (KYRYIJ-04, #2247: four talks at three
+                          meetings rendered as one line naming one meeting).
+                          Counts the records itself, so a merge 5c's own
+                          `entry_records` makes, which 14r reads the same
+                          way, is still seen; an entry 14r already reports
+                          is left to it. INFO. Reads stage 5d
 
 Lints 14-17 (plus 5a, stage3b_fallback_ratio, above) are the quality-score
 HARD-FAIL gates and sit outside that ranking: they are the only ERROR-by-
@@ -823,6 +832,7 @@ from unified_pipeline.doctor.lints.extraction import (  # noqa: F401,E402
 from unified_pipeline.doctor.lints.formatting import (  # noqa: F401,E402
     lint_citation_grounding,
     lint_teaching_postcheck,
+    lint_teaching_records_merged,
 )
 from unified_pipeline.doctor.lints.protected_data import (  # noqa: F401,E402
     lint_protected_data_in_output,
@@ -1108,6 +1118,7 @@ KNOWN_LINTS = (
     "stage3b_duplicate_drops",
     "fanned_mentee_records",
     "tracked_only_text",
+    "teaching_records_merged",
     "owner_contact_missing",
     "pipeline_errors_present",
     "no_output",
@@ -1471,6 +1482,9 @@ LINT_PREVALENCE = {
     # fanned_mentee_records (#2067; FMR-1 in doctor/PRECISION.md): 11 of 454
     # runs of the unitA farm, stored stage 4, origin/dev 74013e49, 2026-12-08.
     "fanned_mentee_records": 0.024,
+    # teaching_records_merged (KYRYIJ-04, #2247; TRM-1 in doctor/PRECISION.md):
+    # 0 of the unitA farm's 454 stored runs, 2026-12-08, so the floor.
+    "teaching_records_merged": 0.001,
 }
 
 
@@ -2131,6 +2145,7 @@ LINT_REGISTRY: tuple[LintSpec, ...] = (
     # protected_data_in_output and source_line_coverage.
     LintSpec("tracked_only_text", lint_tracked_only_text, ("stage_4", "blocks"),
              optional=("deleted_blocks", "subpoints")),
+    LintSpec("teaching_records_merged", lint_teaching_records_merged, ("stage_5d",)),
 )
 
 #: The views read from the stage-6 docx.

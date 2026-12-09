@@ -6296,6 +6296,19 @@ def test_stage4_unplaced_items_runs_from_the_registry(tmp_path):
     assert [f["lint"] for f in report["findings"]].count("stage4_unplaced_items") == 1
 
 
+def test_teaching_records_merged_runs_from_the_registry(tmp_path):
+    venues = ("Springfield Hall", "Shelbyville Center")
+    records = [{"activity_title": "Example Course", "institution": venue} for venue in venues]
+    stage_5d = tmp_path / "stage_5d_citation_formatted"
+    stage_5d.mkdir()
+    (stage_5d / "ABCDEF_citation_formatted.json").write_text(json.dumps({"entries": [{
+        "taxonomy_code": "K4", "element_idx_start": 3, "text": "Example Course; " + "; ".join(venues),
+        "extracted_fields": {**records[0], "stage4_records": records, "formatting_source": "stage_5c_llm",
+                             "formatted_text": "Example Course (Springfield Hall)"}}]}))
+    lints = [f["lint"] for f in run_doctor(tmp_path, "ABCDEF")["findings"]]
+    assert lints.count("teaching_records_merged") == 1
+
+
 # --------------------- #1174: llm_fallback_served (WARN, caps nothing) -------
 #
 # Synthetic provenance: stage 4 stamps the entries of a taxonomy group the
@@ -6658,7 +6671,7 @@ def test_run_doctor_tolerates_missing_artifacts(tmp_path):
     # run like this one is silent rather than reported as "no output" (#745).
     # stage_failure_recorded skips nothing either: no stage-error record is
     # the normal clean case, read as an empty list (#1174).
-    assert len(payload["findings"]) == 90
+    assert len(payload["findings"]) == 91
     assert all(f["lint"] != "no_output" for f in payload["findings"])
     assert all(f["severity"] == "INFO" and "skipped" in f["message"]
                for f in payload["findings"])

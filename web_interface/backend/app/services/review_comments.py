@@ -198,6 +198,7 @@ REVIEW_FLAGS = {
     "group_header_context": "Lost the heading it sat under.",
     "orphaned_fragments": "Text from the original CV may be missing from this entry.",
     "stage4_unplaced_items": "Records from the original CV are missing from this section.",
+    "teaching_records_merged": "Some of this entry's records are missing: check it against the original CV.",
     "summary_unsupported_claim": "The summary says something the original CV does not: check it.",
     "owner_attribution": "May be someone else's work, not yours: check it.",
     "citation_grounding": ("This rewritten citation may name an author, an initial or a meeting "

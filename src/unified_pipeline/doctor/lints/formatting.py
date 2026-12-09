@@ -10,6 +10,13 @@ post-check (`stage_5c_teaching_formatter.postcheck_line`, #1349) to every
 teaching line that renders, and reads the rejections 5c records in its
 artifact. It does not re-implement the post-check: the checks are imported.
 
+`teaching_records_merged` (KYRYIJ-04, #2247) reads what `teaching_postcheck`
+cannot: that lint pairs lines with records through 5c's own `entry_records`,
+so when 5c sends a multi-record entry as one record, the doctor reads it as
+one too. This one counts the entry's distinct stage-4 records itself, and
+reports a 5c text with fewer lines than that whose missing records are not in
+it at all.
+
 `citation_grounding` (#1570) applies stage 5d's grounding check
 (`stage_5d_citation_formatter.ungrounded_reason`) to every citation 5d
 wrote: an author, an initial or an ordinal the entry's source line lacks.
@@ -18,6 +25,7 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
+from unified_pipeline.stage4.schemas import STAGE4_RECORDS_KEY
 from unified_pipeline.stage_5c_teaching_formatter import (
     _ENTRY_ID_TAG,
     _ROLE_EVIDENCE,
@@ -27,9 +35,11 @@ from unified_pipeline.stage_5c_teaching_formatter import (
     TEACHING_CODES,
     _normalized,
     _record_dates,
+    _strings,
     _years_shown,
     entry_records,
     postcheck_line,
+    record_line,
 )
 from unified_pipeline.stage_5d_citation_formatter import (
     citation_owner,
@@ -71,6 +81,10 @@ _TITLE_WORDS_SHOWN_MIN = 0.5
 _TITLE_WORD_MIN_CHARS = 4
 _TITLE_WORD_RE = re.compile(rf"[^\W\d_]{{{_TITLE_WORD_MIN_CHARS},}}")
 _EVIDENCE_CHARS = 120
+# teaching_records_merged's severity: INFO, since it fires on none of the
+# unitA farm's 454 runs, so it has no farm precision to earn a WARN with
+# (TRM-1 in doctor/PRECISION.md).
+_TEACHING_RECORDS_MERGED_SEVERITY = "INFO"
 
 
 def _top_level_lines(text: str) -> list[str]:
@@ -188,6 +202,96 @@ def lint_teaching_postcheck(stage_5d: dict) -> list[dict]:
             f"entry {entry.get('element_idx_start')} ({entry.get('taxonomy_code')}): "
             f"{', '.join(reasons)} -- the stage 5c line that renders misstates "
             f"its stage-4 record",
+            [str(fields[_FORMATTED_TEXT_KEY])[:_EVIDENCE_CHARS]]))
+    return findings
+
+
+def _distinct_records(fields: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The entry's stage-4 records with a line of their own (`record_line`),
+    the first of each line: a record that repeats another's line, or has
+    none, is not one 5c could have written separately."""
+    records = fields.get(STAGE4_RECORDS_KEY)
+    if not isinstance(records, list):
+        return []
+    first_by_line: dict[str, Mapping[str, Any]] = {}
+    for record in records:
+        if isinstance(record, Mapping) and (line := record_line(record)):
+            first_by_line.setdefault(line, record)
+    return list(first_by_line.values())
+
+
+def _varying_values(records: list[Mapping[str, Any]]) -> list[list[str]]:
+    """Per record, its strings under the keys whose values differ between
+    the records: what tells that record apart from the others."""
+    keys = {key for record in records for key in record}
+    varying = [key for key in sorted(keys)
+               if len({repr(record.get(key)) for record in records}) > 1]
+    return [[text for key in varying for text in _strings(record.get(key))]
+            for record in records]
+
+
+def _values_absent(text: str, values: list[str], entry_text: str) -> bool:
+    """Whether `values`, one record's own values, are missing from the
+    normalized formatted `text`: a year among them the source states is not
+    shown, or fewer than half of their words are in it."""
+    shown = _years_shown(text)
+    joined = " ".join(values)
+    if any(year in entry_text and year not in shown for year in _YEAR.findall(joined)):
+        return True
+    words = set(_TITLE_WORD_RE.findall(_normalized(joined)))
+    if not words:
+        return False
+    present = sum(1 for word in words if word in text)
+    return present / len(words) < _TITLE_WORDS_SHOWN_MIN
+
+
+def _merged_records(entry: Mapping[str, Any]) -> tuple[int, int, int] | None:
+    """`(records absent, distinct records, text lines)` for a teaching entry
+    whose 5c text has fewer top-level lines than it has distinct stage-4
+    records and leaves out the values of one or more of them; else None. An
+    entry `teaching_postcheck` already reports a record of is left to it."""
+    fields = entry.get("extracted_fields") or {}
+    formatted = str(fields.get(_FORMATTED_TEXT_KEY) or "")
+    records = _distinct_records(fields)
+    lines = _top_level_lines(formatted)
+    if len(lines) >= len(records):
+        return None
+    if any(reason.startswith(SHAPE_RECORD_UNFORMATTED) for reason in _formatted_line_reasons(entry)):
+        return None
+    normalized = _normalized(formatted)
+    entry_text = str(entry.get("text") or "")
+    absent = sum(1 for values in _varying_values(records)
+                 if _values_absent(normalized, values, entry_text))
+    return (absent, len(records), len(lines)) if absent else None
+
+
+def lint_teaching_records_merged(stage_5d: dict) -> list[dict]:
+    """Teaching entries whose stage-5c text stands for fewer records than
+    stage 4 kept (KYRYIJ-04, #2247: four talks at three meetings, two lines
+    alike, rendered as one line naming one meeting). 5c sends such an entry
+    as one record when `entry_records` collapses it, so `teaching_postcheck`
+    pairs the one line with the merged fields and finds nothing wrong. Here
+    the records are counted from stage 4 directly, one per distinct line,
+    and a record is missing when the values that set it apart from the
+    others (its venue, its date) are not in the text. One INFO finding per
+    entry, naming the counts."""
+    findings = []
+    for entry in stage_5d.get("entries") or []:
+        fields = entry.get("extracted_fields") or {}
+        if (entry.get("taxonomy_code") not in TEACHING_CODES
+                or fields.get(_FORMATTING_SOURCE_KEY) != _STAGE_5C_SOURCE
+                or not fields.get(_FORMATTED_TEXT_KEY)):
+            continue
+        merged = _merged_records(entry)
+        if merged is None:
+            continue
+        absent, records, lines = merged
+        findings.append(_finding(
+            "teaching_records_merged", _TEACHING_RECORDS_MERGED_SEVERITY,
+            f"entry {entry.get('element_idx_start')} ({entry.get('taxonomy_code')}): "
+            f"the stage 5c text has {lines} line(s) for {records} distinct stage-4 "
+            f"records, and {absent} of them are not in it -- those records are "
+            f"not in the document",
             [str(fields[_FORMATTED_TEXT_KEY])[:_EVIDENCE_CHARS]]))
     return findings
 
