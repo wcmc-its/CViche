@@ -66,6 +66,13 @@ _YEAR_RANGE_RE = re.compile(
     r"(?<![\d#:/\-\u2013])((?:19|20)\d\d)\s*[-\u2013/]\s*"
     r"((?:19|20)\d\d|(?!0[1-9]|1[0-2])\d\d|\d)(?![\d/\-\u2013])")
 _MAX_OWN_RANGE_SPAN = 10
+# A short range listed after a full year, its century left out ("2003, 06-08",
+# NJHLUR 95, #2258): it holds the years strictly inside 2006-2008. Each short
+# year is the first after the one before it that ends in those digits. Only
+# this explicit shape; a longer list ("2003, 05, 06-08") stays unread.
+_LISTED_SHORT_RANGE_RE = re.compile(
+    r"(?<![\d#:/\-\u2013])((?:19|20)\d\d)\s*,\s*(\d\d)\s*[-\u2013]\s*(\d\d)(?![\d/\-\u2013])")
+_CENTURY = 100
 _NUMBER_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
 _PERCENT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*%")
 _NOT_ALNUM_RE = re.compile(r"[^0-9A-Z]")
@@ -197,13 +204,22 @@ def _one_keystroke_years(run: str) -> set[str]:
 
 def _range_years(text: str) -> frozenset[str]:
     """The years strictly inside each range `text` writes ("2019-21" holds
-    2020), for a range of at most `_MAX_OWN_RANGE_SPAN` years."""
-    years: set[str] = set()
-    for start, end in _YEAR_RANGE_RE.findall(text):
-        first, last = int(start), int(start[:len(start) - len(end)] + end)
-        if last <= first + _MAX_OWN_RANGE_SPAN:
-            years.update(str(year) for year in range(first + 1, last))
-    return frozenset(years)
+    2020; "2003, 06-08" holds 2007), for a range of at most
+    `_MAX_OWN_RANGE_SPAN` years."""
+    spans = [(int(start), int(start[:len(start) - len(end)] + end))
+             for start, end in _YEAR_RANGE_RE.findall(text)]
+    for full, start, end in _LISTED_SHORT_RANGE_RE.findall(text):
+        first = _next_year_ending(int(full), start)
+        spans.append((first, _next_year_ending(first, end)))
+    return frozenset(str(year) for first, last in spans
+                     if last <= first + _MAX_OWN_RANGE_SPAN
+                     for year in range(first + 1, last))
+
+
+def _next_year_ending(after: int, digits: str) -> int:
+    """The first year after `after` that ends in the two `digits`."""
+    year = after - after % _CENTURY + int(digits)
+    return year if year > after else year + _CENTURY
 
 
 def _mistyped_years(text: str) -> frozenset[str]:
