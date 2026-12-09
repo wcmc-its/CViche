@@ -221,12 +221,15 @@ def test_an_fte_fraction_is_only_an_effort():
     ("Course 2004-6", "2005"),
     ("Course 2001-2011", "2010"),                       # a span of ten years
     ("Course, 2019-21", "2020-03"),
+    ("Course, 2003, 06-08", "2007"),                   # #2258 NJHLUR 95 shape
+    ("Course 2003, 06\u201308", "2007"),
+    ("Course 1998, 01-03", "2002"),                     # the century turns over
 ])
 def test_a_year_inside_a_range_the_entry_writes_is_its_own(own_text, value):
     """#2248: an entry written over a range of years gives each of its
     records a year inside it, so another entry stating that year does not
     make the record borrowed."""
-    assert _borrowed([own_text, "Other course 2005 2010 2020"], {0: [{"date": value}]}) == {}
+    assert _borrowed([own_text, "Other course 2002 2005 2007 2010 2020"], {0: [{"date": value}]}) == {}
 
 
 @pytest.mark.parametrize(("own_text", "field", "value"), [
@@ -253,9 +256,14 @@ def test_a_year_inside_a_range_the_entry_writes_is_its_own(own_text, value):
     ("Course 2019-2017", "date", "2018"),               # ends before it starts
     ("Course 1998-02", "date", "1999"),                 # no century roll-over
     ("Ref 12019-21", "date", "2020"),                   # the start is not a year of its own
+    ("Course 2003, 06-08", "start_date", "2007"),       # a listed short range: period ends
+    ("Course 2003, 05, 06-08", "date", "2007"),         # a longer list stays unread
+    ("Ref 12003, 06-08", "date", "2007"),
+    ("Ref 2003, 06-08/09", "date", "2007"),
+    ("Course 2003, 06-19", "date", "2010"),             # wider than ten years
 ])
 def test_a_year_is_not_read_into_a_range_that_does_not_hold_it(own_text, field, value):
-    assert _borrowed([own_text, "Other 1999 2004 2005 2011 2012 2013 2014 2018 2020"],
+    assert _borrowed([own_text, "Other 1999 2004 2005 2007 2010 2011 2012 2013 2014 2018 2020"],
                      {0: [{field: value}]}) == {0: [field]}
 
 
