@@ -468,7 +468,7 @@ def test_shape_fallback_no_number_is_a_license():
 def test_fused_npi_label_is_recognized():
     """`_NPI_LABEL_RE` intentionally permits digits immediately after the
     acronym because corpus extraction can produce a fused value
-    ("NPI15180546000" on corpus CV HU4DXA, per the module docstring). A
+    ("NPI10000000040" on corpus CV HU4DXA, per the module docstring). A
     future simplification to `\\bNPI\\b` would silently reintroduce that
     corpus failure -- pinned here so it cannot.
 
