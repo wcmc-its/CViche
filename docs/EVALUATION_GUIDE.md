@@ -53,7 +53,7 @@ Each WCM section requires a specific date format. Verify dates match:
 | I | Memberships | yyyy | 2005 |
 | K1-K5 | Teaching | yyyy | 2015 |
 | M2A-D | Grants | mm/yy | 07/10 |
-| N3A, N3B | Mentees | yyyy | 2020 |
+| N3A, N3B | Mentees | mm/yyyy (the year alone when the CV gives no month) | 07/2020 |
 | O | Leadership | yyyy | 1999 |
 | P | Committees | yyyy | 2005 |
 | Q1-Q4 | Service | yyyy | 2010 |

@@ -1400,7 +1400,8 @@ def test_an_int_is_a_value_for_a_scalar_field_and_a_repr_for_a_prose_one(field):
 ])
 def test_format_mentee_duration_covers_every_branch(fields, ongoing, expected):
     """Every branch: start+end, start alone (ongoing or past), end alone,
-    neither. The source text names no date, so nothing renders as written."""
+    neither. The source text names no date, so nothing renders as written
+    and no stored month is printed."""
     assert _format_mentee_duration(fields, ongoing=ongoing,
                                    source_text='Example mentee') == expected
 
@@ -1414,10 +1415,10 @@ def test_format_mentee_duration_covers_every_branch(fields, ongoing, expected):
     ({'end_date': '1999-02'}, 'Example mentee 1999-021', '1999'),
     ({'end_date': '1999-02'}, 'Example mentee 1999-02/03', '1999'),
     ({'end_date': '1999-02'}, 'Example mentee ref 31999-02', '1999'),
-    # A range with a month written on one end only reads in one format:
-    # that end renders as its year too (#1432, "1999-September 1999").
+    # A range with a month written on one end only reads in one format
+    # (#1432, "1999-September 1999"): mm/yyyy, the line naming both months.
     ({'start_date': 'June 1999', 'end_date': 'September 1999'},
-     'Example mentee, June, 1999-September 1999', '1999'),
+     'Example mentee, June, 1999-September 1999', '06/1999-09/1999'),
     ({'start_date': 'Fall 2018', 'end_date': '2019'},
      'Example mentee, Fall 2018-2019', '2018-2019'),
     ({'start_date': '2018', 'end_date': 'Spring 2019'},
@@ -1429,6 +1430,77 @@ def test_format_mentee_duration_covers_every_branch(fields, ongoing, expected):
 ])
 def test_format_mentee_duration_keeps_a_single_date_written_in_the_source(
         fields, source_text, expected):
+    assert _format_mentee_duration(fields, ongoing=False,
+                                   source_text=source_text) == expected
+
+
+@pytest.mark.parametrize('fields,ongoing,source_text,expected', [
+    # The template's "Mentoring Period (mm/yyyy-mm/yyyy)": a stored month the
+    # line writes prints as mm/yyyy, however the line writes it.
+    ({'start_date': '2031-07', 'end_date': '2034-06'}, False,
+     'Example mentee, 07/2031-06/2034', '07/2031-06/2034'),
+    ({'start_date': '2031-07', 'end_date': '2034-06'}, False,
+     'Example mentee, July 2031 - June 2034', '07/2031-06/2034'),
+    ({'start_date': '2031-07', 'end_date': '2034-06'}, False,
+     'Example mentee, 7/31-6/34', '07/2031-06/2034'),
+    ({'start_date': '2031-07', 'end_date': '2034-06'}, False,
+     'Example mentee, 7/2031-06/\u201934', '07/2031-06/2034'),
+    ({'start_date': '2031-07', 'end_date': '2034-06'}, False,
+     'Example mentee, 2031.07 - 2034.06', '07/2031-06/2034'),
+    # "2031-08" inside two dotted dates is not the CV's own "2031-08" (LFFKVV).
+    ({'start_date': '2031-08', 'end_date': '2034-08'}, False,
+     'Example mentee, 08.2031-08.2034', '08/2031-08/2034'),
+    ({'start_date': '2031-07-01', 'end_date': '2034-06-30'}, False,
+     'Example mentee, 07/01/2031-06/30/2034', '07/2031-06/2034'),
+    ({'start_date': '2031-05', 'end_date': '2031-07'}, False,
+     'Example mentee, May - July 2031', '05/2031-07/2031'),
+    ({'start_date': '2031-11', 'end_date': '2034-05'}, False,
+     'Example mentee, Nov2031-May 2034', '11/2031-05/2034'),
+    # A period inside one year keeps both months; one month is one value.
+    ({'start_date': '2031-01', 'end_date': '2031-12'}, False,
+     'Example mentee, 1/2031-12/2031', '01/2031-12/2031'),
+    ({'start_date': '2031-07', 'end_date': '2031-07'}, False,
+     'Example mentee, July 2031', '07/2031'),
+    # One date, and the start of an open period.
+    ({'end_date': '2034-06'}, False, 'Example mentee, PhD June 2034', '06/2034'),
+    ({'start_date': '2031-07'}, False, 'Example mentee, SEPT 2030 visit, Jul. 2031', '07/2031'),
+    ({'start_date': '2031-07'}, True, 'Example mentee, 7/2031-present', '07/2031-present'),
+    ({'start_date': '2031-07', 'end_date': 'present'}, True,
+     'Example mentee, July 2031 to present', '07/2031-present'),
+    # A month on the start only stays; after a year-alone start the end's
+    # month is dropped, as N2's range drops it.
+    ({'start_date': '2031-07', 'end_date': '2034'}, False,
+     'Example mentee, 7/2031-2034', '07/2031-2034'),
+    ({'start_date': '2031', 'end_date': '2034-06'}, False,
+     'Example mentee, 2031-6/2034', '2031-2034'),
+    ({'start_date': '2031', 'end_date': '2031-06'}, False, 'Example mentee, 2031, June', '2031'),
+])
+def test_format_mentee_duration_prints_a_month_the_line_writes(
+        fields, ongoing, source_text, expected):
+    assert _format_mentee_duration(fields, ongoing=ongoing,
+                                   source_text=source_text) == expected
+
+
+@pytest.mark.parametrize('fields,source_text,expected', [
+    # A season stage 4 stored as months, and a month it added to a year.
+    ({'start_date': '2031-06', 'end_date': '2031-08'}, 'Example mentee, Summer 2031', '2031'),
+    ({'end_date': '2031-05'}, 'Example mentee, graduated 2031', '2031'),
+    # The verb "may" is not the month; another month or year is not this one.
+    ({'end_date': '2031-05'}, 'Example mentee may defend in 2031', '2031'),
+    ({'start_date': '2031-07'}, 'Example mentee, June 2031', '2031'),
+    ({'start_date': '2031-03'}, 'Example mentee, Marine Biology, 2031', '2031'),
+    ({'start_date': '2031-07'}, 'Example mentee, 7/2032, seen 2031', '2031'),
+    ({'start_date': '2031-07'}, 'Example mentee, 17/2031', '2031'),
+    ({'start_date': '2031-07'}, 'Example mentee, 7/31/2032, seen 2031', '2031'),
+    # "2031-07" and "2031/07" may be the years 2031 to 2107: no month is read.
+    ({'start_date': '2031-07-01'}, 'Example mentee, 2031-07', '2031'),
+    ({'start_date': '2031-07-01'}, 'Example mentee, 2031/07', '2031'),
+    ({'start_date': '2031-07-01'}, 'Example mentee, 2031.071', '2031'),
+])
+def test_format_mentee_duration_never_prints_a_month_the_line_does_not_write(
+        fields, source_text, expected):
+    """Owner decision 2026-12-11: a stored month the CV did not give stays
+    out of the cell, which then reads as its year."""
     assert _format_mentee_duration(fields, ongoing=False,
                                    source_text=source_text) == expected
 
