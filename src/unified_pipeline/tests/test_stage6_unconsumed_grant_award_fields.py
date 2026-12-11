@@ -38,6 +38,7 @@ from unified_pipeline.stage6.sections.mentoring import (  # noqa: E402
     HEADINGS_INTERRUPTED_KEY,
     MenteeRecord,
     _normalize_mentee,
+    _partition_mentoring_entries,
     mark_interrupted_mentee_headings,
 )
 from unified_pipeline.stage_6_word_template import WCMTemplateGenerator  # noqa: E402
@@ -1041,6 +1042,20 @@ def test_a_class_of_mentoring_period_keeps_the_period_it_stands_in_for():
 def test_a_mentoring_period_printed_as_itself_leaves_the_planner_nothing(text, fields, period):
     record = _class_record(text, **fields)
 
+    assert (record.mentoring_period, record.planner_period) == (period, "")
+
+
+@pytest.mark.parametrize("period", ["07/2031-06/2034", "2031\u20132034"])
+def test_a_current_mentee_whose_start_date_is_a_closed_period_prints_it_without_present(period):
+    """The row stays under Current Mentees, where stage 3b put it, and its
+    period cell reads as stored: it read "07/2031-06/2034-present" (VXTRLC)."""
+    entry = {"text": f"Name | Wren Talbot\tExpected Mentoring Period (mm/yyyy-mm/yyyy) | {period}",
+             "extracted_fields": {"mentee_name": "Wren Talbot", "start_date": period}}
+
+    partition = _partition_mentoring_entries({"N3A": [entry]}, current_year=2032)
+    record = _normalize_mentee(partition.current[0], ongoing=True)
+
+    assert partition.past == ()
     assert (record.mentoring_period, record.planner_period) == (period, "")
 
 

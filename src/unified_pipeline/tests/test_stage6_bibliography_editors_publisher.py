@@ -1463,6 +1463,75 @@ def test_format_mentee_duration_renders_the_class_or_expected_phrase(
                                    source_text=source_text) == expected
 
 
+@pytest.mark.parametrize('start', [
+    '07/2031-06/2034',
+    '7/2031-6/2034',
+    '07/2031 - 06/2034',
+    '07/2031\u201306/2034',
+    '07/2031 \u2013 06/2034',
+    '2031-2034',
+    '2031 - 2034',
+    '2031\u20132034',
+    ' 2031-2034 ',
+])
+@pytest.mark.parametrize('extra', [{}, {'end_date': ''}, {'end_date': None}])
+def test_a_start_date_that_is_a_closed_period_never_gains_present(start, extra):
+    """A current mentee whose one stored date is a whole closed period
+    printed "07/2031-06/2034-present" (VXTRLC). It prints the period as
+    stored, the same as it does under Past Mentees."""
+    fields = {'start_date': start, **extra}
+    for ongoing in (True, False):
+        assert _format_mentee_duration(fields, ongoing=ongoing,
+                                       source_text='Example mentee') == start.strip()
+
+
+@pytest.mark.parametrize('start,expected', [
+    # Not the closed-period shape, so unchanged: one date, however written.
+    ('2031', '2031-present'),
+    ('07/2031', '2031-present'),
+    ('2031-08', '2031-present'),
+    ('2031-08-15', '2031-present'),
+    # A year-month whose "month" is two digits is one date, not "2031-2034".
+    ('2031-34', '2031-present'),
+    # Anything before or after the period: the match is on the whole value.
+    ('07/2031-06/2034 (expected)', '07/2031-06/2034 (expected)-present'),
+    ('since 2031-2034', 'since 2031-2034-present'),
+    ('2031-2034, 2036', '2031-2034, 2036-present'),
+    ('2031-2034-2036', '2031-2034-2036-present'),
+    ('107/2031-06/2034', '107/2031-06/2034-present'),
+    # ("20345" is no four-digit year, so the value has one year and renders it.)
+    ('2031-20345', '2031-present'),
+    # Mixed ends, days, two-digit years, an em dash, "to", ISO year-months,
+    # and a year outside 1900-2099 are not covered either.
+    ('07/2031-2034', '07/2031-2034-present'),
+    ('2031-06/2034', '2031-06/2034-present'),
+    ('07/01/2031-06/30/2034', '07/01/2031-06/30/2034-present'),
+    ('07/01/2031-06/2034', '07/01/2031-06/2034-present'),
+    ('07/2031-06/30/2034', '07/2031-06/30/2034-present'),
+    ('7/31-6/34', '7/31-6/34-present'),
+    ('2031\u20142034', '2031\u20142034-present'),
+    ('2031 to 2034', '2031 to 2034-present'),
+    ('2031-07-2034-06', '2031-07-2034-06-present'),
+    ('1831-2034', '1831-2034-present'),
+    ('2031-2134', '2031-2134-present'),
+    ('07/1831-06/2034', '07/1831-06/2034-present'),
+    ('07/2031-06/2134', '07/2031-06/2134-present'),
+    ('2031 2034', '2031 2034-present'),
+])
+def test_a_start_date_outside_the_closed_period_shape_is_still_open(start, expected):
+    """The limits of the shape, pinned: every value here renders under
+    Current Mentees exactly as it did before."""
+    assert _format_mentee_duration({'start_date': start}, ongoing=True,
+                                   source_text='Example mentee') == expected
+
+
+def test_a_closed_period_start_date_with_an_end_date_is_still_a_range():
+    """The rule reads a lone start date only; a stored end date decides."""
+    fields = {'start_date': '2031-2034', 'end_date': '2036'}
+    assert _format_mentee_duration(fields, ongoing=True,
+                                   source_text='Example mentee') == '2031-2034-2036'
+
+
 # ---------------------------------------------------------------------------
 # Round-2 review, test-coverage list: the two stage-5d entry conditions
 # ---------------------------------------------------------------------------

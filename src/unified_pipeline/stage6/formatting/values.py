@@ -795,6 +795,15 @@ def _format_mentee_duration(fields: Mapping[str, Any], *, ongoing: bool,
     return _class_year_phrase(period, source_text) or period
 
 
+#: A start date that is, whole, a closed period: "07/2031-06/2034" (month and
+#: year on both ends, the month one or two digits) or "2031-2034", joined by
+#: a hyphen or an en dash with optional spaces around it. Matched with
+#: `fullmatch` only: a value with anything else in it is not this shape.
+_CLOSED_PERIOD_RE = re.compile(
+    r'(?:\d{1,2}/(?:19|20)\d{2}\s*[-\u2013]\s*\d{1,2}/(?:19|20)\d{2}'
+    r'|(?:19|20)\d{2}\s*[-\u2013]\s*(?:19|20)\d{2})')
+
+
 def _mentee_period(fields: Mapping[str, Any], *, ongoing: bool,
                    source_text: str) -> str:
     """The Mentoring Period of one mentee, from its stored dates.
@@ -813,13 +822,17 @@ def _mentee_period(fields: Mapping[str, Any], *, ongoing: bool,
     then read the same is one value: "2011" rather than "2011-2011", and
     "2021" rather than "2021-08-2021-12" (EBYSBC autopsy, class E21). An
     end date that is a word ("present") passes through as written.
+
+    A start date that is itself a closed period (`_CLOSED_PERIOD_RE`), with
+    no end date, already states its end: it renders as stored and never
+    gains "-present". The cell read "07/2031-06/2034-present" (VXTRLC).
     """
     start = str(fields.get('start_date') or '').strip()
     end = str(fields.get('end_date') or '').strip()
 
     if start and end:
         return _mentee_range(start, end, source_text)
-    if start and ongoing:
+    if start and ongoing and not _CLOSED_PERIOD_RE.fullmatch(start):
         return f"{_mentee_date(start, source_text)}-present"
     if start:
         return _mentee_date(start, source_text)
