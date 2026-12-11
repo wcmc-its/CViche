@@ -81,6 +81,7 @@ from ..normalization import (
     grant_heading_rebucket_target,
     grant_heading_says_not_funded,
     grant_says_not_funded,
+    grant_status_is_bucket_label,
     grant_status_is_empty_section_label,
     grant_status_rebucket_target,
     grant_status_says_running,
@@ -2060,18 +2061,34 @@ def _format_grant_costs(
 
 
 def stated_status(fields: GrantFields) -> str:
-    """The status a grant states of itself ("LOI submitted", "under review"),
-    or '' when it states none or its status only labels an empty section
-    ("None", "PENDING - none": `grant_status_is_empty_section_label`).
-
-    Beside a funder it makes the record one `_create_grant_table` tables
-    rather than declines as too sparse: a pending application often has no
-    title, role or dates yet, and declined, it left its own heading for the
-    Appendix while that heading printed "N/A" (VXTRLC 180, #2068). A funder
-    alone stays declined: "Funding: <agency>" is a header, and says nothing
-    of an award."""
+    """The status a grant's Status row prints, or '' when it states none or
+    its status only labels an empty section ("None", "PENDING - none":
+    `grant_status_is_empty_section_label`)."""
     status = str(fields.get('status') or '').strip()
     return '' if grant_status_is_empty_section_label(status) else status
+
+
+def own_status(fields: GrantFields) -> str:
+    """The status a grant states of itself ("LOI submitted", "under
+    review"), or '' when it states none, or one that only names a bucket as
+    its heading does ("Pending", "Active", "Completed":
+    `grant_status_is_bucket_label`)."""
+    status = stated_status(fields)
+    return '' if grant_status_is_bucket_label(status) else status
+
+
+def status_makes_a_record(fields: GrantFields, agency: str, grant_number: str) -> bool:
+    """Whether a grant too sparse for `_create_grant_table`'s other tests is
+    still a record: it states a status of its own (`own_status`) and names
+    what the status is of, by funder, grant number or submission date.
+
+    A pending application often has no title, role or dates yet. Declined as
+    a header, it left its own heading for the Appendix while that heading
+    printed "N/A", the document saying there is none of what the CV lists
+    (VXTRLC 180, #2068). A funder alone stays declined ("Funding: <agency>"
+    is a header), and so does one under a bucket's name ("Pending:
+    <agency>"), and a status with nothing it is the status of."""
+    return bool(own_status(fields) and (agency or grant_number or fields.get('submission_date')))
 
 
 def _total_amount_label(code: str) -> str:
@@ -2348,7 +2365,7 @@ class ResearchSupportSection:
 
         has_title = bool(title and len(title.strip()) > 10)
         # For clinical trials: if we have a title and a date, that's substantive enough
-        has_substantive_info = bool((agency and (role or start_date or end_date or stated_status(fields))) or (title and start_date))
+        has_substantive_info = bool((agency and (role or start_date or end_date)) or (title and start_date) or status_makes_a_record(fields, agency, grant_number))
         # A grant identified only by its number is still identifiable now that #478/#479
         # render grant_number in Award Source (see below) -- but require a second
         # corroborating field (agency, dates, role, or effort) so a bare fragment with

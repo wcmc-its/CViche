@@ -124,6 +124,7 @@ from .publication import (  # noqa: F401
 from .records import (  # noqa: F401
     grant_heading_is_past,
     grant_heading_rebucket_target,
+    grant_status_is_bucket_label,
     grant_status_is_empty_section_label,
     grant_heading_says_not_funded,
     grant_says_not_funded,

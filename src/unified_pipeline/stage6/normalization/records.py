@@ -55,6 +55,18 @@ _COMPLETED_STATUS_RE = re.compile(
 # says the same. It names no bucket, so the heading and dates decide.
 _EMPTY_SECTION_STATUS_RE = re.compile(
     r'(?:[a-z][a-z /&]*?\s*[-–—:]\s*)?(?:none|n/?a)\.?')
+# The words a funding heading is made of: the three buckets under the names
+# CVs give them, and the section's own nouns. A status of only these words
+# ("Pending", "ACTIVE", "Completed:", "Submitted/Pending", "Current funding")
+# is the heading stage 4 read as the record's status, and says nothing the
+# heading does not (`grant_status_is_bucket_label`). Each bucket word is one a
+# CV's heading was seen as a declined record's whole status in the 832-file
+# census (CMIOEV, NSRIKT, TVZDVF, BMHBJZ) or the template's own.
+_BUCKET_LABEL_WORDS = frozenset({
+    'current', 'active', 'ongoing', 'present', 'past', 'previous', 'prior', 'completed',
+    'complete', 'pending', 'submitted',
+    'funding', 'research', 'support', 'grants', 'awards', 'and', 'or'})
+_STATUS_WORD_RE = re.compile(r'[^\W_]+')  # digits too: "Submitted 06/2031" states a date
 # A heading that names a current grant as well as a pending or completed one
 # ("Current and Pending Support", "Past and Present") does not say which bucket
 # one grant under it belongs in (#981).
@@ -162,6 +174,18 @@ def grant_status_is_empty_section_label(status: str | None) -> bool:
     Status row in the rendered grant."""
     lowered = str(status or '').strip().lower()
     return bool(_EMPTY_SECTION_STATUS_RE.fullmatch(lowered))
+
+
+def grant_status_is_bucket_label(status: str | None) -> bool:
+    """Whether a grant's status only names a funding bucket ("Pending",
+    "Active", "Completed:", "Current funding"), as its section's heading
+    does, rather than stating something of this grant ("LOI submitted",
+    "under review", "Submitted 06/2031"). It still moves a grant to the
+    bucket it names and prints in a tabled grant's Status row; it does not
+    make a record of a line that is otherwise a header ("Pending: <agency>",
+    `research_support.own_status`)."""
+    words = _STATUS_WORD_RE.findall(str(status or '').lower())
+    return bool(words) and all(word in _BUCKET_LABEL_WORDS for word in words)
 
 
 def grant_status_rebucket_target(
