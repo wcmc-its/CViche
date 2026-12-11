@@ -736,12 +736,25 @@ def test_5c_repeated_line_may_reorder_a_title_and_skip_a_misread_year():
                "start_date": "2006", "end_date": "2007"} for topic in ("Spring Tides", "Neap Tides")]
     course = {"text": "Tide Tables MAR 310 Spring Tides (1 hour) Neap Tides (1 hour) 2006-2007",
               "extracted_fields": {**topics[-1], "stage4_records": topics}}
+    # The same course with topics of different lengths: nothing follows the
+    # topics that both titles share, and the course is written after them.
+    parts = [{"course_title": f"Tide Tables MAR 310 - {topic}",
+              "start_date": "2006", "end_date": "2007"}
+             for topic in ("Spring Tides (1 hour)", "Chart Reading (3 hours)")]
+    long_course = {"text": "Tide Tables MAR 310 Spring Tides (1 hour) Chart Reading (3 hours) "
+                           "2006-2007",
+                   "extracted_fields": {**parts[-1], "stage4_records": parts}}
     talks = [{"activity_title": "Fog Signals", "date": date} for date in ("1915-04", "2015-04")]
     talk = {"text": "(April) Fog Signals. Harbor Hall, 2015.",
             "extracted_fields": {**talks[-1], "stage4_records": talks}}
     ids = ["EC-0001", "EC-0002"]
     for entry, line in (
             (course, '**2006-2007** - "Spring Tides" (1 hour); "Neap Tides" (1 hour), Tide Tables MAR 310'),
+            (long_course,
+             '**2006-2007** - "Spring Tides" (1 hour); "Chart Reading" (3 hours), Tide Tables MAR 310'),
+            # Two words of its own are the fewest that show a topic by itself.
+            (_workshops("Tide Tables: Spring Tides", "Tide Tables: Neap Currents"),
+             "**2020-2021** - Spring Tides; Neap Currents, Tide Tables (Harbor Hall)"),
             (talk, '**2015-04** - "Fog Signals" (Harbor Hall)')):
         assert s5c.accepted_formatted_text(entry, ids, dict.fromkeys(ids, line)).text == line
 
@@ -830,6 +843,70 @@ def test_5c_repeated_line_is_not_held_to_a_value_its_records_share():
     entry = _workshops("Kite Repair", "Sail Trimming", institution="Harbor Hall Annex")
     line = "**2020-2021** - Kite Repair; Sail Trimming (Harbor Hall)"
     assert _same_line(entry, line).text == line
+
+
+def test_run_stage_5c_writes_each_numbered_session_when_a_repeated_line_names_one(
+        tmp_path, monkeypatch):
+    # 'Anatomy Lab 1' and 'Anatomy Lab 2' differ by one number. The '1' of
+    # '1 hour' is not the first lab: written once the line would drop it with
+    # no trace, so the entry is written from its fields.
+    entry = _workshops("Anatomy Lab 1", "Anatomy Lab 2")
+    line = "**2020-2021** - Anatomy Lab 2, 1 hour (Harbor Hall)"
+    out = _run_5c(tmp_path, monkeypatch, [entry], _same_line_reply(line, 2))
+    assert out["entries"][0]["extracted_fields"]["formatted_text"] == (
+        "**2020-2021** - Anatomy Lab 1 (Harbor Hall)\n**2020-2021** - Anatomy Lab 2 (Harbor Hall)")
+    assert out["stage_5c"]["entries_rejected"] == [
+        {"element_idx_start": 9, "taxonomy_code": "K4",
+         "reason": "EC-0001:line_repeated", "renders": "stage_4_fields"}]
+
+
+def test_5c_repeated_line_shows_a_one_word_title_difference_only_as_the_whole_title():
+    # The one word that tells two titles apart counts where it stands with
+    # the words they share, not anywhere in the line.
+    labs = _workshops("Anatomy Lab 1", "Anatomy Lab 2")
+    both = "**2020-2021** - Anatomy Lab 1; Anatomy Lab 2, 1 hour (Harbor Hall)"
+    assert _same_line(labs, both).text == both
+    years = _workshops("Knots for Year 1 students", "Knots for Year 2 students")
+    assert _same_line(years, "**2020-2021** - Knots for Year 1 students, 2 sessions "
+                             "(Harbor Hall)") == _LINE_REPEATED
+    sections = _workshops("Sailing Section A", "Sailing Section B")
+    assert _same_line(
+        sections, "**2020-2021** - Sailing Section B, a seminar (Harbor Hall)") == _LINE_REPEATED
+    # Titles that share only their last words are each held whole.
+    tides = _workshops("Spring Tides", "Neap Tides")
+    assert _same_line(tides, "**2020-2021** - Neap Tides, Spring Term (Harbor Hall)") == _LINE_REPEATED
+    both = "**2020-2021** - Spring Tides; Neap Tides (Harbor Hall)"
+    assert _same_line(tides, both).text == both
+
+
+def test_5c_repeated_line_keeps_the_shared_words_of_a_title_for_that_title():
+    # The course both topics share is written once, after them. Its 'Chart
+    # Room' is the course's, not the first record's room, which the line
+    # does not show.
+    topics = [{"course_title": f"Chart Room Basics - {topic} (1 hour)", "location": room,
+               "start_date": "2006", "end_date": "2007"}
+              for topic, room in (("Spring Tides", "Chart Room"), ("Neap Tides", "Deck"))]
+    entry = {"text": "Chart Room Basics Spring Tides (1 hour) Chart Room Neap Tides (1 hour) "
+                     "Deck 2006-2007",
+             "extracted_fields": {**topics[-1], "stage4_records": topics}}
+    line = '**2006-2007** - "Spring Tides" (1 hour); "Neap Tides" (1 hour), Chart Room Basics (Deck)'
+    assert _same_line(entry, line) == _LINE_REPEATED
+    shown = ('**2006-2007** - "Spring Tides" (1 hour, Chart Room); "Neap Tides" (1 hour, Deck), '
+             'Chart Room Basics')
+    assert _same_line(entry, shown).text == shown
+
+
+def test_5c_repeated_line_must_name_the_year_of_a_record_inside_another_record_range():
+    # Two records that differ only by their dates. The range of the first
+    # spans 2013, so each record's own check passes, but the line does not
+    # name the 2013 session: one line would stand for a record it leaves out.
+    records = [{"activity_title": "Pond Walk", "start_date": "2012", "end_date": "2014"},
+               {"activity_title": "Pond Walk", "date": "2013"}]
+    entry = {"text": "Pond Walk 2012-2014; Pond Walk 2013",
+             "extracted_fields": {**records[-1], "stage4_records": records}}
+    assert _same_line(entry, "**2012-2014** - Pond Walk") == _LINE_REPEATED
+    both = "**2012-2014**; **2013** - Pond Walk"
+    assert _same_line(entry, both).text == both
 
 
 def test_5c_repeated_line_rejection_names_the_first_id_that_holds_the_line():

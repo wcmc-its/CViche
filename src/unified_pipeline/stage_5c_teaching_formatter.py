@@ -817,27 +817,28 @@ def _take_words(words: list[str], phrase: tuple[str, ...], taken: set[int]) -> b
     return False
 
 
-def _own_parts(phrases: list[tuple[str, ...]]
-               ) -> tuple[list[tuple[str, ...]], list[tuple[str, ...]]]:
-    """(each phrase without the words all of `phrases` begin and end with,
-    those leading and trailing words), for the 2+ values of one field.
+# The fewest words a value has after those it shares with its sibling values
+# that show it wherever they stand in the line. One word ('1', 'a') is too
+# easily a word of something else the line says ('1 hour', 'a seminar').
+_OWN_PART_MIN_WORDS = 2
 
-    'Tide Tables MAR 310 - Spring Tides (1 hour)' and '... - Neap Tides (1
-    hour)' differ by their topics; the course they share is written once in a
-    line for both. When a phrase has no words of its own ('Knots' beside
-    'Knots review'), no phrase is cut: each is then held whole.
+
+def _own_parts(phrases: list[tuple[str, ...]]) -> tuple[list[tuple[str, ...]], tuple[str, ...]]:
+    """(each phrase as the words that show it, the leading words all of
+    `phrases` share), for the 2+ values of one field.
+
+    'Tide Tables MAR 310 - Spring Tides (1 hour)' and '... - Chart Reading (3
+    hours)' differ by their topics; a line for both writes the course they
+    share once, so each is shown by the words after the shared ones ('chart
+    reading 3 hours', GCGRHZ 587). A phrase with fewer than
+    `_OWN_PART_MIN_WORDS` of its own is shown only whole: the '1' that tells
+    'Anatomy Lab 1' from 'Anatomy Lab 2' is not the '1' of '1 hour'.
     """
     lead = 0
     while all(len(p) > lead and p[lead] == phrases[0][lead] for p in phrases):
         lead += 1
-    rest = [phrase[lead:] for phrase in phrases]
-    tail = 0
-    while all(len(p) > tail and p[-1 - tail] == rest[0][-1 - tail] for p in rest):
-        tail += 1
-    own = [phrase[:len(phrase) - tail] for phrase in rest]
-    if not all(own):
-        return phrases, []
-    return own, [phrases[0][:lead], phrases[0][len(phrases[0]) - tail:]]
+    return ([phrase[lead:] if len(phrase) - lead >= _OWN_PART_MIN_WORDS else phrase
+             for phrase in phrases], phrases[0][:lead])
 
 
 def _shows_each_record(line: str, records: list[Mapping[str, Any]], entry_text: str) -> bool:
@@ -851,6 +852,10 @@ def _shows_each_record(line: str, records: list[Mapping[str, Any]], entry_text: 
     also a second record 'Knots': the longest values take their words first,
     the values the records share (their venue) included. An open end
     ('current') is shown by any open-end word ('Present') no value has taken.
+
+    Only field values are held. Words of the line that no field holds (a
+    series name stage 4 kept in no record, VXTRLC 87) are free, so a value
+    that also stands among them is taken as shown there.
     """
     text = _normalized(line)
     source_text = _normalized(entry_text)
@@ -867,9 +872,9 @@ def _shows_each_record(line: str, records: list[Mapping[str, Any]], entry_text: 
         if not all(_date_shown(text, date, source_text) for date in dates):
             return False
         open_end = open_end or not _OPEN_END_WORDS.isdisjoint(dates)
-        own, common = _own_parts(phrases) if len(phrases) > 1 else (phrases, [])
+        own, common = _own_parts(phrases) if len(phrases) > 1 else (phrases, ())
         differing.update(own)
-        shared.update(common)
+        shared.add(common)
     words = list(_phrase(text))
     taken: set[int] = set()
     for phrase in sorted(differing | shared, key=lambda p: (-len(p), p)):
