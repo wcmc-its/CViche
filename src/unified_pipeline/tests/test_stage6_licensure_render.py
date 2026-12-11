@@ -1459,3 +1459,268 @@ def test_jwvtma09b_the_appendix_drops_the_form_question_too():
     offers its text to the Appendix, the Appendix's own filter drops it."""
     from unified_pipeline.stage6.sections.appendix import is_appendix_furniture
     assert is_appendix_furniture(_form_question())
+
+
+# ---------------------------------------------------------------------------
+# VXTRLC: one F1 entry that is a licence row fused with the form's DEA and
+# NPI lines. The NPI label anywhere in the text made the licence NUMBER the
+# NPI: no licence row, the real NPI dropped, the entry set aside as placed.
+
+from unified_pipeline.stage6.normalization import CAT_DEA  # noqa: E402
+
+_FUSED_FIELDS = {"state_country": "Wrenshire", "license_number": "654321",
+                 "issue_date": "2031-07-31", "expiration_date": "2033-07-31"}
+_FUSED_PARAGRAPHS = ("Wrenshire 654321 N/A 07/31/2031-07/31/2033\t"
+                     "DEA number: (optional) AB1234567\tNPI number: (optional) 1000000004")
+_FUSED_TABLE_ROWS = ("Wrenshire | 654321 | 07/31/2031 | 07/31/2033\n"
+                     "c. DEA number (optional): | AB1234567\nd. NPI number (optional): | 1000000004")
+
+
+def _fused(text=_FUSED_PARAGRAPHS, **fields):
+    return {"taxonomy_code": "F1", "element_idx_start": 37, "element_idx_end": 39, "text": text,
+            "extracted_fields": {**_FUSED_FIELDS, **fields}}
+
+
+@pytest.mark.parametrize("text", [_FUSED_PARAGRAPHS, _FUSED_TABLE_ROWS])
+def test_vxtrlc_a_licence_fused_with_dea_and_npi_lines_is_three_records(text):
+    entry = _fused(text)
+    result = _resolve_licensure([entry])
+    assert [(row.state, row.number, row.issue_date, row.last_registration_date)
+            for row in result.licenses] == [("Wrenshire", "654321", "07/31/2031", "07/31/2033")]
+    assert result.identifiers.npi == "1000000004"
+    assert result.dea_withheld is True
+    assert result.no_row == ()
+    assert "AB1234567" not in entry["text"] and "DEA" not in entry["text"]
+    assert "654321" in entry["text"] and "1000000004" in entry["text"]
+
+
+def test_vxtrlc_the_fused_entry_writes_its_row_and_its_receipt_is_the_row():
+    entry = _fused()
+    gen = WCMTemplateGenerator(verbose=False)
+    gen.doc = Document(gen.template_path)
+    gen._row_receipts.begin_section("licensure")
+    gen._fill_licensure([entry])
+    gen._row_receipts.end_section()
+    assert _npi_row_value(gen.doc) == "1000000004"
+    rows = [[cell.text for cell in row.cells] for row in _licensure_table(gen.doc).rows[1:]]
+    assert rows == [["Wrenshire", "654321", "07/31/2031", "07/31/2033"]]
+    assert [item.category for item in gen._pii_result.withheld] == [CAT_DEA]
+    receipt, = gen._row_receipts.receipts({"licensure": [entry]})
+    assert (receipt.given, receipt.written, receipt.elsewhere, receipt.lost) == (1, 1, 0, ())
+
+
+def test_vxtrlc_a_state_abbreviation_before_the_licence_number_is_no_dea_number():
+    """"WR 7654321" reads DEA-like, but it is the number cell the row prints."""
+    entry = _fused("WR 7654321 2031\tDEA number: AB1234567\tNPI number: 1000000004",
+                   state_country="WR", license_number="7654321")
+    result = _resolve_licensure([entry])
+    assert [(row.state, row.number) for row in result.licenses] == [("WR", "7654321")]
+    assert (result.identifiers.npi, result.dea_withheld) == ("1000000004", True)
+
+
+def test_vxtrlc_a_dea_line_with_no_value_is_cut_and_withholds_nothing():
+    entry = _fused("Wrenshire 654321 2031\tDEA number: (optional) N/A")
+    result = _resolve_licensure([entry])
+    assert [row.number for row in result.licenses] == ["654321"]
+    assert result.dea_withheld is False
+    assert entry["text"] == "Wrenshire 654321 2031"
+
+
+@pytest.mark.parametrize("text, fields", [
+    # headed by the DEA label: a DEA record, and the next line is its own
+    ("DEA registration, active\tCertificate 654321", {}),
+    # no licence number read: the fields may be the registration's
+    ("Wrenshire 2031-Present\tDEA number: AB1234567", {"license_number": None}),
+    # the label's value is on a line of its own, and stays behind
+    ("Wrenshire\t654321\tDEA number:\tAB1234567", {}),
+    # the number cell is DEA-like
+    ("Wrenshire XY7654321\tDEA number: AB1234567", {"license_number": "XY7654321"}),
+    # a line that stays names a DEA registration too
+    ("Wrenshire 654321 (DEA on file)\tDEA number: AB1234567", {}),
+    # the expiry stage 4 read is the DEA line's
+    ("Wrenshire 654321 issued 07/31/2031\tDEA number: AB1234567 exp 07/31/2033", {}),
+])
+def test_vxtrlc_a_doubtful_dea_line_is_not_cut_and_the_entry_is_withheld_whole(text, fields):
+    entry = _fused(text, **fields)
+    result = _resolve_licensure([entry])
+    assert result.licenses == ()
+    assert result.dea_withheld is True
+    assert [raw["element_idx_start"] for raw in result.no_row] == [37]
+    assert "AB1234567" not in entry["text"]
+
+
+def test_vxtrlc_a_dea_line_is_cut_when_its_year_is_the_licence_lines_too():
+    entry = _fused("Wrenshire 654321 exp 07/31/2033\tDEA number: AB1234567 exp 07/31/2033")
+    result = _resolve_licensure([entry])
+    assert [row.number for row in result.licenses] == ["654321"]
+    assert result.dea_withheld is True
+    assert entry["text"] == "Wrenshire 654321 exp 07/31/2033"
+
+
+def test_vxtrlc_a_dea_line_holding_the_number_stage_4_read_is_not_cut():
+    """The fields may be the registration's: the entry is left whole, to
+    `_is_dea_record`, as before."""
+    text = "Wrenshire 2031-Present\tDEA number: 654321"
+    entry = _fused(text)
+    result = _resolve_licensure([entry])
+    assert entry["text"] == text
+    assert result.dea_withheld is False
+
+
+@pytest.mark.parametrize("text, npi", [
+    ("Wrenshire medical license 654321, NPI 1000000004", "1000000004"),  # carried, claimed
+    ("NPI 1000000004, Wrenshire medical license 654321", "1000000004"),  # label first
+    ("Wrenshire medical license 654321, NPI 1999999996", None),          # fails the check digit
+    ("Wrenshire medical license 654321 (NPI on file)", None),            # no NPI stated
+    ("NPI number: (optional)\tWrenshire 654321 07/31/2031", None),       # a blank NPI line first
+    ("NPI number: (optional)\tWrenshire 654-321 07/31/2031", None),      # and the number respaced
+])
+def test_vxtrlc_a_licence_number_never_fills_the_npi_slot(text, npi):
+    result = _resolve_licensure([_fused(text)])
+    assert [(row.state, row.number) for row in result.licenses] == [("Wrenshire", "654321")]
+    assert result.identifiers.npi == npi
+    assert result.no_row == ()
+
+
+@pytest.mark.parametrize("number", [
+    "4301000001",  # NPI-shaped, fails the NPI check digit
+    "4300000005",  # passes it by chance: the label names the other number
+])
+def test_vxtrlc_a_ten_digit_licence_number_is_no_npi_beside_a_labelled_one(number):
+    entry = _fused(f"Wrenshire {number} N/A 07/31/2031-07/31/2033\t"
+                   "DEA number: AB1234567\tNPI number: 1000000004", license_number=number)
+    result = _resolve_licensure([entry])
+    assert [(row.state, row.number) for row in result.licenses] == [("Wrenshire", number)]
+    assert (result.identifiers.npi, result.dea_withheld) == ("1000000004", True)
+    assert result.no_row == () and result.npi_not_claimed == ()
+
+
+@pytest.mark.parametrize("text, fields", [
+    # no state, and the NPI line states no number
+    ("License 654321 07/31/2031\tNPI number: (optional)", {"state_country": None}),
+    # the label is not the line's own
+    ("Provider NPI: 123456789", {"state_country": None, "license_number": "123456789"}),
+    # NPI-shaped, unlabelled, no state: the shape tiebreak without the check digit
+    ("Provider number 1234567890", {"state_country": None, "license_number": "1234567890"}),
+])
+def test_vxtrlc_a_number_nothing_names_and_no_check_digit_backs_is_a_licence_row(text, fields):
+    entry = _fused(text, **fields)
+    result = _resolve_licensure([entry])
+    assert [row.number for row in result.licenses] == [entry["extracted_fields"]["license_number"]]
+    assert result.identifiers.npi is None
+    assert result.no_row == ()
+
+
+@pytest.mark.parametrize("number", ["100000000", "1000000040"])  # cut short; digits swapped
+def test_vxtrlc_an_npi_row_whose_number_cell_disagrees_with_its_text_writes_no_licence_row(number):
+    entry = _fused("NPI: 1000000004", license_number=number, state_country=None)
+    result = _resolve_licensure([entry])
+    assert result.licenses == ()
+    assert result.identifiers.npi == number
+    assert [raw["element_idx_start"] for raw in result.no_row] == [37]
+
+
+@pytest.mark.parametrize("text", [
+    "Wrenshire 654321 2031\tNPI number: 1999999996",              # fails the check digit
+    "Wrenshire 654321 2031\tNPI number: 1000000004\tFax 2125550100",  # two NPI-shaped numbers
+    "Wrenshire 654321 2031\tNPI number: (optional) 100000004",    # a digit short
+    "Wrenshire 654321 2031\tNPI number:\t100000004",              # the value on its own line
+    "Wrenshire medical license 654321, NPI 1999999996",            # the label inside the line
+])
+def test_vxtrlc_an_npi_line_that_is_not_claimed_is_reported(text):
+    entry = _fused(text)
+    result = _resolve_licensure([entry])
+    assert [row.number for row in result.licenses] == ["654321"]
+    assert result.identifiers.npi is None
+    assert [raw["element_idx_start"] for raw in result.npi_not_claimed] == [37]
+
+
+@pytest.mark.parametrize("text", [
+    _FUSED_PARAGRAPHS,                                   # its NPI is claimed
+    "Wrenshire 654321 2031 (NPI on file)",               # states none
+    "Wrenshire 654321\tNPI number: (optional) | 2031",   # a year is no NPI
+    "Wrenshire 654321\tFax 2125550100",                  # NPI-shaped, no NPI label
+])
+def test_vxtrlc_an_entry_with_no_unclaimed_npi_is_not_reported(text):
+    assert _resolve_licensure([_fused(text)]).npi_not_claimed == ()
+
+
+def test_vxtrlc_an_npi_shaped_licence_number_is_not_an_unclaimed_npi():
+    entry = _fused("Wrenshire 4301000001 (NPI on file)", license_number="4301000001")
+    result = _resolve_licensure([entry])
+    assert [row.number for row in result.licenses] == ["4301000001"]
+    assert result.identifiers.npi is None and result.npi_not_claimed == ()
+
+
+def test_vxtrlc_a_second_npi_the_slot_does_not_show_is_reported_and_not_set_aside():
+    first = {"taxonomy_code": "F1", "element_idx_start": 31, "text": "NPI: 1000000004",
+             "extracted_fields": {"license_number": "1000000004"}}
+    second = {"taxonomy_code": "F1", "element_idx_start": 32, "text": "NPI: 123456789",
+              "extracted_fields": {"license_number": "123456789"}}
+    result = _resolve_licensure([first, second])
+    assert result.identifiers.npi == "1000000004"
+    assert [raw["element_idx_start"] for raw in result.no_row] == [31]
+    assert [raw["element_idx_start"] for raw in result.npi_not_claimed] == [32]
+
+
+def test_vxtrlc_the_unclaimed_npi_reaches_the_render_warnings_without_cv_text():
+    entry = _fused("Wrenshire 654321 2031\tNPI number: 1999999996")
+    gen = WCMTemplateGenerator(verbose=False)
+    gen.doc = Document(gen.template_path)
+    gen._row_receipts.begin_section("licensure")
+    gen._fill_licensure([entry])
+    gen._row_receipts.end_section()
+    assert _npi_row_value(gen.doc) == ""
+    warning, = gen._section_failures
+    assert (warning["check"], warning["severity"], warning["section"]) == (
+        "licensure_npi_not_claimed", "WARN", "licensure")
+    assert warning["evidence"] == ["element_idx_start=37"]
+    assert "1999999996" not in str(warning) and "Wrenshire" not in str(warning)
+
+
+def test_vxtrlc_a_claimed_npi_writes_no_render_warning():
+    gen = WCMTemplateGenerator(verbose=False)
+    gen.doc = Document(gen.template_path)
+    gen._row_receipts.begin_section("licensure")
+    gen._fill_licensure([_fused()])
+    gen._row_receipts.end_section()
+    assert gen._section_failures == []
+
+
+def test_vxtrlc_a_licence_number_with_no_state_beside_an_npi_is_no_npi():
+    entry = _fused("Medical license 654321; NPI 1000000004", state_country=None)
+    result = _resolve_licensure([entry])
+    assert [row.number for row in result.licenses] == ["654321"]
+    assert result.identifiers.npi == "1000000004"
+
+
+def test_vxtrlc_a_number_cell_npi_wins_over_a_carried_one():
+    field_npi = {"taxonomy_code": "F1", "element_idx_start": 31, "text": "NPI 2000000002",
+                 "extracted_fields": {"license_number": "2000000002"}}
+    for entries in ([_fused(), field_npi], [field_npi, _fused()]):
+        result = _resolve_licensure(entries)
+        assert result.identifiers.npi == "2000000002"
+        assert [row.number for row in result.licenses] == ["654321"]
+        assert [raw["element_idx_start"] for raw in result.no_row] == [31]
+
+
+@pytest.mark.parametrize("text, number, state", [
+    ("NPI number: 123456789 (Wrenshire)", "123456789", "Wrenshire"),  # mistyped; its line's label
+    ("d. NPI number (optional): | 123456789", "123456789", None),     # a form row's label cell
+    ("Wrenshire NPI 1000 000 004", "1000 000 004", "Wrenshire"),  # spaced groups, check digit
+    ("NPI1000000004", "NPI1000000004", None),                     # label fused into the cell
+    ("Wrenshire provider 1000000004 (NPI)", "1000000004", "Wrenshire"),  # unnamed, check digit
+])
+def test_vxtrlc_a_number_cell_that_is_the_npi_still_fills_the_slot(text, number, state):
+    entry = _fused(text, license_number=number, state_country=state)
+    result = _resolve_licensure([entry])
+    assert result.identifiers.npi == number
+    assert result.licenses == ()
+    assert [raw["element_idx_start"] for raw in result.no_row] == [37]
+
+
+def test_vxtrlc_a_license_type_of_npi_is_the_label_whatever_the_number():
+    entry = _fused("Wrenshire 654321 NPI", license_type="NPI")
+    result = _resolve_licensure([entry])
+    assert result.identifiers.npi == "654321"
+    assert result.licenses == ()

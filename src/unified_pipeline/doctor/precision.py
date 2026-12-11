@@ -78,7 +78,7 @@ STAGE6_OTHER_SHAPE = "other"
 #: stage6_render_warnings message -> shape, first match wins. Read from the
 #: emitters: stage6/sections/appendix.py `_diversion_message`,
 #: stage_6_word_template.py `reroute_warnings` and `_validate_output`,
-#: stage6/fan_out.py, stage6/sections/{memberships,board_certification,research_support}.py.
+#: stage6/fan_out.py, stage6/sections/{memberships,board_certification,research_support,licensure}.py.
 #: scripts/doctor_vs_autopsy.py scores by the same table.
 _STAGE6_SHAPES: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
     (shape, re.compile(pattern)) for shape, pattern in (
@@ -106,6 +106,7 @@ _STAGE6_SHAPES: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
         ("grant_protocol_number_only", r"names a protocol or IRB number and no funder"),
         ("grant_no_funding_signal", r"names no funding word, grant number, amount, role or effort"),
         ("grant_not_funded_application", r"is an application the source marks not funded"),
+        ("licensure_npi_not_claimed", r"states an NPI number that the NPI cell does not show"),
         ("fanout_list_not_split", r"holds (?:several )?records that were not split"),
         ("fanout_year_not_listed", r"was split into separate rows, but the entry's text names a year"),
         ("geo_scope_failed", r"geographic scope classification"),

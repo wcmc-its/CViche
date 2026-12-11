@@ -49,6 +49,18 @@ shape alone cannot do it (#573):
   all-numeric 10-11 digit state licence number is indistinguishable from an
   NPI by shape, which is why a stated jurisdiction disables the tiebreak.
 
+A number cell fills the NPI slot only when it is the NPI
+(`_number_cell_is_the_npi`): something names it, or it passes the NPI check
+digit and the label names no other number. One entry can be a licence row
+fused with the form's own "DEA number:" and "NPI number:" lines (VXTRLC
+37-39, FINSIS 616): the label then made the LICENCE number the NPI, wrote no
+licence row and dropped the real NPI. Such an entry is now read as what it
+holds -- its DEA line cut and withheld (`_withhold_dea_lines`), its number
+cell left to the licence row, and the NPI of its text claimed beside that
+row (`_carried_npi`). An entry that states an NPI number the cell does not
+show is reported as a render warning (`npi_not_claimed_warning`); see the
+comment above `_withhold_dea_lines`.
+
 Either match consumes the entry -- it is pulled out of the licence list, not
 copied -- so a DEA number never also appears as a row in the state table. A DEA
 number that the reader fused into ANOTHER licence entry's number cell (stacked
@@ -317,6 +329,9 @@ class LicensureResult:
     #: source table's own header row (#1254), and a form question left
     #: unanswered (`_is_unanswered_form_question`).
     no_row: tuple[Mapping[str, Any], ...] = ()
+    #: Raw entries that state an NPI number the NPI cell does not show
+    #: (`_states_an_npi`): `_fill_licensure` reports each as a render warning.
+    npi_not_claimed: tuple[Mapping[str, Any], ...] = ()
 
 
 def _classify_licensure_entry(state: str, license_number: str,
@@ -344,6 +359,13 @@ def _classify_licensure_entry(state: str, license_number: str,
         return KIND_DEA
     if _NPI_LABEL_RE.search(text):
         return KIND_NPI
+    return _classify_without_npi_label(state, license_number, text)
+
+
+def _classify_without_npi_label(state: str, license_number: str, text: str) -> str:
+    """The kind of an F1 entry no NPI label decides: the second half of
+    `_classify_licensure_entry`, and the whole of it for an entry whose NPI
+    label does not make its number cell the NPI (`_carried_npi`)."""
     if _DEA_LABEL_RE.search(text) or _DEA_LABEL_RE.search(str(state or '')):
         return (KIND_DEA if _is_dea_record(state, license_number, text)
                 else KIND_LICENSE)
@@ -723,7 +745,17 @@ def _sole_npi_token(text: str) -> str:
     return runs[0] if len(runs) == 1 and _passes_npi_check_digit(runs[0]) else ''
 
 
-def _claim_text_npis(npi_number: str | None, text_npis: Sequence[tuple[str, Mapping[str, Any]]],
+class _TextNpi(NamedTuple):
+    """An NPI read from an entry's text, to be claimed after every number-cell
+    NPI. `carried` is True when the entry is another credential's record that
+    carries the NPI beside it (`_carried_npi`): that entry writes its own row."""
+
+    token: str
+    raw: Mapping[str, Any]
+    carried: bool = False
+
+
+def _claim_text_npis(npi_number: str | None, text_npis: Sequence[_TextNpi],
                      no_row: list[Mapping[str, Any]]) -> str | None:
     """Claim the NPI an NPI-labelled entry holds only in its text (JWVTMA-04).
 
@@ -732,13 +764,207 @@ def _claim_text_npis(npi_number: str | None, text_npis: Sequence[tuple[str, Mapp
     entry whose number cell holds one, so it only fills a slot those left
     empty, and with the same keep-first-and-warn rule. An entry whose number
     is the one the slot shows writes no row (`no_row`); a different one is
-    left off it, so the receipt reports it lost, as before.
+    left off it, so the receipt reports it lost, as before. A carried NPI's
+    entry is never set aside: its receipt is the licence row it writes.
     """
-    for token, raw in text_npis:
+    for token, raw, carried in text_npis:
         npi_number = _claim_identifier_slot('NPI', npi_number, token, str(raw.get('text') or ''))
-        if npi_number == token:
+        if npi_number == token and not carried:
             no_row.append(raw)
     return npi_number
+
+
+# --- VXTRLC: a licence fused with the form's DEA and NPI lines ---------------
+#
+# Stage 2 can hand over ONE F1 entry made of several source lines: a state
+# licence row, then the form's "DEA number:" line, then its "NPI number:"
+# line. Stage 4 reads the licence into the fields (the F1 schema has no other
+# slot), and the entry-level verdict of `_classify_licensure_entry` then took
+# the NPI label anywhere in the text to mean the NUMBER CELL is the NPI: the
+# licence number was printed in the NPI cell, the licence row was not written,
+# the real NPI was dropped, and the entry was set aside as placed. Two
+# readings, each of one thing, replace that verdict:
+#
+# - `_withhold_dea_lines` cuts a DEA-headed LINE out of an entry stage 4 read
+#   as a licence, and withholds it (#821), so the licence beside it is not
+#   withheld with it. A line is what stage 2 joined: a tab between two
+#   paragraphs, a newline between two table rows or at a line break.
+# - `_number_cell_is_the_npi` says whether the number cell of an entry
+#   classified NPI may fill the NPI slot at all. When it may not, the entry is
+#   the kind it is without the label (`_classify_without_npi_label`), and the
+#   NPI in its text is claimed beside it (`_carried_npi`).
+#
+# An entry that states an NPI number the NPI cell ends up not showing is
+# reported (`_states_an_npi`, `npi_not_claimed_warning`): its receipt is its
+# licence row, which cannot see the loss of one field.
+_ENTRY_LINE_SEPARATOR_RE = re.compile(r'([\t\n])')
+#: A form's list marker before a label ("c. DEA number:", "d) NPI").
+_LIST_MARKER = r'(?:[A-Za-z][.)]\s+)?'
+_DEA_LINE_RE = re.compile(rf'^[^A-Za-z]*{_LIST_MARKER}(?:{_DEA_LABEL_RE.pattern})', re.IGNORECASE)
+_NPI_HEADED_RE = re.compile(rf'^[^A-Za-z]*{_LIST_MARKER}NPI(?![A-Za-z])', re.IGNORECASE)
+#: Text that ends in an NPI label naming what comes next: the label heads its
+#: line, and only label furniture ("number", "no.", "#", "(optional)", a
+#: colon, a cell or line break) stands between it and the end.
+_NPI_NAMES_NEXT_RE = re.compile(
+    rf'(?:^|[\t\n])[^A-Za-z\t\n]*{_LIST_MARKER}NPI(?![A-Za-z])'
+    r'(?:[^A-Za-z0-9]*(?:number|no|optional)(?![A-Za-z]))*[^A-Za-z0-9]*$', re.IGNORECASE)
+_NON_DIGIT_RE = re.compile(r'\D')
+_DIGIT_RUN_RE = re.compile(r'\d+')
+#: The fewest digits of a run an NPI label names for it to be a stated NPI
+#: number (a mistyped one drops a digit or two) and not a year or a date part.
+_MIN_STATED_NPI_DIGITS = 7
+
+
+def _entry_lines(text: str) -> list[tuple[str, str]]:
+    """`text` as (separator before, line) pairs; the first separator is ''."""
+    parts = ['', *_ENTRY_LINE_SEPARATOR_RE.split(text)]
+    return list(zip(parts[::2], parts[1::2], strict=True))
+
+
+def _is_free_of_dea(text: str, own_number: str) -> bool:
+    """Whether `text` names no DEA registration and holds no DEA-like number
+    other than `own_number`, the number cell the licence row prints anyway
+    (a state abbreviation before a seven-digit licence number reads DEA-like)."""
+    rest = text.replace(own_number, ' ') if own_number else text
+    return not (_DEA_LABEL_RE.search(rest) or _DEA_NUMBER_IN_TEXT_RE.search(rest))
+
+
+def _dates_are_on(entry: LicensureEntry, kept: str, cut: str) -> bool:
+    """Whether no date field of the entry reads a year that only `cut` holds."""
+    cut_only = set(YEAR_RE.findall(cut)) - set(YEAR_RE.findall(kept))
+    return cut_only.isdisjoint(YEAR_RE.findall(f"{entry.issue_date} {entry.expiration_date}"))
+
+
+def _withhold_dea_lines(raw: MutableMapping[str, Any],
+                        entry: LicensureEntry) -> tuple[LicensureEntry, bool]:
+    """Cut the DEA-headed lines out of a licence entry fused with them.
+
+    Returns the entry less those lines and whether one of them held a value
+    (a digit) to withhold; the entry untouched and False when nothing is cut.
+    `raw['text']` loses the same lines, as for every withheld DEA record (see
+    `_resolve_licensure`). Every doubtful case cuts nothing, which leaves the
+    entry to `_is_dea_record` and withholds it whole. Lines are cut only when:
+
+    - the entry's first line is not one of them: an entry headed by the DEA
+      label is a DEA record, and the lines after it are its own (UHBORP 72:
+      the agency's name and dates, then its department);
+    - stage 4 read a licence number, not DEA-like, that is on a line that
+      stays, and no date field reads a year only a cut line holds
+      (`_dates_are_on`), so the fields are the licence's and not the
+      registration's;
+    - what stays is free of DEA (`_is_free_of_dea`): a DEA label whose value
+      sits on a line of its own (a table row's cells) is not separable.
+    """
+    lines = _entry_lines(entry.original_text)
+    kept = [(sep, line) for sep, line in lines if not _DEA_LINE_RE.search(line)]
+    if len(kept) == len(lines) or not kept or kept[0] != lines[0]:
+        return entry, False
+    rest = ''.join(sep + line for sep, line in kept)
+    cut = ' '.join(line for _sep, line in lines if _DEA_LINE_RE.search(line))
+    if (not entry.number or entry.number not in rest
+            or not _is_free_of_dea(rest, entry.number)
+            or not _dates_are_on(entry, rest, cut)
+            or any(_DEA_LIKE_SHAPE_RE.match(token)
+                   for token in _NUMBER_SEPARATOR_RE.split(entry.number))):
+        return entry, False
+    raw['text'] = rest
+    return replace(entry, original_text=rest), bool(_DIGIT_RE.search(cut))
+
+
+def _npi_named_numbers(text: str) -> list[str]:
+    """The digit runs of `text` that an NPI label names (`_NPI_NAMES_NEXT_RE`)."""
+    return [run.group() for run in _DIGIT_RUN_RE.finditer(text)
+            if _NPI_NAMES_NEXT_RE.search(text[:run.start()])]
+
+
+def _number_cell_is_the_npi(entry: LicensureEntry) -> bool:
+    """Whether the number cell of an entry classified NPI is the NPI, the
+    only number that may fill the NPI slot and be receipted as placed there.
+
+    It is when something names it: stage 4's `license_type`, an NPI label
+    fused into the cell ("NPI1000000004"), or the NPI label of its own line
+    of the text (`_NPI_NAMES_NEXT_RE`; for a cell stage 4 did not copy from
+    the text as written, the label that heads a one-line entry). A mistyped
+    NPI on its own labelled line is the NPI all the same. A cell nothing
+    names is the NPI only when its digits pass the NPI check digit and the
+    label names no other NPI-shaped number: a licence number beside an
+    "NPI number:" line never is, ten digits long or not.
+    """
+    number, text = entry.number, entry.original_text
+    if _NPI_LABEL_RE.search(entry.license_type) or _NPI_HEADED_RE.search(number):
+        return True
+    at = text.find(number)
+    if at < 0:
+        if not _ENTRY_LINE_SEPARATOR_RE.search(text) and _NPI_HEADED_RE.search(text):
+            return True
+    elif _NPI_NAMES_NEXT_RE.search(text[:at]):
+        return True
+    if any(_NPI_SHAPE_RE.match(run) for run in _npi_named_numbers(text)):
+        return False
+    return _passes_npi_check_digit(_NON_DIGIT_RE.sub('', number))
+
+
+def _carried_npi(entry: LicensureEntry, kind: str) -> tuple[str, str]:
+    """(kind, NPI carried in the text) for a classified entry.
+
+    An entry classified NPI whose number cell is not the NPI
+    (`_number_cell_is_the_npi`) is the kind it is without the label, never
+    NPI, and carries the one valid NPI of the rest of its text, '' when
+    there is none (`_sole_npi_token`). Every other entry keeps its kind and
+    carries none.
+    """
+    if kind != KIND_NPI or not entry.number or _number_cell_is_the_npi(entry):
+        return kind, ''
+    kind = _classify_without_npi_label(entry.state, entry.number, entry.original_text)
+    return (KIND_LICENSE if kind == KIND_NPI else kind,
+            _sole_npi_token(entry.original_text.replace(entry.number, ' ')))
+
+
+def _states_an_npi(entry: LicensureEntry, kind: str) -> bool:
+    """Whether the entry states an NPI number, so the NPI cell owes it one.
+
+    An NPI entry does by its number cell, or an NPI-shaped number in its
+    text. Any other entry does when the rest of its text carries the NPI
+    label and an NPI-shaped number, or a run of digits the label names
+    (`_MIN_STATED_NPI_DIGITS`); "NPI on file" states none.
+    """
+    if kind == KIND_NPI and entry.number:
+        return True
+    rest = (entry.original_text.replace(entry.number, ' ') if entry.number
+            else entry.original_text)
+    if not _NPI_LABEL_RE.search(rest):
+        return False
+    return _has_npi_shaped_token(rest) or any(
+        len(run) >= _MIN_STATED_NPI_DIGITS for run in _npi_named_numbers(rest))
+
+
+def _npi_not_claimed(stated: Sequence[Mapping[str, Any]],
+                     shown: Sequence[Mapping[str, Any]]) -> tuple[Mapping[str, Any], ...]:
+    """The entries of `stated` (each states an NPI number) that are none of
+    `shown`, the entries whose number the NPI slot shows; by identity."""
+    shown_ids = {id(raw) for raw in shown}
+    return tuple(raw for raw in stated if id(raw) not in shown_ids)
+
+
+#: The render-warnings check of an NPI number an entry states and the NPI
+#: cell does not show.
+NPI_NOT_CLAIMED_CHECK = 'licensure_npi_not_claimed'
+
+
+def npi_not_claimed_warning(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """The WARN render-warnings record for one entry of
+    `LicensureResult.npi_not_claimed`: the element index only, never the
+    entry's text or the number."""
+    element_idx = raw.get('element_idx_start', '?')
+    return {
+        'check': NPI_NOT_CLAIMED_CHECK,
+        'code': LICENCE_CODE,
+        'section': 'licensure',
+        'message': (f"{LICENCE_CODE}: entry at element {element_idx} states an NPI number "
+                    f"that the NPI cell does not show"),
+        'evidence': [f"element_idx_start={element_idx}"],
+        'severity': 'WARN',
+    }
 
 
 # The answer cell of a form question nobody answered: the template's own
@@ -819,7 +1045,9 @@ def _resolve_licensure(
     dea_withheld = False
     licenses: list[LicenseRecord] = []
     no_row: list[Mapping[str, Any]] = []
-    text_npis: list[tuple[str, Mapping[str, Any]]] = []
+    text_npis: list[_TextNpi] = []
+    npi_stated: list[Mapping[str, Any]] = []
+    npi_shown: list[Mapping[str, Any]] = []  # entries whose number cell the slot shows
     under_expiry_header = _rows_under_expiry_header(entries)
 
     for raw in sort_entries_reverse_chronological(entries):
@@ -831,10 +1059,18 @@ def _resolve_licensure(
         if id(raw) in under_expiry_header:
             entry = replace(entry, expiry_by_column_header=True)
 
-        # NPI/DEA vs state licence: label first, shape as tiebreak (#573)
-        kind = _classify_licensure_entry(entry.state, entry.number,
-                                         entry.license_type,
-                                         entry.original_text)
+        # A DEA line fused into a licence entry is withheld on its own (VXTRLC)
+        entry, dea_line_cut = _withhold_dea_lines(raw, entry)
+        dea_withheld = dea_withheld or dea_line_cut
+
+        # NPI/DEA vs state licence: label first, shape as tiebreak (#573);
+        # only a number cell that is the NPI makes the entry one (VXTRLC).
+        kind, carried_npi = _carried_npi(entry, _classify_licensure_entry(
+            entry.state, entry.number, entry.license_type, entry.original_text))
+        if _states_an_npi(entry, kind):
+            npi_stated.append(raw)
+        if carried_npi:
+            text_npis.append(_TextNpi(carried_npi, raw, carried=True))
         if kind == KIND_DEA:
             dea_withheld = True
             raw['text'] = _strip_dea_lines(entry.original_text)
@@ -852,7 +1088,7 @@ def _resolve_licensure(
         if kind == KIND_NPI:
             text_npi = '' if entry.number else _sole_npi_token(entry.original_text)
             if text_npi:
-                text_npis.append((text_npi, raw))  # claimed after the loop
+                text_npis.append(_TextNpi(text_npi, raw))  # claimed after the loop
                 continue
             npi_number = _claim_identifier_slot(
                 'NPI', npi_number, entry.number, entry.original_text)
@@ -860,8 +1096,10 @@ def _resolve_licensure(
             # number anywhere ("NPI number: N/A") has nothing to show. A
             # second, different NPI, or a number the slot never got, is
             # dropped: no receipt, so the ledger reports it lost.
-            if (entry.number and npi_number == entry.number) or not _has_npi_shaped_token(
-                    entry.original_text):
+            if entry.number and npi_number == entry.number:
+                npi_shown.append(raw)
+                no_row.append(raw)
+            elif not entry.number and not _has_npi_shaped_token(entry.original_text):
                 no_row.append(raw)
             continue
 
@@ -870,11 +1108,13 @@ def _resolve_licensure(
             licenses.append(replace(record, source=raw))
 
     npi_number = _claim_text_npis(npi_number, text_npis, no_row)
+    npi_shown.extend(text_npi.raw for text_npi in text_npis if text_npi.token == npi_number)
     return LicensureResult(
         licenses=tuple(licenses),
         identifiers=IdentifierSet(dea=None, npi=npi_number),
         dea_withheld=dea_withheld,
         no_row=tuple(no_row),
+        npi_not_claimed=_npi_not_claimed(npi_stated, npi_shown),
     )
 
 
@@ -1105,6 +1345,8 @@ class LicensureSection:
                 self.stats['entries_inserted'] += 1
         for raw in result.no_row:
             self._row_receipts.set_aside(raw)
+        self._section_failures.extend(
+            npi_not_claimed_warning(raw) for raw in result.npi_not_claimed)
 
         # #821: a DEA number is withheld with notice, never written --
         # `result.identifiers.dea` is already None (`_resolve_licensure`

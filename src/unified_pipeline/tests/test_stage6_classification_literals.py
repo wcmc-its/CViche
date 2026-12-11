@@ -188,13 +188,14 @@ def test_unstructured_npi_labelled_entry_stays_out_of_fallback():
 
 def test_shape_tiebreak_applies_only_without_a_state():
     """Unlabelled, state-less entries still classify by shape -- the
-    DEA-shaped one is still withheld (#821), the NPI-shaped one renders."""
+    DEA-shaped one is still withheld (#821), the NPI-shaped one renders
+    (one that passes the NPI check digit: VXTRLC)."""
     rows, dea, npi = _render_licensure([
-        _f1("1234567890", number="1234567890"),
+        _f1("1000000004", number="1000000004"),
         _f1("AB1234567", number="AB1234567"),
     ])
     assert rows == []
-    assert npi == "1234567890"
+    assert npi == "1000000004"
     assert dea == ""
 
 
