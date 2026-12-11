@@ -48,6 +48,7 @@ import sys
 from pathlib import Path
 
 import docx
+import pytest
 
 _SRC = Path(__file__).resolve().parents[2]
 if str(_SRC) not in sys.path:
@@ -132,6 +133,41 @@ def test_narrative_with_no_identifier_still_rejected():
     entry = {"text": "Sponsored by: Microvention.\tFunding: $492,560",
              "taxonomy_code": "M2A", "extracted_fields": fields}
     assert _generator()._create_grant_table(fields, "M2A", entry) is None
+
+
+# --- #2068: a funder and the application's own status is a record ---------------
+
+def test_funder_with_a_stated_status_is_tabled_under_its_own_heading():
+    # Synthetic, the VXTRLC 180 shape: a pending application has no title,
+    # role or dates yet. Declined, it went to the Appendix and Pending Funding
+    # printed "N/A" above it.
+    fields = {"title": None, "agency": "Larchmont Trust", "status": "LOI submitted",
+              "total_funding_requested": None, "submission_date": None}
+    entry = {"text": "Pending Funding:\tLOI submitted to Larchmont Trust",
+             "taxonomy_code": "M2C", "extracted_fields": fields}
+    gen = _generator()
+    table = gen._create_grant_table(fields, "M2C", entry)
+    assert table is not None
+    cells = _cells(table)
+    assert (cells["Award Source:"], cells["Status:"]) == ("Larchmont Trust", "LOI submitted")
+    assert gen._declined_grant_entries == []
+
+
+@pytest.mark.parametrize("status", [None, "", "None", "N/A", "PENDING - none"])
+def test_funder_alone_or_under_an_empty_section_label_still_rejected(status):
+    # "Funding: <agency>" is a header (#839), and a status that only labels
+    # an empty section is no status of this grant.
+    fields = {"agency": "Larchmont Trust", "status": status}
+    entry = {"text": "Funding: Larchmont Trust", "taxonomy_code": "M2C", "extracted_fields": fields}
+    gen = _generator()
+    assert gen._create_grant_table(fields, "M2C", entry) is None
+    assert gen._declined_grant_entries == [entry]
+
+
+def test_status_alone_with_no_funder_still_rejected():
+    fields = {"status": "under review"}
+    entry = {"text": "under review", "taxonomy_code": "M2C", "extracted_fields": fields}
+    assert _generator()._create_grant_table(fields, "M2C", entry) is None
 
 
 # --- #659: an explicit-None extracted_fields no longer raises -------------------

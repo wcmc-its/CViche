@@ -1964,8 +1964,8 @@ def _optional_grant_rows(
     submitted = format_date_for_section(fields.get('submission_date') or '', 'M2C')
     if submitted:
         rows.append((SUBMISSION_DATE_LABEL, submitted))
-    status = str(fields.get('status') or '').strip()
-    if status and not grant_status_is_empty_section_label(status):
+    status = stated_status(fields)
+    if status:
         rows.append((STATUS_LABEL, status))
     goals = fields.get('major_goals') or fields.get('description') or fields.get('narrative') or ''
     shows_goals = len(goals.strip()) > _SUBSTANTIVE_TEXT_MIN_CHARS and goals.strip().lower() != title_text
@@ -2057,6 +2057,21 @@ def _format_grant_costs(
     if total_formatted and total_formatted != annual_formatted:
         rows.append((_total_amount_label(code), total_formatted))
     return rows
+
+
+def stated_status(fields: GrantFields) -> str:
+    """The status a grant states of itself ("LOI submitted", "under review"),
+    or '' when it states none or its status only labels an empty section
+    ("None", "PENDING - none": `grant_status_is_empty_section_label`).
+
+    Beside a funder it makes the record one `_create_grant_table` tables
+    rather than declines as too sparse: a pending application often has no
+    title, role or dates yet, and declined, it left its own heading for the
+    Appendix while that heading printed "N/A" (VXTRLC 180, #2068). A funder
+    alone stays declined: "Funding: <agency>" is a header, and says nothing
+    of an award."""
+    status = str(fields.get('status') or '').strip()
+    return '' if grant_status_is_empty_section_label(status) else status
 
 
 def _total_amount_label(code: str) -> str:
@@ -2333,7 +2348,7 @@ class ResearchSupportSection:
 
         has_title = bool(title and len(title.strip()) > 10)
         # For clinical trials: if we have a title and a date, that's substantive enough
-        has_substantive_info = bool((agency and (role or start_date or end_date)) or (title and start_date))
+        has_substantive_info = bool((agency and (role or start_date or end_date or stated_status(fields))) or (title and start_date))
         # A grant identified only by its number is still identifiable now that #478/#479
         # render grant_number in Award Source (see below) -- but require a second
         # corroborating field (agency, dates, role, or effort) so a bare fragment with
