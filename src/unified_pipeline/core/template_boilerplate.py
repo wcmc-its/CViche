@@ -28,10 +28,12 @@ A new rule picks the policy of the family it belongs to.
 """
 
 import difflib
+import itertools
 import json
 import logging
 import re
 from pathlib import Path
+from typing import NamedTuple
 
 from unified_pipeline.log_redaction import redacted_error_label
 
@@ -390,6 +392,84 @@ def is_template_label_line(text: str) -> bool:
     pieces = [p for p in (_normalize(x) for x in _LABEL_PIECE_SPLIT_RE.split(text or ""))
               if p]
     return bool(pieces) and all(p in _INSTRUCTION_SET or p in _PROTECTED for p in pieces)
+
+
+# A template label its source wrapped (#2068). A CV filled in on the template
+# and saved as a PDF keeps the label column's line breaks, so a long label
+# comes through as two lines with the answer beside the first:
+#     "Award Source: (funding agency, federal,<tab><answer>"
+#     "foundation, industry; type of grant)*"
+# Read line by line, the first is a label nobody knows with an answer fused
+# to it and the second is a fragment. Stage 4 read the pair as an unfilled
+# field and left the funder null; stage 6 wrote the first line under the grant
+# as source prose (VXTRLC 135, 149). The label's own words say where it ends:
+# the second line is the label's tail and nothing else, the first opens with
+# the rest of it, and what follows on the first line is the answer.
+_LABEL_WORD_RE = re.compile(r"[^\W_]+")
+# The words a wrapped label must keep on its first line. With one, "Name" over
+# "of Principal Investigator" would make an answer of whatever follows "Name".
+_WRAPPED_LABEL_MIN_HEAD_WORDS = 2
+# What may sit between a label's last word on the line and the answer, a
+# table row's cell separator included ("Award Source: | <answer>" over
+# "(funding agency, type of grant)"). Cut from the answer's front only: its
+# own closing "." or ")" is the CV's.
+_LABEL_ANSWER_SEPARATORS = " \t|:;,.*)-\u2013\u2014"
+
+
+class WrappedLabel(NamedTuple):
+    """A known template label wrapped over two source lines."""
+
+    label: str   # the label, as `_normalize` writes it
+    answer: str  # what follows the label's opening words on the first line; '' for none
+
+
+def _label_words(text: str) -> tuple[str, ...]:
+    return tuple(_LABEL_WORD_RE.findall(text.lower()))
+
+
+# Only a DISTINCTIVE label (>= _MIN_EXACT_LEN, never a protected heading) is
+# read as wrapped, the floor `is_template_instruction` drops by exact match
+# at. Longest first, so the label that claims the most of the first line wins.
+_WRAPPABLE_LABELS: tuple[tuple[tuple[str, ...], str], ...] = tuple(sorted(
+    ((_label_words(known), known) for known in _INSTRUCTION_SET - _PROTECTED
+     if len(known) >= _MIN_EXACT_LEN),
+    key=lambda label: (-len(label[0]), label[1])))
+
+
+def wrapped_template_label(first: str, second: str) -> WrappedLabel | None:
+    """The known template label that *first* opens and *second* finishes, with
+    the answer written after its opening words on *first*; None when the two
+    lines are not one.
+
+    PRECISION-BIASED like the rest of this module. *second* must be the
+    label's closing words and nothing else, *first* must open with every
+    other word of it (at least `_WRAPPED_LABEL_MIN_HEAD_WORDS`), and the label
+    must be a distinctive one (`_WRAPPABLE_LABELS`). Words are compared, not
+    punctuation: template revisions differ by a dash or a comma ("funding
+    agency - federal" / "funding agency, federal").
+    """
+    tail = _label_words(second or "")
+    spans = list(_LABEL_WORD_RE.finditer((first or "").lower()))
+    opening = tuple(match.group() for match in spans)
+    if not tail or not opening:
+        return None
+    for words, label in _WRAPPABLE_LABELS:
+        head_count = len(words) - len(tail)
+        if (head_count < _WRAPPED_LABEL_MIN_HEAD_WORDS or words[head_count:] != tail
+                or opening[:head_count] != words[:head_count]):
+            continue
+        answer = first[spans[head_count - 1].end():].lstrip(_LABEL_ANSWER_SEPARATORS).rstrip()
+        return WrappedLabel(label, answer)
+    return None
+
+
+def wrapped_template_labels(text: str) -> list[WrappedLabel]:
+    """Each wrapped template label among the consecutive lines of *text*
+    (`wrapped_template_label`), in order. Lines are the tab- or
+    newline-separated parts stage 2 joins an entry's source lines with."""
+    lines = [line for line in re.split(r"[\t\n]", text or "") if line.strip()]
+    found = (wrapped_template_label(first, second) for first, second in itertools.pairwise(lines))
+    return [label for label in found if label is not None]
 
 
 # Instruction scaffolding of a template that is NOT the tracked WCM one (#530).

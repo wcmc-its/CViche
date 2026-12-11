@@ -119,6 +119,47 @@ def test_a_fragment_mostly_holding_field_values_is_the_record_not_prose():
     assert sp.unrendered_prose(entry, "M2B", _haystack("Unrelated rendered line")) == [PROSE]
 
 
+_WRAPPED_AWARD_SOURCE = ("Award Source: (funding agency, federal, Larchmont Trust\t"
+                         "foundation, industry; type of grant)*\tProject title: Glade Study")
+
+
+def test_a_wrapped_template_label_is_not_offered_once_its_answer_is_shown():
+    # #2068 (VXTRLC 149): the label column's line break left "<label's first
+    # line> <funder>" as a line of its own, which the grant table, printing
+    # the funder under "Award Source:", does not hold.
+    entry = _entry(_WRAPPED_AWARD_SOURCE, code="M2A", agency="Larchmont Trust", title="Glade Study")
+    shown = _haystack("Award Source: | Larchmont Trust", "Project title: | Glade Study")
+    assert sp.unrendered_prose(entry, "M2A", shown) == []
+
+
+def test_a_wrapped_template_label_whose_answer_is_not_shown_is_still_offered():
+    # VXTRLC 135: stage 4 stored no funder, so the offered line is the one
+    # place the answer prints.
+    entry = _entry(_WRAPPED_AWARD_SOURCE, code="M2A", agency=None, title="Glade Study")
+    blank = _haystack("Award Source: |", "Project title: | Glade Study")
+    assert sp.unrendered_prose(entry, "M2A", blank) == [
+        "Award Source: (funding agency, federal, Larchmont Trust"]
+
+
+def test_a_known_phrase_broken_over_two_lines_with_no_answer_is_left_in_place():
+    # KEHRLI: the phrase list holds an institution's name, and a line broken
+    # inside it reads as a wrapped label with no answer. Its lines stay, so
+    # the paragraph they belong to refolds as it did.
+    text = "\t".join(["I taught the anatomy laboratory course for the students of",
+                      "Weill Cornell Medical", "College",
+                      "and wrote the laboratory manual they still use."])
+    assert sp.prose_fragments(text, _haystack("Unrelated rendered line")) == [
+        "I taught the anatomy laboratory course for the students of Weill Cornell Medical",
+        "College and wrote the laboratory manual they still use."]
+
+
+def test_prose_after_a_wrapped_template_label_is_still_offered():
+    entry = _entry(f"{_WRAPPED_AWARD_SOURCE}\t{PROSE}", code="M2A", agency="Larchmont Trust",
+                   title="Glade Study")
+    shown = _haystack("Award Source: | Larchmont Trust", "Project title: | Glade Study")
+    assert sp.unrendered_prose(entry, "M2A", shown) == [PROSE]
+
+
 def test_prose_stage_4_put_in_a_field_no_renderer_reads_is_still_offered():
     # `duties` is no D1 rendered field (`_RENDERED_FIELDS`), so holding the
     # prose there does not make it the record: it reaches the page nowhere.

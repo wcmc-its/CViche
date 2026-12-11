@@ -124,6 +124,7 @@ from docx.text.paragraph import Paragraph
 from unified_pipeline.core.template_boilerplate import (
     is_source_boilerplate,
     is_template_instruction,
+    wrapped_template_label,
 )
 
 from .dedup import _is_sibling_of
@@ -1077,12 +1078,43 @@ def _split_fragments(text: str) -> list[str]:
     return [' '.join(part.split()) for part in parts if part.strip()]
 
 
-def prose_fragments(text: str) -> list[str]:
+def _without_answered_label_wraps(lines: list[str], haystack: _Haystack) -> list[str]:
+    """`lines` without each template label the source wrapped over two of
+    them (`wrapped_template_label`) whose answer the document shows. The
+    first of the two reads "<label's opening words> <answer>", which no line
+    of the document does: the grant table prints the answer under its own
+    shorter label, so the line was offered whole, the template's words and
+    the funder again, as the CV's prose (VXTRLC 149, #2068). An answer the
+    document does not show (read without spacing or case, `_squash`) keeps
+    both lines: offered, they are then the one place it prints (VXTRLC 135,
+    where stage 4 stored no funder). So does a pair with no answer: nothing
+    of the CV's is repeated, and the known phrases hold more than labels (an
+    institution's name broken over two lines reads as one, KEHRLI)."""
+    kept: list[str] = []
+    is_label_tail = False
+    for first, second in itertools.zip_longest(lines, lines[1:], fillvalue=''):
+        if is_label_tail:
+            is_label_tail = False
+            continue
+        wrapped = wrapped_template_label(first, second)
+        is_label_tail = (wrapped is not None and bool(wrapped.answer)
+                         and _squash(wrapped.answer) in haystack.text)
+        if not is_label_tail:
+            kept.append(first)
+    return kept
+
+
+def prose_fragments(text: str, haystack: _Haystack | None = None) -> list[str]:
     """The entry text's fragments long enough to be prose, after joining a
     paragraph its source broke at printed lines back into one
     (`_refold_shattered`). Template instructions and source boilerplate are
-    never offered."""
-    return [fragment for fragment in _refold_shattered(_split_fragments(text))
+    never offered, and with `haystack`, neither is a template label the
+    source wrapped over two lines once the document shows its answer
+    (`_without_answered_label_wraps`)."""
+    lines = _split_fragments(text)
+    if haystack is not None:
+        lines = _without_answered_label_wraps(lines, haystack)
+    return [fragment for fragment in _refold_shattered(lines)
             if len(_tokens(fragment)) >= SUBPOINT_MIN_TOKENS
             and not _RECORD_DATE_PREFIX_RE.match(fragment)
             and not _LINK_OR_CONTACT_RE.search(fragment)
@@ -1451,7 +1483,8 @@ def unrendered_prose(entry: Mapping, code: str, haystack: _Haystack,
     value_tokens = _value_tokens(entry, code)
     publication = code in PUBLICATION_SUBPOINT_CODES
     authors = _author_name_parts(entry) if publication else []
-    fragments = [fragment for fragment in prose_fragments(entry.get('text') or '' if text is None else text)
+    fragments = [fragment for fragment
+                 in prose_fragments(entry.get('text') or '' if text is None else text, haystack)
                  if not _restates_row(fragment, code, value_tokens)
                  and not (publication and _is_bibliography_matter(fragment, authors))
                  and _record_rendered(fragment, haystack.text, haystack.line_tokens,

@@ -1860,6 +1860,28 @@ def test_the_driver_holds_stored_dates_to_the_source_line(monkeypatch):
     assert (course["start_date"], course["end_date"]) == ("2011", None)
 
 
+def test_the_driver_fills_a_blank_funder_from_its_wrapped_template_label(monkeypatch):
+    # #2068: `extract_fields_from_mapped_entries` runs `template_answers`'
+    # pass over the extracted entries (VXTRLC 135: the model read a label
+    # wrapped over two lines as a field nobody filled in).
+    _stub_owner(monkeypatch)
+
+    def extracted(entries, batch_idx, total, cv_owner_name, cancel_check=None):
+        return _batch_result([dict(e, extracted_fields={"title": "Glade Study", "agency": None})
+                              for e in entries])
+
+    monkeypatch.setattr(extraction, "extract_fields_batch", extracted)
+    mapped = [{"text": "Award Source: (funding agency, federal, Larchmont Trust\t"
+                       "foundation, industry; type of grant)*\tProject title: Glade Study",
+               "taxonomy_code": "M2A", "element_idx_start": 0}]
+
+    out = extraction.extract_fields_from_mapped_entries(mapped, batch_size=1, workers=1)
+
+    (grant,) = out["entries"]
+    assert grant["extracted_fields"]["agency"] == "Larchmont Trust"
+    assert sorted(grant["reformatted_fields"]) == ["agency"]
+
+
 def _last_dates(out: dict) -> tuple:
     last = out["extracted_fields"][STAGE4_RECORDS_KEY][-1]
     return last.get("start_date"), last.get("end_date")

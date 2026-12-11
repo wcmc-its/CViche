@@ -85,6 +85,7 @@ from unified_pipeline.stage4.source_dates import (
     close_unsupported_open_ends,
     date_completion_column_rows,
 )
+from unified_pipeline.stage4.template_answers import fill_wrapped_label_answers
 from unified_pipeline.stage4.year_groups import date_group_year_twins, date_year_group_members
 
 logger = logging.getLogger(__name__)
@@ -1753,6 +1754,7 @@ def extract_fields_from_mapped_entries(
     all_entries = date_group_year_twins(all_entries)  # 3b's group year (#1435)
     all_entries = date_completion_column_rows(all_entries, STAGE4_RECORDS_KEY)  # #1342
     all_entries = close_unsupported_open_ends(all_entries, STAGE4_RECORDS_KEY)  # #1342
+    all_entries = fill_wrapped_label_answers(all_entries, STAGE4_RECORDS_KEY)  # #2068
 
     # Fallback: Add target_name via regex matching if LLM didn't extract it
     cv_owner_last_name = cv_owner_name.get('last_name', '')
