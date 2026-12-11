@@ -23,6 +23,7 @@ if str(_SRC) not in sys.path:
 
 from unified_pipeline.core.template_boilerplate import (  # noqa: E402
     filter_template_instructions,
+    holds_words,
     is_foreign_template_instruction,
     is_near_template_instruction,
     is_template_instruction,
@@ -668,6 +669,10 @@ def test_a_wrapped_template_label_is_read_with_its_answer(first, second, label, 
     # A short label is never read as wrapped: "Current Research Funding" is
     # under the floor, and these are two lines of the CV's own.
     ("Current Research projects, 2031", "Funding"),
+    # A protected heading is never read as wrapped, however long: this is
+    # the CV's own section heading on two lines, and nothing is its answer.
+    ("Postdoctoral Training (include Glade Hospital", "residency/fellowships)"),
+    ("Peer-reviewed research Glade Study, 2031", "articles"),
     # One opening word is not enough to call what follows it an answer.
     ("Name Rowan Example", "of Principal Investigator:"),
     ("", "foundation, industry; type of grant)*"),
@@ -685,3 +690,33 @@ def test_wrapped_labels_are_found_among_an_entry_s_tab_joined_lines():
             for found in wrapped_template_labels(text)] == [
         ("award source", "Larchmont Trust"), ("non-financial support", "")]
     assert wrapped_template_labels("Larchmont Trust\tGlade Study, 2031-2034") == []
+
+
+def test_of_two_labels_one_line_pair_fits_the_longer_is_read(monkeypatch):
+    # Two revisions of one label, the shorter's opening words the start of
+    # the longer's (16 such pairs in the tracked phrase list). Read as the
+    # shorter, the rest of the longer label would be the "answer".
+    import unified_pipeline.core.template_boilerplate as tb
+    shorter = "award source (type of grant awarded)"
+    longer = "award source funding agency (type of grant awarded)"
+    lines = ("Award Source funding agency: Larchmont Trust", "(type of grant awarded)")
+    for known in ([shorter, longer], [longer, shorter]):
+        monkeypatch.setattr(tb, "_WRAPPABLE_LABELS", tb._wrappable_labels(known))
+        assert wrapped_template_label(*lines) == (longer, "Larchmont Trust")
+
+
+@pytest.mark.parametrize("text, wanted, held", [
+    ("Larchmont Trust (R01 ZZ000000)", "r01-zz000000", True),    # words, not punctuation or case
+    ("The Larchmont Trust, New York", "Larchmont Trust", True),
+    ("Larchmont Trust", "Larchmont Trust", True),
+    ("Larchmont Hospital Fund", "PI", False),                    # letters inside a word
+    ("Larchmont Trust 20315", "2031", False),                    # digits inside a number
+    ("Trust for Larchmont", "Larchmont Trust", False),           # in order
+    ("Larchmont Family Trust", "Larchmont Trust", False),        # unbroken
+    ("Larchmont", "Larchmont Trust", False),
+    ("Larchmont Trust", "", False),
+    ("", "Larchmont Trust", False),
+    ("Larchmont Trust", " - ", False),                           # no word to hold
+])
+def test_holds_words_compares_whole_words_in_an_unbroken_run(text, wanted, held):
+    assert holds_words(text, wanted) is held

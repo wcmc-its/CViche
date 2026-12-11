@@ -60,10 +60,8 @@ def test_the_codes_are_the_three_research_support_buckets():
     {"text": f"Award Source: (funding agency, federal,\t{_LABEL_TAIL}\t{_REST}",   # no answer written
      "taxonomy_code": "M2A", "extracted_fields": {"agency": None}},
     # PBHFSI 206's shape: a table row whose label cell breaks, and the model
-    # filed the answer as the grant number, whole or as part of it.
+    # filed the answer as the grant number.
     {"text": "Award Source: | R01 ZZ000000\n(funding agency, type of grant)\nProject title: | Glade Study",
-     "taxonomy_code": "M2B", "extracted_fields": {"agency": None, "grant_number": "R01 ZZ000000"}},
-    {"text": "Award Source: | Larchmont R01 ZZ000000\n(funding agency, type of grant)",
      "taxonomy_code": "M2B", "extracted_fields": {"agency": None, "grant_number": "R01 ZZ000000"}},
     # More than one cell beside the label: which answers it cannot be told.
     {"text": "Award Source: | Larchmont Trust | Fernbank Foundation\n(funding agency, type of grant)",
@@ -75,6 +73,37 @@ def test_the_codes_are_the_three_research_support_buckets():
 ])
 def test_entries_the_pass_leaves_exactly_as_they_were(entry):
     assert _filled(entry) is entry
+
+
+@pytest.mark.parametrize("funder, fields", [
+    # The answer holds the grant number beside other words, ...
+    ("Larchmont R01 ZZ000000", {"grant_number": "R01 ZZ000000"}),
+    ("Larchmont NCT00000000", {"nct_number": "NCT00000000"}),
+    # ... is part of the number the model stored, ...
+    ("R01 ZZ000000", {"grant_number": "5 R01 ZZ000000-03"}),
+    # ... or holds the whole title.
+    ("Larchmont Trust: Glade Study", {}),
+])
+def test_an_answer_the_model_filed_under_another_field_of_the_table_fills_nothing(funder, fields):
+    entry = _grant(funder=funder, **fields)
+    assert _filled(entry) is entry
+
+
+@pytest.mark.parametrize("funder, fields", [
+    # Round 2: compared as characters over every stored value, each of these
+    # refused the fill and the grant rendered with no funder at all.
+    ("Larchmont Hospital Fund", {"pi_role": "PI"}),               # "pi" in "hospital"
+    ("Spirit of Larchmont Fund", {"pi_role": "PI", "status": "Fund"}),
+    ("Larchmont Trust 2031", {"start_date": "2031", "end_date": "2034"}),
+    ("Larchmont Trust", {"pi_name": "Larchmont", "notes": "Trust"}),
+    # Letters of a number are not the number, either way round.
+    ("Larchmont R010 Fund", {"grant_number": "R01"}),
+    ("Arch Fund", {"grant_number": "Larch Fund 7"}),
+    # A funder the title also names is still the funder.
+    ("Glade", {}),
+])
+def test_a_short_or_unrelated_stored_value_does_not_stop_the_fill(funder, fields):
+    assert _filled(_grant(funder=funder, **fields))["extracted_fields"]["agency"] == funder
 
 
 def test_two_wrapped_award_source_labels_in_one_entry_fill_nothing():

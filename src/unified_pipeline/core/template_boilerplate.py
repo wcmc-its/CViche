@@ -32,6 +32,7 @@ import itertools
 import json
 import logging
 import re
+from collections.abc import Iterable
 from pathlib import Path
 from typing import NamedTuple
 
@@ -427,13 +428,39 @@ def _label_words(text: str) -> tuple[str, ...]:
     return tuple(_LABEL_WORD_RE.findall(text.lower()))
 
 
-# Only a DISTINCTIVE label (>= _MIN_EXACT_LEN, never a protected heading) is
-# read as wrapped, the floor `is_template_instruction` drops by exact match
-# at. Longest first, so the label that claims the most of the first line wins.
-_WRAPPABLE_LABELS: tuple[tuple[tuple[str, ...], str], ...] = tuple(sorted(
-    ((_label_words(known), known) for known in _INSTRUCTION_SET - _PROTECTED
-     if len(known) >= _MIN_EXACT_LEN),
-    key=lambda label: (-len(label[0]), label[1])))
+def holds_words(text: str, wanted: str) -> bool:
+    """Whether *text* holds the words of *wanted*, in order and unbroken.
+
+    Words, not characters: "PI" is not in "Hospital", nor a year in a longer
+    number, which a substring test of two stored values says they are (the
+    VXTRLC round-2 regression: a role of "PI" read as held by any funder
+    spelled with those letters). Case and punctuation are not compared. An
+    empty *wanted* is held by nothing.
+    """
+    held, run = _label_words(text or ""), _label_words(wanted or "")
+    return bool(run) and any(held[start:start + len(run)] == run
+                             for start in range(len(held) - len(run) + 1))
+
+
+def _wrappable_labels(known: Iterable[str]) -> tuple[tuple[tuple[str, ...], str], ...]:
+    """The labels of *known* that may be read as wrapped, each with its words.
+
+    Only a DISTINCTIVE label (>= _MIN_EXACT_LEN) is, the floor
+    `is_template_instruction` drops by exact match at. Longest first, so of
+    two labels that both open the first line and share the second ("Award
+    Source (type of grant)" inside a longer revision of itself) the one that
+    claims the most of the first line wins, and the other's extra label
+    words are not read as the answer.
+    """
+    return tuple(sorted(
+        ((_label_words(label), label) for label in known if len(label) >= _MIN_EXACT_LEN),
+        key=lambda label: (-len(label[0]), label[1])))
+
+
+# Never a protected heading: "Postdoctoral Training (include
+# residency/fellowships)" over two lines is a section heading the CV kept,
+# and what follows its opening words is not an answer.
+_WRAPPABLE_LABELS = _wrappable_labels(_INSTRUCTION_SET - _PROTECTED)
 
 
 def wrapped_template_label(first: str, second: str) -> WrappedLabel | None:

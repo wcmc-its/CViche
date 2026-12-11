@@ -16,11 +16,12 @@ the field the label asks for, when stage 4 left that field blank.
 
 Only the labels `WRAPPED_LABEL_FIELDS` names, under the codes it names them
 for. A stored value is never replaced: the pass fills a blank and nothing
-else, and not with an answer the record already holds under another field.
-A table row whose label cell breaks the same way ("Award Source: | <grant
-number>" over "(funding agency, type of grant)") reads as a wrapped label
-too, and there the model had stored the answer as the grant number, which
-the Award Source cell prints already (PBHFSI 206).
+else, and not with an answer the model filed under another field of the
+grant's table (`_filed_under_another_field`). A table row whose label cell
+breaks the same way ("Award Source: | <grant number>" over "(funding agency,
+type of grant)") reads as a wrapped label too, and there the model had
+stored the answer as the grant number, which the Award Source cell prints
+already (PBHFSI 206).
 
 Pure and offline: no LLM, no I/O. Imports nothing from the other stage-4
 modules (the multi-record key comes in as an argument), and never mutates
@@ -31,6 +32,7 @@ from typing import Any
 
 from unified_pipeline.core.template_boilerplate import (
     WrappedLabel,
+    holds_words,
     is_unanswered_prompt,
     wrapped_template_labels,
 )
@@ -64,17 +66,29 @@ def _lone_answer(labels: list[WrappedLabel], opening: str) -> str | None:
     return None if _CELL_SEPARATOR in answers[0] else answers[0]
 
 
-def _folded(value: object) -> str:
-    return ' '.join(str(value).split()).casefold()
+#: The fields a grant's table prints an identifier from beside the funder
+#: (stage 6's Award Source cell carries the grant number), and its title's.
+_IDENTIFIER_FIELDS = ('grant_number', 'nct_number')
+_TITLE_FIELD = 'title'
 
 
-def _held_by_another_field(answer: str, fields: dict[str, Any]) -> bool:
-    """Whether a stored text value of the record holds `answer`, or is held
-    by it: the model filed the answer, whole or in part, under another field
-    (a grant number, a title), and filling it in again would print it twice."""
-    wanted = _folded(answer)
-    stored = [_folded(value) for value in fields.values() if isinstance(value, str) and value.strip()]
-    return any(value in wanted or wanted in value for value in stored)
+def _filed_under_another_field(answer: str, fields: dict[str, Any]) -> bool:
+    """Whether the model filed `answer` under another field the grant's table
+    prints, so that it is no funder to fill in: it is the record's grant
+    number or part of it (PBHFSI 206), or it holds the number or the whole
+    title beside other words, and which of its words name the funder cannot
+    be told.
+
+    Whole words in order (`holds_words`), and these fields only. Compared as
+    characters over every stored value, a role of "PI" was "held" by any
+    funder spelled with those letters and a start year by any funder string
+    with that year in it, and the fill was refused (the VXTRLC round-2
+    regression). A funder the title also names ("NIH" in "NIH study of ...")
+    is still the funder.
+    """
+    numbers = [str(fields.get(name) or '') for name in _IDENTIFIER_FIELDS]
+    return (any(holds_words(answer, number) or holds_words(number, answer) for number in numbers)
+            or holds_words(answer, str(fields.get(_TITLE_FIELD) or '')))
 
 
 def _blank_field_answers(entry: dict[str, Any]) -> dict[str, str]:
@@ -89,7 +103,7 @@ def _blank_field_answers(entry: dict[str, Any]) -> dict[str, str]:
     labels = wrapped_template_labels(str(entry.get('text') or ''))
     answers = {field: _lone_answer(labels, opening) for opening, field in blank}
     return {field: answer for field, answer in answers.items()
-            if answer is not None and not _held_by_another_field(answer, fields)}
+            if answer is not None and not _filed_under_another_field(answer, fields)}
 
 
 def _with_answers(entry: dict[str, Any], answers: dict[str, str]) -> dict[str, Any]:
