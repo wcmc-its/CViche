@@ -663,6 +663,89 @@ def test_run_stage_5c_formats_every_record_of_a_multi_record_entry(tmp_path, mon
     assert out["stage_5c"]["entries_rejected"] == []
 
 
+def _series_entry() -> dict:
+    """A K4 series with three topics, as stage 4 keeps it: one record per
+    topic, each with the series' years and place (invented values)."""
+    topics = ["Kite Repair", "Sail Trimming", "Knot Boards"]
+    records = [{"activity_title": topic, "institution": "Harbor Hall", "role": None,
+                "start_date": "2020", "end_date": "2021"} for topic in topics]
+    return {"taxonomy_code": "K4", "element_idx_start": 7,
+            "text": "Evening workshop series, Harbor Hall - kite repair, sail trimming, "
+                    "knot boards 2020-2021",
+            "extracted_fields": {**records[-1], "stage4_records": records}}
+
+
+_SERIES_LINE = ("**2020-2021** - Kite Repair; Sail Trimming; Knot Boards, "
+                "Evening Workshop Series (Harbor Hall)")
+
+
+def _same_line_reply(line: str, ids: int) -> str:
+    return "".join(f"- [EC-{n:04d}] {line}\n" for n in range(1, ids + 1))
+
+
+def test_run_stage_5c_writes_a_line_the_reply_gave_every_id_once(tmp_path, monkeypatch):
+    # VXTRLC 87/89: the model wrote the whole series under each topic's id,
+    # and the entry rendered as the same line once per topic.
+    out = _run_5c(tmp_path, monkeypatch, [_series_entry()], _same_line_reply(_SERIES_LINE, 3))
+    assert out["entries"][0]["extracted_fields"]["formatted_text"] == _SERIES_LINE
+    assert out["stage_5c"]["entries_rejected"] == []
+    assert out["stage_5c"]["entries_formatted"] == 1
+
+
+def test_run_stage_5c_writes_a_line_two_of_three_ids_share_once(tmp_path, monkeypatch):
+    reply = ('- [EC-0001] **2020-2021** - Kite Repair; Sail Trimming (Harbor Hall)\n'
+             '- [EC-0002] **2020-2021** - Kite Repair; Sail Trimming (Harbor Hall)\n'
+             '- [EC-0003] **2020-2021** - Knot Boards (Harbor Hall)\n')
+    out = _run_5c(tmp_path, monkeypatch, [_series_entry()], reply)
+    assert out["entries"][0]["extracted_fields"]["formatted_text"] == (
+        "**2020-2021** - Kite Repair; Sail Trimming (Harbor Hall)\n"
+        "**2020-2021** - Knot Boards (Harbor Hall)")
+
+
+def test_run_stage_5c_rejects_a_repeated_line_that_leaves_a_record_out(tmp_path, monkeypatch):
+    # The same line under every id, naming one topic of three: written once
+    # it would lose two records, written three times it repeats one. The
+    # series name is in no field, so the entry renders unformatted.
+    line = "**2020-2021** - Kite Repair, Evening Workshop Series (Harbor Hall)"
+    out = _run_5c(tmp_path, monkeypatch, [_series_entry()], _same_line_reply(line, 3))
+    assert "formatted_text" not in out["entries"][0]["extracted_fields"]
+    assert out["stage_5c"]["entries_rejected"] == [
+        {"element_idx_start": 7, "taxonomy_code": "K4",
+         "reason": "EC-0001:line_repeated", "renders": "unformatted"}]
+
+
+def test_5c_repeated_line_must_show_each_record_own_date():
+    # Two talks, each with its month: a shared line is theirs only when it
+    # shows both months, however it writes them.
+    records = [{"activity_title": "Pond Walk", "date": "2012-06"},
+               {"activity_title": "Bird Count", "date": "2012-08"}]
+    entry = {"text": "Pond Walk 6/2012; Bird Count 8/2012",
+             "extracted_fields": {**records[-1], "stage4_records": records}}
+    ids = ["EC-0001", "EC-0002"]
+    both = "**6/2012** - Pond Walk; **8/2012** - Bird Count"
+    assert s5c.accepted_formatted_text(entry, ids, dict.fromkeys(ids, both)).text == both
+    year_only = "**2012** - Pond Walk; Bird Count"
+    assert s5c.accepted_formatted_text(entry, ids, dict.fromkeys(ids, year_only)) == \
+        s5c.Acceptance(None, "EC-0001:line_repeated")
+
+
+def test_5c_repeated_line_may_reorder_a_title_and_skip_a_misread_year():
+    # A course and its topic, written topic first; and two records that
+    # differ only in a year stage 4 misread (1915 for the source's 2015).
+    topics = [{"course_title": f"Tide Tables MAR 310 - {topic} (1 hour)",
+               "start_date": "2006", "end_date": "2007"} for topic in ("Spring Tides", "Neap Tides")]
+    course = {"text": "Tide Tables MAR 310 Spring Tides (1 hour) Neap Tides (1 hour) 2006-2007",
+              "extracted_fields": {**topics[-1], "stage4_records": topics}}
+    talks = [{"activity_title": "Fog Signals", "date": date} for date in ("1915-04", "2015-04")]
+    talk = {"text": "(April) Fog Signals. Harbor Hall, 2015.",
+            "extracted_fields": {**talks[-1], "stage4_records": talks}}
+    ids = ["EC-0001", "EC-0002"]
+    for entry, line in (
+            (course, '**2006-2007** - "Spring Tides" (1 hour); "Neap Tides" (1 hour), Tide Tables MAR 310'),
+            (talk, '**2015-04** - "Fog Signals" (Harbor Hall)')):
+        assert s5c.accepted_formatted_text(entry, ids, dict.fromkeys(ids, line)).text == line
+
+
 def test_run_stage_5c_multi_record_entry_missing_a_line_is_left_unformatted(tmp_path, monkeypatch):
     out = _run_5c(tmp_path, monkeypatch, [_two_record_entry()],
                   "- [EC-0002] **1995-2001** - Simulation Lab Leader\n")

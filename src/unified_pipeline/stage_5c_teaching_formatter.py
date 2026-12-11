@@ -776,6 +776,67 @@ class Acceptance:
     restored_ids: tuple[str, ...] = ()
 
 
+# `accepted_formatted_text`'s reason for a line the reply gave two or more ids
+# of one entry that does not hold what tells their records apart.
+_LINE_REPEATED = 'line_repeated'
+
+
+def _value_shown(line: str, key: str, value: object, source_text: str) -> bool:
+    """Whether the normalized `line` holds a record's `value` for `key`.
+
+    A date is held as the same year (and month, when the record gives one)
+    however the line writes it; a year the source text does not hold is not
+    one the line can be held to, as in `postcheck_line`. Any other value is
+    held when the line has each of its words: the model reorders a title
+    ('Series - Topic' as 'Topic, Series') and changes its punctuation.
+    """
+    words = set(_WORD_TOKEN.findall(line))
+    shown = [_date_key(m) for m in _DATE_TOKEN.finditer(line)]
+    for text in _strings(value):
+        wanted = [_date_key(m) for m in _DATE_TOKEN.finditer(text)] if key in _DATE_FIELDS else []
+        if not wanted:
+            if not words.issuperset(_WORD_TOKEN.findall(_normalized(text))):
+                return False
+            continue
+        if not all(any(year == y and month in (None, m) for y, m in shown)
+                   for year, month in wanted if year in source_text):
+            return False
+    return True
+
+
+def _holds_each_record(line: str, records: list[Mapping[str, Any]], entry_text: str) -> bool:
+    """Whether one line stands for all of `records`: it holds every value by
+    which they differ from each other (each topic of a series, each venue of
+    a course), so writing it once loses no record."""
+    text = _normalized(line)
+    source_text = _normalized(entry_text)
+    varying = [key for key in sorted({key for record in records for key in record})
+               if len({repr(record.get(key)) for record in records}) > 1]
+    return all(_value_shown(text, key, record.get(key), source_text)
+               for record in records for key in varying)
+
+
+def _lines_once(lines: list[str], records: list[Mapping[str, Any]],
+                entry_text: str) -> list[str] | None:
+    """`lines` (one per record) with a line the reply repeated written once,
+    at its first place; None when a repeated line leaves one of its records out.
+
+    `entry_records` gives each id a distinct record, so two ids with the same
+    line are one line the model wrote for several records: the whole entry
+    under each of its ids (VXTRLC 87, 89: a lecture series and its five
+    topics, one line, five times on the page). Such a line is the text of all
+    its records when it holds what tells them apart; when it does not, a
+    record is lost and the entry is rejected like any other misstated line.
+    """
+    records_by_line: dict[str, list[Mapping[str, Any]]] = {}
+    for line, record in zip(lines, records, strict=True):
+        records_by_line.setdefault(line, []).append(record)
+    if any(len(shared) > 1 and not _holds_each_record(line, shared, entry_text)
+           for line, shared in records_by_line.items()):
+        return None
+    return list(records_by_line)
+
+
 def accepted_formatted_text(entry: Mapping[str, Any], entry_ids: list[str],
                             id_to_formatted: Mapping[str, str]) -> Acceptance:
     """The formatted text of an entry whose every record's line came back and
@@ -783,14 +844,15 @@ def accepted_formatted_text(entry: Mapping[str, Any], entry_ids: list[str],
     `restore_missing_date`), else no text and the reason.
 
     The lines of a multi-record entry are joined one per line, in record
-    order. One missing or rejected line rejects the entry: stage 6 then
-    renders all its records from stage 4 rather than some formatted and the
-    rest lost.
+    order, a line the reply gave several ids once (`_lines_once`). One
+    missing or rejected line rejects the entry: stage 6 then renders all its
+    records from stage 4 rather than some formatted and the rest lost.
     """
     entry_text = entry.get('text', '') or ''
+    records = entry_records(entry)
     lines = []
     restored_ids = []
-    for entry_id, record in zip(entry_ids, entry_records(entry)):
+    for entry_id, record in zip(entry_ids, records):
         line = id_to_formatted.get(entry_id)
         if not line:
             return Acceptance(None, f'{_MISSING}{entry_id}')
@@ -803,7 +865,10 @@ def accepted_formatted_text(entry: Mapping[str, Any], entry_ids: list[str],
         if reason:
             return Acceptance(None, f'{entry_id}:{reason}')
         lines.append(line)
-    return Acceptance('\n'.join(lines), restored_ids=tuple(restored_ids))
+    distinct = _lines_once(lines, records[:len(lines)], entry_text)
+    if distinct is None:
+        return Acceptance(None, f'{entry_ids[0]}:{_LINE_REPEATED}')
+    return Acceptance('\n'.join(distinct), restored_ids=tuple(restored_ids))
 
 
 _FORMATTED_TEXT_KEY = 'formatted_text'
