@@ -776,6 +776,136 @@ class Acceptance:
     restored_ids: tuple[str, ...] = ()
 
 
+# `accepted_formatted_text`'s reason for a line the reply gave two or more ids
+# of one entry that does not show each of those ids' records on its own.
+_LINE_REPEATED = 'line_repeated'
+# A title's 'and' comes back as '&', and the reverse: both are the word 'and'.
+_AMPERSAND_AS_WORD = str.maketrans({'&': ' and '})
+
+
+def _phrase(text: str) -> tuple[str, ...]:
+    """`text` as its words in order (`_normalized`, '&' read as 'and')."""
+    return tuple(_WORD_TOKEN.findall(_normalized(text).translate(_AMPERSAND_AS_WORD)))
+
+
+def _is_date_value(key: str, text: str) -> bool:
+    """Whether the normalized `text` of field `key` is a date or an open end."""
+    return key in _DATE_FIELDS and (text in _OPEN_END_WORDS or bool(_DATE_TOKEN.search(text)))
+
+
+def _date_shown(line: str, text: str, source_text: str) -> bool:
+    """Whether the normalized `line` shows the date `text`, however it writes
+    it: each year, with its month when `text` gives one. A year the source
+    text does not hold is not one the line can be held to, as in
+    `postcheck_line`. An open end has no year: `_shows_each_record` looks
+    for its word."""
+    shown = [_date_key(m) for m in _DATE_TOKEN.finditer(line)]
+    return all(any(year == y and month in (None, m) for y, m in shown)
+               for year, month in map(_date_key, _DATE_TOKEN.finditer(text))
+               if year in source_text)
+
+
+def _take_words(words: list[str], phrase: tuple[str, ...], taken: set[int]) -> bool:
+    """Mark the first place `phrase` stands in `words`, word after word, with
+    no word already in `taken`; False when there is none."""
+    size = len(phrase)
+    for start in range(len(words) - size + 1):
+        place = range(start, start + size)
+        if tuple(words[start:start + size]) == phrase and taken.isdisjoint(place):
+            taken.update(place)
+            return True
+    return False
+
+
+# The fewest words a value has after those it shares with its sibling values
+# that show it wherever they stand in the line. One word ('1', 'a') is too
+# easily a word of something else the line says ('1 hour', 'a seminar').
+_OWN_PART_MIN_WORDS = 2
+
+
+def _own_parts(phrases: list[tuple[str, ...]]) -> tuple[list[tuple[str, ...]], tuple[str, ...]]:
+    """(each phrase as the words that show it, the leading words all of
+    `phrases` share), for the 2+ values of one field.
+
+    'Tide Tables MAR 310 - Spring Tides (1 hour)' and '... - Chart Reading (3
+    hours)' differ by their topics; a line for both writes the course they
+    share once, so each is shown by the words after the shared ones ('chart
+    reading 3 hours', GCGRHZ 587). A phrase with fewer than
+    `_OWN_PART_MIN_WORDS` of its own is shown only whole: the '1' that tells
+    'Anatomy Lab 1' from 'Anatomy Lab 2' is not the '1' of '1 hour'.
+    """
+    lead = 0
+    while all(len(p) > lead and p[lead] == phrases[0][lead] for p in phrases):
+        lead += 1
+    return ([phrase[lead:] if len(phrase) - lead >= _OWN_PART_MIN_WORDS else phrase
+             for phrase in phrases], phrases[0][:lead])
+
+
+def _shows_each_record(line: str, records: list[Mapping[str, Any]], entry_text: str) -> bool:
+    """Whether one line the reply gave all of `records` shows each of them.
+
+    The line must show every value by which the records differ: a date by
+    `_date_shown`, any other value (`_own_parts`) as its own run of
+    consecutive words, which no other field value of these records has
+    taken. The words of 'Hall repair' scattered over a venue and another
+    topic do not show it, and 'Knots Review' shows 'Knots review' but not
+    also a second record 'Knots': the longest values take their words first,
+    the values the records share (their venue) included. An open end
+    ('current') is shown by any open-end word ('Present') no value has taken.
+
+    Only field values are held. Words of the line that no field holds (a
+    series name stage 4 kept in no record, VXTRLC 87) are free, so a value
+    that also stands among them is taken as shown there.
+    """
+    text = _normalized(line)
+    source_text = _normalized(entry_text)
+    differing: set[tuple[str, ...]] = set()
+    shared: set[tuple[str, ...]] = set()
+    open_end = False
+    for key in sorted({key for record in records for key in record}):
+        values = sorted({_normalized(s) for record in records for s in _strings(record.get(key))})
+        dates = [value for value in values if _is_date_value(key, value)]
+        phrases = sorted({_phrase(value) for value in values if value not in dates})
+        if len({repr(record.get(key)) for record in records}) == 1:
+            shared.update(phrases)
+            continue
+        if not all(_date_shown(text, date, source_text) for date in dates):
+            return False
+        open_end = open_end or not _OPEN_END_WORDS.isdisjoint(dates)
+        own, common = _own_parts(phrases) if len(phrases) > 1 else (phrases, ())
+        differing.update(own)
+        shared.add(common)
+    words = list(_phrase(text))
+    taken: set[int] = set()
+    for phrase in sorted(differing | shared, key=lambda p: (-len(p), p)):
+        if not _take_words(words, phrase, taken) and phrase in differing:
+            return False
+    return not open_end or any(word in _OPEN_END_WORDS and place not in taken
+                               for place, word in enumerate(words))
+
+
+def _repeated_line_fault(lines: list[str], records: list[Mapping[str, Any]],
+                         entry_text: str) -> int | None:
+    """The place in `lines` (one per record) of the first line the reply
+    repeated without showing each of its records, or None.
+
+    `entry_records` gives each id a distinct record, so two ids with the same
+    line are one line the model wrote for several records: the whole entry
+    under each of its ids (VXTRLC 87, 89: a lecture series and its five
+    topics, one line, five times on the page). The line is written once when
+    it shows each record (`_shows_each_record`). When it does not, writing it
+    once drops a record and writing it per id repeats the others, so the
+    entry is rejected like any other misstated line.
+    """
+    records_by_line: dict[str, list[Mapping[str, Any]]] = {}
+    for line, record in zip(lines, records, strict=True):
+        records_by_line.setdefault(line, []).append(record)
+    for line, shared in records_by_line.items():
+        if len(shared) > 1 and not _shows_each_record(line, shared, entry_text):
+            return lines.index(line)
+    return None
+
+
 def accepted_formatted_text(entry: Mapping[str, Any], entry_ids: list[str],
                             id_to_formatted: Mapping[str, str]) -> Acceptance:
     """The formatted text of an entry whose every record's line came back and
@@ -783,14 +913,17 @@ def accepted_formatted_text(entry: Mapping[str, Any], entry_ids: list[str],
     `restore_missing_date`), else no text and the reason.
 
     The lines of a multi-record entry are joined one per line, in record
-    order. One missing or rejected line rejects the entry: stage 6 then
-    renders all its records from stage 4 rather than some formatted and the
-    rest lost.
+    order, a line the reply gave several ids once. One missing or rejected
+    line rejects the entry, as does a repeated line that does not show each
+    of its records (`_repeated_line_fault`): the entry is then written from
+    its stage-4 fields or renders unformatted, rather than some records
+    formatted and the rest lost.
     """
     entry_text = entry.get('text', '') or ''
+    records = entry_records(entry)
     lines = []
     restored_ids = []
-    for entry_id, record in zip(entry_ids, entry_records(entry)):
+    for entry_id, record in zip(entry_ids, records):
         line = id_to_formatted.get(entry_id)
         if not line:
             return Acceptance(None, f'{_MISSING}{entry_id}')
@@ -803,7 +936,10 @@ def accepted_formatted_text(entry: Mapping[str, Any], entry_ids: list[str],
         if reason:
             return Acceptance(None, f'{entry_id}:{reason}')
         lines.append(line)
-    return Acceptance('\n'.join(lines), restored_ids=tuple(restored_ids))
+    fault = _repeated_line_fault(lines, records[:len(lines)], entry_text)
+    if fault is not None:
+        return Acceptance(None, f'{entry_ids[fault]}:{_LINE_REPEATED}')
+    return Acceptance('\n'.join(dict.fromkeys(lines)), restored_ids=tuple(restored_ids))
 
 
 _FORMATTED_TEXT_KEY = 'formatted_text'

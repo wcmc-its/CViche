@@ -663,6 +663,262 @@ def test_run_stage_5c_formats_every_record_of_a_multi_record_entry(tmp_path, mon
     assert out["stage_5c"]["entries_rejected"] == []
 
 
+def _series_entry() -> dict:
+    """A K4 series with three topics, as stage 4 keeps it: one record per
+    topic, each with the series' years and place (invented values)."""
+    topics = ["Kite Repair", "Sail Trimming", "Knot Boards"]
+    records = [{"activity_title": topic, "institution": "Harbor Hall", "role": None,
+                "start_date": "2020", "end_date": "2021"} for topic in topics]
+    return {"taxonomy_code": "K4", "element_idx_start": 7,
+            "text": "Evening workshop series, Harbor Hall - kite repair, sail trimming, "
+                    "knot boards 2020-2021",
+            "extracted_fields": {**records[-1], "stage4_records": records}}
+
+
+_SERIES_LINE = ("**2020-2021** - Kite Repair; Sail Trimming; Knot Boards, "
+                "Evening Workshop Series (Harbor Hall)")
+
+
+def _same_line_reply(line: str, ids: int) -> str:
+    return "".join(f"- [EC-{n:04d}] {line}\n" for n in range(1, ids + 1))
+
+
+def test_run_stage_5c_writes_a_line_the_reply_gave_every_id_once(tmp_path, monkeypatch):
+    # VXTRLC 87/89: the model wrote the whole series under each topic's id,
+    # and the entry rendered as the same line once per topic.
+    out = _run_5c(tmp_path, monkeypatch, [_series_entry()], _same_line_reply(_SERIES_LINE, 3))
+    assert out["entries"][0]["extracted_fields"]["formatted_text"] == _SERIES_LINE
+    assert out["stage_5c"]["entries_rejected"] == []
+    assert out["stage_5c"]["entries_formatted"] == 1
+
+
+def test_run_stage_5c_writes_a_line_two_of_three_ids_share_once(tmp_path, monkeypatch):
+    reply = ('- [EC-0001] **2020-2021** - Kite Repair; Sail Trimming (Harbor Hall)\n'
+             '- [EC-0002] **2020-2021** - Kite Repair; Sail Trimming (Harbor Hall)\n'
+             '- [EC-0003] **2020-2021** - Knot Boards (Harbor Hall)\n')
+    out = _run_5c(tmp_path, monkeypatch, [_series_entry()], reply)
+    assert out["entries"][0]["extracted_fields"]["formatted_text"] == (
+        "**2020-2021** - Kite Repair; Sail Trimming (Harbor Hall)\n"
+        "**2020-2021** - Knot Boards (Harbor Hall)")
+
+
+def test_run_stage_5c_rejects_a_repeated_line_that_leaves_a_record_out(tmp_path, monkeypatch):
+    # The same line under every id, naming one topic of three: written once
+    # it would lose two records, written three times it repeats one. The
+    # series name is in no field, so the entry renders unformatted.
+    line = "**2020-2021** - Kite Repair, Evening Workshop Series (Harbor Hall)"
+    out = _run_5c(tmp_path, monkeypatch, [_series_entry()], _same_line_reply(line, 3))
+    assert "formatted_text" not in out["entries"][0]["extracted_fields"]
+    assert out["stage_5c"]["entries_rejected"] == [
+        {"element_idx_start": 7, "taxonomy_code": "K4",
+         "reason": "EC-0001:line_repeated", "renders": "unformatted"}]
+
+
+def test_5c_repeated_line_must_show_each_record_own_date():
+    # Two talks, each with its month: a shared line is theirs only when it
+    # shows both months, however it writes them.
+    records = [{"activity_title": "Pond Walk", "date": "2012-06"},
+               {"activity_title": "Bird Count", "date": "2012-08"}]
+    entry = {"text": "Pond Walk 6/2012; Bird Count 8/2012",
+             "extracted_fields": {**records[-1], "stage4_records": records}}
+    ids = ["EC-0001", "EC-0002"]
+    both = "**6/2012** - Pond Walk; **8/2012** - Bird Count"
+    assert s5c.accepted_formatted_text(entry, ids, dict.fromkeys(ids, both)).text == both
+    year_only = "**2012** - Pond Walk; Bird Count"
+    assert s5c.accepted_formatted_text(entry, ids, dict.fromkeys(ids, year_only)) == \
+        s5c.Acceptance(None, "EC-0001:line_repeated")
+
+
+def test_5c_repeated_line_may_reorder_a_title_and_skip_a_misread_year():
+    # A course and its topic, written topic first; and two records that
+    # differ only in a year stage 4 misread (1915 for the source's 2015).
+    topics = [{"course_title": f"Tide Tables MAR 310 - {topic} (1 hour)",
+               "start_date": "2006", "end_date": "2007"} for topic in ("Spring Tides", "Neap Tides")]
+    course = {"text": "Tide Tables MAR 310 Spring Tides (1 hour) Neap Tides (1 hour) 2006-2007",
+              "extracted_fields": {**topics[-1], "stage4_records": topics}}
+    # The same course with topics of different lengths: nothing follows the
+    # topics that both titles share, and the course is written after them.
+    parts = [{"course_title": f"Tide Tables MAR 310 - {topic}",
+              "start_date": "2006", "end_date": "2007"}
+             for topic in ("Spring Tides (1 hour)", "Chart Reading (3 hours)")]
+    long_course = {"text": "Tide Tables MAR 310 Spring Tides (1 hour) Chart Reading (3 hours) "
+                           "2006-2007",
+                   "extracted_fields": {**parts[-1], "stage4_records": parts}}
+    talks = [{"activity_title": "Fog Signals", "date": date} for date in ("1915-04", "2015-04")]
+    talk = {"text": "(April) Fog Signals. Harbor Hall, 2015.",
+            "extracted_fields": {**talks[-1], "stage4_records": talks}}
+    ids = ["EC-0001", "EC-0002"]
+    for entry, line in (
+            (course, '**2006-2007** - "Spring Tides" (1 hour); "Neap Tides" (1 hour), Tide Tables MAR 310'),
+            (long_course,
+             '**2006-2007** - "Spring Tides" (1 hour); "Chart Reading" (3 hours), Tide Tables MAR 310'),
+            # Two words of its own are the fewest that show a topic by itself.
+            (_workshops("Tide Tables: Spring Tides", "Tide Tables: Neap Currents"),
+             "**2020-2021** - Spring Tides; Neap Currents, Tide Tables (Harbor Hall)"),
+            (talk, '**2015-04** - "Fog Signals" (Harbor Hall)')):
+        assert s5c.accepted_formatted_text(entry, ids, dict.fromkeys(ids, line)).text == line
+
+
+def _workshops(*titles: str, **shared: str) -> dict:
+    """A K4 entry of one record per title, all at Harbor Hall in 2020-2021
+    unless `shared` says otherwise (invented values)."""
+    records = [{"activity_title": title, "institution": "Harbor Hall",
+                "start_date": "2020", "end_date": "2021", **shared} for title in titles]
+    return {"taxonomy_code": "K4", "element_idx_start": 9,
+            "text": f"{', '.join(titles)}. Harbor Hall 2020-2021",
+            "extracted_fields": {**records[-1], "stage4_records": records}}
+
+
+def _same_line(entry: dict, line: str) -> s5c.Acceptance:
+    """What 5c decides when the reply gives every id of `entry` the same `line`."""
+    ids = [f"EC-{n:04d}" for n in range(1, len(s5c.entry_records(entry)) + 1)]
+    return s5c.accepted_formatted_text(entry, ids, dict.fromkeys(ids, line))
+
+
+_LINE_REPEATED = s5c.Acceptance(None, "EC-0001:line_repeated")
+
+
+def test_run_stage_5c_writes_each_record_when_a_repeated_line_holds_one_title_inside_another(
+        tmp_path, monkeypatch):
+    # 'Knots Review' is the second record; the first, 'Knots', has no words
+    # of its own in it. Written once the line would drop a record with no
+    # trace, so the entry is written from its fields, one line per record.
+    entry = _workshops("Knots", "Knots review")
+    line = "**2020-2021** - Knots Review (Harbor Hall)"
+    out = _run_5c(tmp_path, monkeypatch, [entry], _same_line_reply(line, 2))
+    assert out["entries"][0]["extracted_fields"]["formatted_text"] == (
+        "**2020-2021** - Knots (Harbor Hall)\n**2020-2021** - Knots review (Harbor Hall)")
+    assert out["stage_5c"]["entries_rejected"] == [
+        {"element_idx_start": 9, "taxonomy_code": "K4",
+         "reason": "EC-0001:line_repeated", "renders": "stage_4_fields"}]
+    assert out["stage_5c"]["entries_formatted"] == 0
+    # Both titles, each in its own words: one line for the two records.
+    both = "**2020-2021** - Knots Review; Knots (Harbor Hall)"
+    assert _same_line(entry, both).text == both
+
+
+def test_5c_repeated_line_must_show_each_title_as_its_own_run_of_words():
+    # 'Hall repair' is not in a line whose 'Repair' belongs to another topic
+    # and whose 'Hall' to the venue; nor is 'Hall' when the venue alone has it.
+    scattered = _workshops("Kite Repair", "Sail Trimming", "Hall repair")
+    assert _same_line(
+        scattered, "**2020-2021** - Kite Repair; Sail Trimming (Harbor Hall)") == _LINE_REPEATED
+    in_venue = _workshops("Kite Repair", "Hall")
+    assert _same_line(in_venue, "**2020-2021** - Kite Repair (Harbor Hall)") == _LINE_REPEATED
+    shown = "**2020-2021** - Kite Repair; Hall (Harbor Hall)"
+    assert _same_line(in_venue, shown).text == shown
+
+
+def test_5c_repeated_line_may_write_and_as_an_ampersand_and_an_open_end_as_present():
+    line = "**2020-2021** - Sails & Rigging; Knot Boards (Harbor Hall)"
+    assert _same_line(_workshops("Sails and rigging", "Knot boards"), line).text == line
+    # Two posts, the second still held: 'current' comes back as 'Present'.
+    posts = [{"activity_title": "Dock Watch", "start_date": "2015", "end_date": "2019"},
+             {"activity_title": "Tide Log", "start_date": "2019", "end_date": "current"}]
+    entry = {"text": "Dock Watch 2015-2019; Tide Log 2019-current",
+             "extracted_fields": {**posts[-1], "stage4_records": posts}}
+    line = "**2015-2019** - Dock Watch; **2019-Present** - Tide Log"
+    assert _same_line(entry, line).text == line
+    # With no open end in the line, the second post reads as over; the
+    # 'Current' of a title is not one.
+    assert _same_line(entry, "**2015-2019** - Dock Watch; Tide Log") == _LINE_REPEATED
+    posts[0]["activity_title"] = "Current Charts"
+    entry["text"] = "Current Charts 2015-2019; Tide Log 2019-current"
+    assert _same_line(entry, "**2015-2019** - Current Charts; Tide Log") == _LINE_REPEATED
+
+
+def test_5c_repeated_line_may_give_a_month_to_a_record_that_has_only_its_year():
+    # Stage 4 kept the years; the line writes the months the source has.
+    records = [{"activity_title": "Pond Walk", "date": "2012"},
+               {"activity_title": "Bird Count", "date": "2013"}]
+    entry = {"text": "Pond Walk, June 2012; Bird Count, May 2013",
+             "extracted_fields": {**records[-1], "stage4_records": records}}
+    line = "**6/2012** - Pond Walk; **5/2013** - Bird Count"
+    assert _same_line(entry, line).text == line
+
+
+def test_5c_repeated_line_is_not_held_to_a_value_its_records_share():
+    # The venue is the same for every record, so no record is told apart by
+    # it: a line that shortens it still shows each record.
+    entry = _workshops("Kite Repair", "Sail Trimming", institution="Harbor Hall Annex")
+    line = "**2020-2021** - Kite Repair; Sail Trimming (Harbor Hall)"
+    assert _same_line(entry, line).text == line
+
+
+def test_run_stage_5c_writes_each_numbered_session_when_a_repeated_line_names_one(
+        tmp_path, monkeypatch):
+    # 'Anatomy Lab 1' and 'Anatomy Lab 2' differ by one number. The '1' of
+    # '1 hour' is not the first lab: written once the line would drop it with
+    # no trace, so the entry is written from its fields.
+    entry = _workshops("Anatomy Lab 1", "Anatomy Lab 2")
+    line = "**2020-2021** - Anatomy Lab 2, 1 hour (Harbor Hall)"
+    out = _run_5c(tmp_path, monkeypatch, [entry], _same_line_reply(line, 2))
+    assert out["entries"][0]["extracted_fields"]["formatted_text"] == (
+        "**2020-2021** - Anatomy Lab 1 (Harbor Hall)\n**2020-2021** - Anatomy Lab 2 (Harbor Hall)")
+    assert out["stage_5c"]["entries_rejected"] == [
+        {"element_idx_start": 9, "taxonomy_code": "K4",
+         "reason": "EC-0001:line_repeated", "renders": "stage_4_fields"}]
+
+
+def test_5c_repeated_line_shows_a_one_word_title_difference_only_as_the_whole_title():
+    # The one word that tells two titles apart counts where it stands with
+    # the words they share, not anywhere in the line.
+    labs = _workshops("Anatomy Lab 1", "Anatomy Lab 2")
+    both = "**2020-2021** - Anatomy Lab 1; Anatomy Lab 2, 1 hour (Harbor Hall)"
+    assert _same_line(labs, both).text == both
+    years = _workshops("Knots for Year 1 students", "Knots for Year 2 students")
+    assert _same_line(years, "**2020-2021** - Knots for Year 1 students, 2 sessions "
+                             "(Harbor Hall)") == _LINE_REPEATED
+    sections = _workshops("Sailing Section A", "Sailing Section B")
+    assert _same_line(
+        sections, "**2020-2021** - Sailing Section B, a seminar (Harbor Hall)") == _LINE_REPEATED
+    # Titles that share only their last words are each held whole.
+    tides = _workshops("Spring Tides", "Neap Tides")
+    assert _same_line(tides, "**2020-2021** - Neap Tides, Spring Term (Harbor Hall)") == _LINE_REPEATED
+    both = "**2020-2021** - Spring Tides; Neap Tides (Harbor Hall)"
+    assert _same_line(tides, both).text == both
+
+
+def test_5c_repeated_line_keeps_the_shared_words_of_a_title_for_that_title():
+    # The course both topics share is written once, after them. Its 'Chart
+    # Room' is the course's, not the first record's room, which the line
+    # does not show.
+    topics = [{"course_title": f"Chart Room Basics - {topic} (1 hour)", "location": room,
+               "start_date": "2006", "end_date": "2007"}
+              for topic, room in (("Spring Tides", "Chart Room"), ("Neap Tides", "Deck"))]
+    entry = {"text": "Chart Room Basics Spring Tides (1 hour) Chart Room Neap Tides (1 hour) "
+                     "Deck 2006-2007",
+             "extracted_fields": {**topics[-1], "stage4_records": topics}}
+    line = '**2006-2007** - "Spring Tides" (1 hour); "Neap Tides" (1 hour), Chart Room Basics (Deck)'
+    assert _same_line(entry, line) == _LINE_REPEATED
+    shown = ('**2006-2007** - "Spring Tides" (1 hour, Chart Room); "Neap Tides" (1 hour, Deck), '
+             'Chart Room Basics')
+    assert _same_line(entry, shown).text == shown
+
+
+def test_5c_repeated_line_must_name_the_year_of_a_record_inside_another_record_range():
+    # Two records that differ only by their dates. The range of the first
+    # spans 2013, so each record's own check passes, but the line does not
+    # name the 2013 session: one line would stand for a record it leaves out.
+    records = [{"activity_title": "Pond Walk", "start_date": "2012", "end_date": "2014"},
+               {"activity_title": "Pond Walk", "date": "2013"}]
+    entry = {"text": "Pond Walk 2012-2014; Pond Walk 2013",
+             "extracted_fields": {**records[-1], "stage4_records": records}}
+    assert _same_line(entry, "**2012-2014** - Pond Walk") == _LINE_REPEATED
+    both = "**2012-2014**; **2013** - Pond Walk"
+    assert _same_line(entry, both).text == both
+
+
+def test_5c_repeated_line_rejection_names_the_first_id_that_holds_the_line():
+    entry = _workshops("Kite Repair", "Sail Trimming", "Knot Boards")
+    ids = ["EC-0004", "EC-0005", "EC-0006"]
+    reply = {"EC-0004": "**2020-2021** - Kite Repair (Harbor Hall)",
+             "EC-0005": "**2020-2021** - Sail Trimming (Harbor Hall)",
+             "EC-0006": "**2020-2021** - Sail Trimming (Harbor Hall)"}
+    assert s5c.accepted_formatted_text(entry, ids, reply) == \
+        s5c.Acceptance(None, "EC-0005:line_repeated")
+
+
 def test_run_stage_5c_multi_record_entry_missing_a_line_is_left_unformatted(tmp_path, monkeypatch):
     out = _run_5c(tmp_path, monkeypatch, [_two_record_entry()],
                   "- [EC-0002] **1995-2001** - Simulation Lab Leader\n")
