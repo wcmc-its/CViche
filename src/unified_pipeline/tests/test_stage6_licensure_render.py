@@ -1539,6 +1539,9 @@ def test_vxtrlc_a_dea_line_with_no_value_is_cut_and_withholds_nothing():
     ("Wrenshire 654321 (DEA on file)\tDEA number: AB1234567", {}),
     # the expiry stage 4 read is the DEA line's
     ("Wrenshire 654321 issued 07/31/2031\tDEA number: AB1234567 exp 07/31/2033", {}),
+    # the issue date stage 4 read is the DEA line's
+    ("Wrenshire 654321 exp 07/31/2033\tDEA number: AB1234567 issued 01/15/2029",
+     {"issue_date": "2029-01-15"}),
 ])
 def test_vxtrlc_a_doubtful_dea_line_is_not_cut_and_the_entry_is_withheld_whole(text, fields):
     entry = _fused(text, **fields)
@@ -1568,14 +1571,14 @@ def test_vxtrlc_a_dea_line_holding_the_number_stage_4_read_is_not_cut():
 
 
 @pytest.mark.parametrize("text, npi", [
-    ("Wrenshire medical license 654321, NPI 1000000004", "1000000004"),  # carried, claimed
-    ("NPI 1000000004, Wrenshire medical license 654321", "1000000004"),  # label first
-    ("Wrenshire medical license 654321, NPI 1999999996", None),          # fails the check digit
-    ("Wrenshire medical license 654321 (NPI on file)", None),            # no NPI stated
+    ("Wrenshire medical license 654321\tNPI 1000000004", "1000000004"),  # carried, claimed
+    ("NPI 1000000004\tWrenshire medical license 654321", "1000000004"),  # the NPI line first
+    ("NPI 1000000004\nWrenshire medical license 654321", "1000000004"),  # and a line break
+    ("Wrenshire medical license 654321\nNPI 1999999996", None),          # fails the check digit
+    ("Wrenshire medical license 654321\tNPI on file", None),             # no NPI stated
     ("NPI number: (optional)\tWrenshire 654321 07/31/2031", None),       # a blank NPI line first
-    ("NPI number: (optional)\tWrenshire 654-321 07/31/2031", None),      # and the number respaced
 ])
-def test_vxtrlc_a_licence_number_never_fills_the_npi_slot(text, npi):
+def test_vxtrlc_a_licence_number_on_another_line_than_the_npi_label_is_no_npi(text, npi):
     result = _resolve_licensure([_fused(text)])
     assert [(row.state, row.number) for row in result.licenses] == [("Wrenshire", "654321")]
     assert result.identifiers.npi == npi
@@ -1595,20 +1598,90 @@ def test_vxtrlc_a_ten_digit_licence_number_is_no_npi_beside_a_labelled_one(numbe
     assert result.no_row == () and result.npi_not_claimed == ()
 
 
-@pytest.mark.parametrize("text, fields", [
-    # no state, and the NPI line states no number
-    ("License 654321 07/31/2031\tNPI number: (optional)", {"state_country": None}),
-    # the label is not the line's own
-    ("Provider NPI: 123456789", {"state_country": None, "license_number": "123456789"}),
-    # NPI-shaped, unlabelled, no state: the shape tiebreak without the check digit
-    ("Provider number 1234567890", {"state_country": None, "license_number": "1234567890"}),
-])
-def test_vxtrlc_a_number_nothing_names_and_no_check_digit_backs_is_a_licence_row(text, fields):
-    entry = _fused(text, **fields)
+def test_vxtrlc_a_ten_digit_licence_number_beside_a_blank_npi_line_is_a_licence_row():
+    """It passes the NPI check digit by chance; no check digit decides the slot."""
+    entry = _fused("Wrenshire 4300000005 07/31/2031\tNPI number: (optional)",
+                   license_number="4300000005")
     result = _resolve_licensure([entry])
-    assert [row.number for row in result.licenses] == [entry["extracted_fields"]["license_number"]]
+    assert [(row.state, row.number) for row in result.licenses] == [("Wrenshire", "4300000005")]
+    assert result.identifiers.npi is None
+    assert result.no_row == () and result.npi_not_claimed == ()
+
+
+def test_vxtrlc_a_line_that_names_a_licence_and_no_state_is_a_licence_row():
+    entry = _fused("License 654321 07/31/2031\tNPI number: (optional)", state_country=None)
+    result = _resolve_licensure([entry])
+    assert [row.number for row in result.licenses] == ["654321"]
     assert result.identifiers.npi is None
     assert result.no_row == ()
+
+
+# A true NPI row keeps the NPI slot whatever its number's length or check
+# digit: a mistyped NPI printed as a licence row, the NPI cell empty and no
+# warning, is a worse answer than the mistyped number in its own cell.
+_NPI_ROWS = [
+    # one line, the label in any form, a number that fails the check digit
+    ("National Provider Identifier: 1999999996", "1999999996", None),
+    ("National Provider Identifier (NPI): 1999999996", "1999999996", None),
+    ("Individual NPI: 1999999996", "1999999996", None),
+    ("1999999996 (NPI)", "1999999996", None),
+    ("NPI (federal): 1999999996", "1999999996", "Wrenshire"),
+    ("National Provider Identifier: 19999999961", "19999999961", None),  # a digit too many
+    ("Provider NPI: 123456789", "123456789", None),                      # a digit short
+    ("Provider number 1234567890", "1234567890", None),   # unlabelled: the shape tiebreak
+    ("Wrenshire medical license (NPI 1999999996)", "1999999996", "Wrenshire"),
+    # several lines, and the number is on the line that carries the label
+    ("Wrenshire license 654321 issued 2031\tIndividual NPI: 1999999996", "1999999996",
+     "Wrenshire"),
+    ("National Provider Identifier: 1999999996\tNPI on file", "1999999996", "Wrenshire"),
+    # the label cell is above its value cell
+    ("Wrenshire license\tNPI number:\t1999999996", "1999999996", "Wrenshire"),
+    # stage 4 respaced the cell: its line cannot be told
+    ("NPI: 1999 999 996\tWrenshire license on file", "1999999996", "Wrenshire"),
+    # no line carries a label: the shape tiebreak, as for one line
+    ("License 1234567890\tissued 07/31/2031", "1234567890", None),
+    # the label is on another line, but nothing names a jurisdiction or a licence
+    ("Provider number 1999999996\tNPI", "1999999996", None),
+]
+
+
+@pytest.mark.parametrize("text, number, state", _NPI_ROWS)
+def test_vxtrlc_an_npi_row_keeps_the_npi_slot_whatever_its_check_digit(text, number, state):
+    entry = _fused(text, license_number=number, state_country=state)
+    result = _resolve_licensure([entry])
+    assert result.identifiers.npi == number
+    assert result.licenses == ()
+    assert [raw["element_idx_start"] for raw in result.no_row] == [37]
+    assert result.npi_not_claimed == ()
+
+
+def test_vxtrlc_a_mistyped_npi_reaches_the_npi_cell_and_writes_no_licence_row():
+    entry = _fused("National Provider Identifier: 1999999996", license_number="1999999996",
+                   state_country=None)
+    gen = WCMTemplateGenerator(verbose=False)
+    gen.doc = Document(gen.template_path)
+    gen._row_receipts.begin_section("licensure")
+    gen._fill_licensure([entry])
+    gen._row_receipts.end_section()
+    assert _npi_row_value(gen.doc) == "1999999996"
+    rows = [[cell.text for cell in row.cells] for row in _licensure_table(gen.doc).rows[1:]]
+    assert [row for row in rows if any(row)] == []
+    assert gen._section_failures == []
+
+
+@pytest.mark.parametrize("text, state", [
+    ("DEA license: AB1234567\tNPI: 1000000004", None),
+    ("Wrenshire DEA license: AB1234567\tNPI: 1000000004", "Wrenshire"),
+    ("DEA license: AB1234567, NPI: 1000000004", None),  # one line: never left the NPI path
+])
+def test_vxtrlc_a_dea_number_in_the_cell_of_an_npi_labelled_entry_is_withheld(text, state):
+    """The entry is not an NPI row, and it is no licence row either (#821)."""
+    entry = _fused(text, license_number="AB1234567", state_country=state)
+    result = _resolve_licensure([entry])
+    assert result.licenses == ()
+    assert result.dea_withheld is True
+    assert result.identifiers.npi == "1000000004"
+    assert "AB1234567" not in entry["text"]
 
 
 @pytest.mark.parametrize("number", ["100000000", "1000000040"])  # cut short; digits swapped
@@ -1625,7 +1698,7 @@ def test_vxtrlc_an_npi_row_whose_number_cell_disagrees_with_its_text_writes_no_l
     "Wrenshire 654321 2031\tNPI number: 1000000004\tFax 2125550100",  # two NPI-shaped numbers
     "Wrenshire 654321 2031\tNPI number: (optional) 100000004",    # a digit short
     "Wrenshire 654321 2031\tNPI number:\t100000004",              # the value on its own line
-    "Wrenshire medical license 654321, NPI 1999999996",            # the label inside the line
+    "Wrenshire medical license 654321\nNPI 1999999996",            # a line break, not a tab
 ])
 def test_vxtrlc_an_npi_line_that_is_not_claimed_is_reported(text):
     entry = _fused(text)
@@ -1646,7 +1719,7 @@ def test_vxtrlc_an_entry_with_no_unclaimed_npi_is_not_reported(text):
 
 
 def test_vxtrlc_an_npi_shaped_licence_number_is_not_an_unclaimed_npi():
-    entry = _fused("Wrenshire 4301000001 (NPI on file)", license_number="4301000001")
+    entry = _fused("Wrenshire 4301000001\tNPI on file", license_number="4301000001")
     result = _resolve_licensure([entry])
     assert [row.number for row in result.licenses] == ["4301000001"]
     assert result.identifiers.npi is None and result.npi_not_claimed == ()
@@ -1688,7 +1761,7 @@ def test_vxtrlc_a_claimed_npi_writes_no_render_warning():
 
 
 def test_vxtrlc_a_licence_number_with_no_state_beside_an_npi_is_no_npi():
-    entry = _fused("Medical license 654321; NPI 1000000004", state_country=None)
+    entry = _fused("Medical license 654321\tNPI 1000000004", state_country=None)
     result = _resolve_licensure([entry])
     assert [row.number for row in result.licenses] == ["654321"]
     assert result.identifiers.npi == "1000000004"
@@ -1702,6 +1775,8 @@ def test_vxtrlc_a_number_cell_npi_wins_over_a_carried_one():
         assert result.identifiers.npi == "2000000002"
         assert [row.number for row in result.licenses] == ["654321"]
         assert [raw["element_idx_start"] for raw in result.no_row] == [31]
+        # the carried NPI lost the slot: the cell does not show it
+        assert [raw["element_idx_start"] for raw in result.npi_not_claimed] == [37]
 
 
 @pytest.mark.parametrize("text, number, state", [
@@ -1720,7 +1795,7 @@ def test_vxtrlc_a_number_cell_that_is_the_npi_still_fills_the_slot(text, number,
 
 
 def test_vxtrlc_a_license_type_of_npi_is_the_label_whatever_the_number():
-    entry = _fused("Wrenshire 654321 NPI", license_type="NPI")
+    entry = _fused("Wrenshire license 654321\tNPI", license_type="NPI")
     result = _resolve_licensure([entry])
     assert result.identifiers.npi == "654321"
     assert result.licenses == ()

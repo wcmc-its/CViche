@@ -49,17 +49,17 @@ shape alone cannot do it (#573):
   all-numeric 10-11 digit state licence number is indistinguishable from an
   NPI by shape, which is why a stated jurisdiction disables the tiebreak.
 
-A number cell fills the NPI slot only when it is the NPI
-(`_number_cell_is_the_npi`): something names it, or it passes the NPI check
-digit and the label names no other number. One entry can be a licence row
-fused with the form's own "DEA number:" and "NPI number:" lines (VXTRLC
-37-39, FINSIS 616): the label then made the LICENCE number the NPI, wrote no
-licence row and dropped the real NPI. Such an entry is now read as what it
-holds -- its DEA line cut and withheld (`_withhold_dea_lines`), its number
-cell left to the licence row, and the NPI of its text claimed beside that
-row (`_carried_npi`). An entry that states an NPI number the cell does not
-show is reported as a render warning (`npi_not_claimed_warning`); see the
-comment above `_withhold_dea_lines`.
+One entry can be a licence row fused with the form's own "DEA number:" and
+"NPI number:" lines (VXTRLC 37-39, FINSIS 616): the NPI label then made the
+LICENCE number the NPI, wrote no licence row and dropped the real NPI. Such
+an entry is now read as what it holds -- its DEA line cut and withheld
+(`_withhold_dea_lines`), its number cell left to the licence row, and the
+NPI of its text claimed beside that row (`_carried_npi`). That is the only
+case in which the number cell of an NPI entry does not fill the NPI slot
+(`_number_cell_is_the_npi`): a number on the line that carries the label is
+the NPI whatever its length or check digit. An entry that states an NPI
+number the cell does not show is reported as a render warning
+(`npi_not_claimed_warning`); see the comment above `_withhold_dea_lines`.
 
 Either match consumes the entry -- it is pulled out of the licence list, not
 copied -- so a DEA number never also appears as a row in the state table. A DEA
@@ -790,9 +790,12 @@ def _claim_text_npis(npi_number: str | None, text_npis: Sequence[_TextNpi],
 #   withheld with it. A line is what stage 2 joined: a tab between two
 #   paragraphs, a newline between two table rows or at a line break.
 # - `_number_cell_is_the_npi` says whether the number cell of an entry
-#   classified NPI may fill the NPI slot at all. When it may not, the entry is
-#   the kind it is without the label (`_classify_without_npi_label`), and the
-#   NPI in its text is claimed beside it (`_carried_npi`).
+#   classified NPI is the NPI. It is not in this fused case only: the entry
+#   names a jurisdiction or a licence, and the NPI label is on another line
+#   than the number cell's. The entry is then the kind it is without the
+#   label (`_classify_without_npi_label`), and the NPI in its text is claimed
+#   beside it (`_carried_npi`). No check digit decides it: a mistyped NPI on
+#   its own labelled line keeps the slot, as it always did.
 #
 # An entry that states an NPI number the NPI cell ends up not showing is
 # reported (`_states_an_npi`, `npi_not_claimed_warning`): its receipt is its
@@ -801,14 +804,17 @@ _ENTRY_LINE_SEPARATOR_RE = re.compile(r'([\t\n])')
 #: A form's list marker before a label ("c. DEA number:", "d) NPI").
 _LIST_MARKER = r'(?:[A-Za-z][.)]\s+)?'
 _DEA_LINE_RE = re.compile(rf'^[^A-Za-z]*{_LIST_MARKER}(?:{_DEA_LABEL_RE.pattern})', re.IGNORECASE)
-_NPI_HEADED_RE = re.compile(rf'^[^A-Za-z]*{_LIST_MARKER}NPI(?![A-Za-z])', re.IGNORECASE)
 #: Text that ends in an NPI label naming what comes next: the label heads its
 #: line, and only label furniture ("number", "no.", "#", "(optional)", a
 #: colon, a cell or line break) stands between it and the end.
 _NPI_NAMES_NEXT_RE = re.compile(
     rf'(?:^|[\t\n])[^A-Za-z\t\n]*{_LIST_MARKER}NPI(?![A-Za-z])'
     r'(?:[^A-Za-z0-9]*(?:number|no|optional)(?![A-Za-z]))*[^A-Za-z0-9]*$', re.IGNORECASE)
-_NON_DIGIT_RE = re.compile(r'\D')
+#: The NPI label as a CV writes it on the line of the number it names: the
+#: acronym anywhere on the line as a word, or the name spelled out.
+_NPI_WRITTEN_LABEL_RE = re.compile(
+    rf'{_NPI_LABEL_RE.pattern}|\bNational\s+Provider\s+Identifier\b', re.IGNORECASE)
+_LICENCE_WORD_RE = re.compile(r'\blicen[cs]', re.IGNORECASE)
 _DIGIT_RUN_RE = re.compile(r'\d+')
 #: The fewest digits of a run an NPI label names for it to be a stated NPI
 #: number (a mistyped one drops a digit or two) and not a year or a date part.
@@ -881,27 +887,33 @@ def _number_cell_is_the_npi(entry: LicensureEntry) -> bool:
     """Whether the number cell of an entry classified NPI is the NPI, the
     only number that may fill the NPI slot and be receipted as placed there.
 
-    It is when something names it: stage 4's `license_type`, an NPI label
-    fused into the cell ("NPI1000000004"), or the NPI label of its own line
-    of the text (`_NPI_NAMES_NEXT_RE`; for a cell stage 4 did not copy from
-    the text as written, the label that heads a one-line entry). A mistyped
-    NPI on its own labelled line is the NPI all the same. A cell nothing
-    names is the NPI only when its digits pass the NPI check digit and the
-    label names no other NPI-shaped number: a licence number beside an
-    "NPI number:" line never is, ten digits long or not.
+    It is, as it always was, except in the one fused case: the entry names a
+    jurisdiction or a licence (`_names_a_licence`), and the NPI label sits on
+    another line of the text than the line the number cell is on, without
+    naming that line's number as what comes next (`_NPI_NAMES_NEXT_RE`: a
+    label cell above its value cell). A number on the line that carries the
+    label, in any form (`_NPI_WRITTEN_LABEL_RE`), is the NPI whatever its
+    length or check digit -- a mistyped NPI is the NPI all the same -- and
+    so is every number of a one-line entry, a number nothing labels (the
+    shape tiebreak), one stage 4's `license_type` names, and one the text
+    does not hold as written, whose line cannot be told.
     """
     number, text = entry.number, entry.original_text
-    if _NPI_LABEL_RE.search(entry.license_type) or _NPI_HEADED_RE.search(number):
-        return True
     at = text.find(number)
-    if at < 0:
-        if not _ENTRY_LINE_SEPARATOR_RE.search(text) and _NPI_HEADED_RE.search(text):
-            return True
-    elif _NPI_NAMES_NEXT_RE.search(text[:at]):
+    if (_NPI_LABEL_RE.search(entry.license_type) or at < 0
+            or _NPI_NAMES_NEXT_RE.search(text[:at])):
         return True
-    if any(_NPI_SHAPE_RE.match(run) for run in _npi_named_numbers(text)):
-        return False
-    return _passes_npi_check_digit(_NON_DIGIT_RE.sub('', number))
+    start = max(text.rfind('\t', 0, at), text.rfind('\n', 0, at)) + 1
+    own_line = _ENTRY_LINE_SEPARATOR_RE.split(text[start:], maxsplit=1)[0]
+    return bool(_NPI_WRITTEN_LABEL_RE.search(own_line)
+                or not _NPI_WRITTEN_LABEL_RE.search(text)
+                or not _names_a_licence(entry, own_line))
+
+
+def _names_a_licence(entry: LicensureEntry, own_line: str) -> bool:
+    """Whether the entry names a jurisdiction (stage 4's state field) or
+    the line its number cell is on names a licence."""
+    return bool(str(entry.state or '').strip() or _LICENCE_WORD_RE.search(own_line))
 
 
 def _carried_npi(entry: LicensureEntry, kind: str) -> tuple[str, str]:
