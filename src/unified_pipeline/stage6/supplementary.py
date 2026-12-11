@@ -122,8 +122,10 @@ from docx.table import Table
 from docx.text.paragraph import Paragraph
 
 from unified_pipeline.core.template_boilerplate import (
+    holds_words,
     is_source_boilerplate,
     is_template_instruction,
+    wrapped_template_label,
 )
 
 from .dedup import _is_sibling_of
@@ -1077,12 +1079,74 @@ def _split_fragments(text: str) -> list[str]:
     return [' '.join(part.split()) for part in parts if part.strip()]
 
 
-def prose_fragments(text: str) -> list[str]:
+#: A template label the source may wrap (its opening words), and the fields
+#: whose values the entry's own cell under that label prints, in the order it
+#: prints them. Research support's Award Source cell prints the funder, under
+#: the first alias that holds one, then the grant number
+#: (`research_support.award_source_text`). A label not named here has no cell
+#: to check an answer against, and its lines are offered as they were.
+_AWARD_SOURCE_FUNDER_FIELDS = ('agency', 'funding_source', 'sponsor')
+_AWARD_SOURCE_NUMBER_FIELDS = ('grant_number', 'nct_number')
+_AWARD_SOURCE_LABEL_OPENING = 'award source'
+_AWARD_SOURCE_CODES = frozenset({'M2A', 'M2B', 'M2C'})
+
+
+def _wrapped_label_cells(entry: Mapping, code: str) -> dict[str, str]:
+    """{a wrappable label's opening words: what the entry's own cell under
+    that label prints}, for the labels `code`'s table answers."""
+    fields = entry.get('extracted_fields')
+    if code not in _AWARD_SOURCE_CODES or not isinstance(fields, Mapping):
+        return {}
+    printed = (first_field_value(fields, _AWARD_SOURCE_FUNDER_FIELDS),
+               first_field_value(fields, _AWARD_SOURCE_NUMBER_FIELDS))
+    return {_AWARD_SOURCE_LABEL_OPENING: ' '.join(str(value) for value in printed if value)}
+
+
+def _without_answered_label_wraps(lines: list[str], cells: Mapping[str, str]) -> list[str]:
+    """`lines` without each template label the source wrapped over two of
+    them (`wrapped_template_label`) whose answer the entry's own cell under
+    that label prints (`cells`, `_wrapped_label_cells`). The first of the
+    two reads "<label's opening words> <answer>", which no line of the
+    document does: the grant table prints the answer under its own shorter
+    label, so the line was offered whole, the template's words and the
+    funder again, as the CV's prose (VXTRLC 149, #2068). Both lines go: the
+    second, the label's closing words, says nothing of the CV's, and left
+    behind it would open the paragraph that follows it.
+
+    The answer is looked for in THIS record's cell, as whole words
+    (`holds_words`), never in the rest of the document: a funder the CV also
+    names under an appointment or another grant is not shown on this grant
+    by that. A cell that does not print the answer (stage 4 stored no
+    funder, VXTRLC 135) keeps both lines: offered, they are the one place it
+    prints. So does a pair with no answer: nothing of the CV's is repeated,
+    and the known phrases hold more than labels (an institution's name
+    broken over two lines reads as one, KEHRLI)."""
+    kept: list[str] = []
+    is_label_tail = False
+    for first, second in itertools.zip_longest(lines, lines[1:], fillvalue=''):
+        if is_label_tail:
+            is_label_tail = False
+            continue
+        wrapped = wrapped_template_label(first, second)
+        is_label_tail = wrapped is not None and any(
+            wrapped.label.startswith(opening) and holds_words(cell, wrapped.answer)
+            for opening, cell in cells.items())
+        if not is_label_tail:
+            kept.append(first)
+    return kept
+
+
+def prose_fragments(text: str, answer_cells: Mapping[str, str] | None = None) -> list[str]:
     """The entry text's fragments long enough to be prose, after joining a
     paragraph its source broke at printed lines back into one
     (`_refold_shattered`). Template instructions and source boilerplate are
-    never offered."""
-    return [fragment for fragment in _refold_shattered(_split_fragments(text))
+    never offered, and with `answer_cells`, neither is a template label the
+    source wrapped over two lines whose answer the entry's own cell prints
+    (`_without_answered_label_wraps`)."""
+    lines = _split_fragments(text)
+    if answer_cells:
+        lines = _without_answered_label_wraps(lines, answer_cells)
+    return [fragment for fragment in _refold_shattered(lines)
             if len(_tokens(fragment)) >= SUBPOINT_MIN_TOKENS
             and not _RECORD_DATE_PREFIX_RE.match(fragment)
             and not _LINK_OR_CONTACT_RE.search(fragment)
@@ -1451,7 +1515,9 @@ def unrendered_prose(entry: Mapping, code: str, haystack: _Haystack,
     value_tokens = _value_tokens(entry, code)
     publication = code in PUBLICATION_SUBPOINT_CODES
     authors = _author_name_parts(entry) if publication else []
-    fragments = [fragment for fragment in prose_fragments(entry.get('text') or '' if text is None else text)
+    fragments = [fragment for fragment
+                 in prose_fragments(entry.get('text') or '' if text is None else text,
+                                    _wrapped_label_cells(entry, code))
                  if not _restates_row(fragment, code, value_tokens)
                  and not (publication and _is_bibliography_matter(fragment, authors))
                  and _record_rendered(fragment, haystack.text, haystack.line_tokens,

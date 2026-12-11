@@ -48,6 +48,7 @@ import sys
 from pathlib import Path
 
 import docx
+import pytest
 
 _SRC = Path(__file__).resolve().parents[2]
 if str(_SRC) not in sys.path:
@@ -132,6 +133,72 @@ def test_narrative_with_no_identifier_still_rejected():
     entry = {"text": "Sponsored by: Microvention.\tFunding: $492,560",
              "taxonomy_code": "M2A", "extracted_fields": fields}
     assert _generator()._create_grant_table(fields, "M2A", entry) is None
+
+
+# --- #2068: a status of its own, and what it is the status of, is a record ------
+
+def _declined(fields, code="M2C", text="Pending Funding:\tLarchmont Trust"):
+    entry = {"text": text, "taxonomy_code": code, "extracted_fields": fields}
+    gen = _generator()
+    table = gen._create_grant_table(fields, code, entry)
+    assert (table is None) == (gen._declined_grant_entries == [entry])
+    return table is None
+
+
+def test_funder_with_a_stated_status_is_tabled_under_its_own_heading():
+    # Synthetic, the VXTRLC 180 shape: a pending application has no title,
+    # role or dates yet. Declined, it went to the Appendix and Pending Funding
+    # printed "N/A" above it.
+    fields = {"title": None, "agency": "Larchmont Trust", "status": "LOI submitted",
+              "total_funding_requested": None, "submission_date": None}
+    entry = {"text": "Pending Funding:\tLOI submitted to Larchmont Trust",
+             "taxonomy_code": "M2C", "extracted_fields": fields}
+    gen = _generator()
+    table = gen._create_grant_table(fields, "M2C", entry)
+    assert table is not None
+    cells = _cells(table)
+    assert (cells["Award Source:"], cells["Status:"]) == ("Larchmont Trust", "LOI submitted")
+    assert gen._declined_grant_entries == []
+
+
+@pytest.mark.parametrize("fields", [
+    # No funder: the status is of the application the date or the number names.
+    {"status": "LOI submitted", "submission_date": "06/2031"},
+    {"status": "under review", "grant_number": "R21"},
+    {"status": "Submitted 06/2031", "agency": "Larchmont Trust"},
+])
+def test_an_own_status_with_a_date_or_a_number_is_tabled_without_a_funder(fields):
+    assert not _declined(fields)
+
+
+@pytest.mark.parametrize("status", [None, "", "None", "N/A", "PENDING - none"])
+def test_funder_alone_or_under_an_empty_section_label_still_rejected(status):
+    # "Funding: <agency>" is a header (#839), and a status that only labels
+    # an empty section is no status of this grant.
+    assert _declined({"agency": "Larchmont Trust", "status": status})
+
+
+@pytest.mark.parametrize("code, status", [
+    ("M2C", "Pending"), ("M2C", "PENDING:"), ("M2C", "Submitted/Pending"), ("M2C", "Pending Funding"),
+    ("M2A", "Active"), ("M2A", "Current"), ("M2A", "Current and Active Research Support"),
+    ("M2A", "Ongoing"), ("M2B", "Completed"), ("M2B", "Past (Completed) Funding:"),
+])
+def test_a_status_that_only_names_a_bucket_does_not_make_a_header_a_record(code, status):
+    # "Pending: <agency>" is the heading and a funder: stage 4 read the
+    # heading as the status, and it says nothing of an award. The same words
+    # do not make a record of a date or a number either.
+    assert _declined({"agency": "Larchmont Trust", "status": status}, code, f"{status} Larchmont Trust")
+    assert _declined({"submission_date": "06/2031", "status": status}, code)
+
+
+def test_a_bucket_name_is_still_the_status_row_of_a_grant_tabled_on_other_grounds():
+    fields = {"agency": "Larchmont Trust", "pi_role": "Principal Investigator", "status": "Active"}
+    table = _generator()._create_grant_table(fields, "M2A", {"text": "", "extracted_fields": fields})
+    assert _cells(table)["Status:"] == "Active"
+
+
+def test_status_alone_with_no_funder_still_rejected():
+    assert _declined({"status": "under review"}, text="under review")
 
 
 # --- #659: an explicit-None extracted_fields no longer raises -------------------

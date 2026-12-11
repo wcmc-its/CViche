@@ -85,6 +85,7 @@ from unified_pipeline.stage4.source_dates import (
     close_unsupported_open_ends,
     date_completion_column_rows,
 )
+from unified_pipeline.stage4.template_answers import fill_wrapped_label_answers
 from unified_pipeline.stage4.year_groups import date_group_year_twins, date_year_group_members
 
 logger = logging.getLogger(__name__)
@@ -1635,6 +1636,17 @@ def _split_skippable_entries(
     return valid_entries, skipped_entries
 
 
+def _source_read_repairs(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """`entries`, in document order, after the passes that read a value from
+    the entry's own source text with no model: the dates a group heading or
+    a column gives, and the answer beside a wrapped template label."""
+    entries = date_year_group_members(entries, STAGE4_RECORDS_KEY)  # document order (E26)
+    entries = date_group_year_twins(entries)  # 3b's group year (#1435)
+    entries = date_completion_column_rows(entries, STAGE4_RECORDS_KEY)  # #1342
+    entries = close_unsupported_open_ends(entries, STAGE4_RECORDS_KEY)  # #1342
+    return fill_wrapped_label_answers(entries, STAGE4_RECORDS_KEY)  # #2068
+
+
 def extract_fields_from_mapped_entries(
     mapped_entries: list[dict[str, Any]],
     batch_size: int = STAGE4_BATCH_SIZE,
@@ -1749,10 +1761,7 @@ def extract_fields_from_mapped_entries(
         except (ValueError, TypeError):
             return default
     all_entries.sort(key=lambda e: (safe_int(e.get("element_idx_start")), safe_int(e.get("element_idx_end"))))
-    all_entries = date_year_group_members(all_entries, STAGE4_RECORDS_KEY)  # document order (E26)
-    all_entries = date_group_year_twins(all_entries)  # 3b's group year (#1435)
-    all_entries = date_completion_column_rows(all_entries, STAGE4_RECORDS_KEY)  # #1342
-    all_entries = close_unsupported_open_ends(all_entries, STAGE4_RECORDS_KEY)  # #1342
+    all_entries = _source_read_repairs(all_entries)
 
     # Fallback: Add target_name via regex matching if LLM didn't extract it
     cv_owner_last_name = cv_owner_name.get('last_name', '')

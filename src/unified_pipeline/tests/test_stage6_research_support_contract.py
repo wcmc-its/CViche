@@ -53,6 +53,7 @@ if str(_SRC) not in sys.path:
 
 from unified_pipeline.stage6.normalization import (  # noqa: E402
     grant_heading_rebucket_target,
+    grant_status_is_bucket_label,
     grant_status_is_empty_section_label,
     grant_status_rebucket_target,
     grant_status_says_running,
@@ -3630,6 +3631,23 @@ def test_an_empty_section_label_is_no_status(status):
 ])
 def test_a_real_status_is_not_an_empty_section_label(status):
     assert not grant_status_is_empty_section_label(status)
+
+
+@pytest.mark.parametrize('status', [
+    'Pending', 'PENDING:', 'Active', 'Current', 'Completed', 'Completed:', 'Submitted/Pending',
+    'Past (Completed) Funding:', 'Current and Active Research Support', 'Ongoing grants',
+])
+def test_a_status_of_only_a_heading_s_words_names_a_bucket_and_nothing_of_the_grant(status):
+    """#2068: stage 4 read the funding heading as the record's status."""
+    assert grant_status_is_bucket_label(status)
+
+
+@pytest.mark.parametrize('status', [
+    'LOI submitted', 'under review', 'Submitted 06/2031', 'Pending council review', 'Funded',
+    'Not funded', 'Active, no-cost extension', 'Completed 2031', 'None', '', None, ' - ',
+])
+def test_a_status_saying_more_than_a_heading_does_is_no_bucket_label(status):
+    assert not grant_status_is_bucket_label(status)
 
 
 def test_a_funded_grant_carrying_an_empty_pending_label_stays_completed():

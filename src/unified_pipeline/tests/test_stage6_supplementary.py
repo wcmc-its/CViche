@@ -119,6 +119,90 @@ def test_a_fragment_mostly_holding_field_values_is_the_record_not_prose():
     assert sp.unrendered_prose(entry, "M2B", _haystack("Unrelated rendered line")) == [PROSE]
 
 
+_WRAPPED_AWARD_SOURCE = ("Award Source: (funding agency, federal, Larchmont Trust\t"
+                         "foundation, industry; type of grant)*\tProject title: Glade Study")
+_WRAPPED_LABEL_LINE = "Award Source: (funding agency, federal, Larchmont Trust"
+# Nothing of the grant is in the document: only the entry's own cell decides.
+_NOT_RENDERED = ("Unrelated rendered line",)
+
+
+def _grant_prose(code="M2A", text=_WRAPPED_AWARD_SOURCE, shown=_NOT_RENDERED, **fields):
+    entry = _entry(text, code=code, title="Glade Study", **fields)
+    return sp.unrendered_prose(entry, code, _haystack(*shown))
+
+
+@pytest.mark.parametrize("fields", [
+    {"agency": "Larchmont Trust"},
+    {"agency": "The Larchmont Trust, New York"},     # the cell prints more around it
+    {"agency": None, "funding_source": "Larchmont Trust"},   # the funder under an alias
+    {"agency": None, "sponsor": "larchmont  trust"},
+])
+def test_a_wrapped_template_label_is_not_offered_when_its_own_cell_prints_the_answer(fields):
+    # #2068 (VXTRLC 149): the label column's line break left "<label's first
+    # line> <funder>" as a line of its own, which the grant table, printing
+    # the funder under "Award Source:", does not hold.
+    assert _grant_prose(**fields) == []
+
+
+def test_an_answer_of_funder_and_grant_number_is_shown_by_the_cell_printing_both():
+    text = _WRAPPED_AWARD_SOURCE.replace("Larchmont Trust", "Larchmont Trust R01 ZZ000000")
+    assert _grant_prose(text=text, agency="Larchmont Trust", grant_number="R01 ZZ000000") == []
+
+
+@pytest.mark.parametrize("fields", [
+    {"agency": None},                        # VXTRLC 135: stage 4 stored no funder
+    {"agency": ""},
+    {"agency": "Fernbank Foundation"},       # the cell prints another funder
+    {"agency": "Larchmont Trustees"},        # whole words, not letters
+    {"agency": "Larchmont"},                 # part of the answer is not the answer
+    {"agency": None, "pi_name": "Larchmont Trust"},   # not a field the cell prints
+])
+def test_a_wrapped_template_label_its_own_cell_does_not_answer_is_still_offered(fields):
+    # The one place the answer prints. The document printing it elsewhere,
+    # under another grant or an appointment, does not show it on this grant
+    # (round 2: a whole-document test dropped the line and the funder with it).
+    elsewhere = ("Award Source: | Larchmont Trust", "2029-2031 | Trustee | Larchmont Trust")
+    assert _grant_prose(shown=elsewhere, **fields) == [_WRAPPED_LABEL_LINE]
+
+
+def test_a_wrapped_label_is_read_against_a_cell_only_under_the_codes_that_have_one():
+    # N2's Award Source cell is another renderer's, composed otherwise.
+    assert _WRAPPED_LABEL_LINE in _grant_prose(code="N2", agency="Larchmont Trust")
+
+
+def test_another_label_s_answer_is_not_looked_for_in_the_award_source_cell():
+    # "Duration of support" over its "(mm/yyyy-mm/yyyy)" hint is a wrapped
+    # label too, with no cell named for it: its lines stay as they were.
+    text = "Duration of support: Larchmont Trust of the North\t(mm/yyyy-mm/yyyy)"
+    assert sp.prose_fragments(text, {"award source": "Larchmont Trust of the North"}) == [
+        "Duration of support: Larchmont Trust of the North"]
+
+
+def test_a_known_phrase_broken_over_two_lines_with_no_answer_is_left_in_place():
+    # KEHRLI: the phrase list holds an institution's name, and a line broken
+    # inside it reads as a wrapped label with no answer. Its lines stay, so
+    # the paragraph they belong to refolds as it did.
+    text = "\t".join(["I taught the anatomy laboratory course for the students of",
+                      "Weill Cornell Medical", "College",
+                      "and wrote the laboratory manual they still use."])
+    assert sp.prose_fragments(text, {"award source": "Weill Cornell Medical College"}) == [
+        "I taught the anatomy laboratory course for the students of Weill Cornell Medical",
+        "College and wrote the laboratory manual they still use."]
+
+
+def test_prose_after_a_wrapped_template_label_is_still_offered():
+    assert _grant_prose(text=f"{_WRAPPED_AWARD_SOURCE}\t{PROSE}", agency="Larchmont Trust") == [PROSE]
+
+
+def test_an_answered_label_s_closing_line_goes_with_it_and_does_not_join_the_prose_before():
+    # The label's second line opens in lower case: left behind, it reads as
+    # the next printed line of the paragraph above it.
+    paragraph = ["This award let me lead the departmental curriculum committee for",
+                 "ten years and supervise the", "graduate trainees in physiology"]
+    text = "\t".join([*paragraph, _WRAPPED_AWARD_SOURCE])
+    assert _grant_prose(text=text, agency="Larchmont Trust") == [" ".join(paragraph)]
+
+
 def test_prose_stage_4_put_in_a_field_no_renderer_reads_is_still_offered():
     # `duties` is no D1 rendered field (`_RENDERED_FIELDS`), so holding the
     # prose there does not make it the record: it reaches the page nowhere.

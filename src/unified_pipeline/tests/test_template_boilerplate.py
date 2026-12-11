@@ -23,11 +23,14 @@ if str(_SRC) not in sys.path:
 
 from unified_pipeline.core.template_boilerplate import (  # noqa: E402
     filter_template_instructions,
+    holds_words,
     is_foreign_template_instruction,
     is_near_template_instruction,
     is_template_instruction,
     is_template_label_line,
     is_unanswered_prompt,
+    wrapped_template_label,
+    wrapped_template_labels,
 )
 
 # --- Boilerplate that leaked into run B2RRRA. MUST be detected (return True). ---
@@ -623,3 +626,97 @@ def test_unreadable_phrase_file_logs_the_class_and_keeps_the_text_at_debug(tmp_p
     assert not any("is not a list of strings" in m for m in above_debug)
     assert any(r.levelno == logging.DEBUG and "is not a list of strings" in r.getMessage()
                for r in caplog.records)
+
+
+# --- #2068: a template label the source wrapped over two lines -----------------
+
+_AWARD_SOURCE = "award source: (funding agency \u2013 federal, foundation, industry; type of grant)"
+
+
+@pytest.mark.parametrize("first, second, label, answer", [
+    # The label column's line break falls inside the label; the answer sits
+    # beside its first line. Another revision's comma for the dash still reads.
+    ("Award Source: (funding agency, federal, Larchmont Trust",
+     "foundation, industry; type of grant)*", _AWARD_SOURCE, "Larchmont Trust"),
+    ("Award Source: (funding agency \u2013 federal,\tLarchmont Trust (pilot).",
+     "foundation, industry; type of grant)*", _AWARD_SOURCE, "Larchmont Trust (pilot)."),
+    # A table row whose label cell breaks: the answer follows the cell separator.
+    ("Award Source: | Larchmont Trust", "(funding agency, type of grant)",
+     "award source (funding agency, type of grant)", "Larchmont Trust"),
+    # A one-word tail, and no answer written.
+    ("Non-financial support (e.g. drugs or services", "provided):",
+     "non-financial support (e.g., drugs or services provided)", ""),
+    # The hint under a label is the label's own second line.
+    ("Duration of support: 2031-2034", "(mm/yyyy-mm/yyyy)",
+     "duration of support (mm/yyyy-mm/yyyy)", "2031-2034"),
+])
+def test_a_wrapped_template_label_is_read_with_its_answer(first, second, label, answer):
+    assert wrapped_template_label(first, second) == (label, answer)
+
+
+@pytest.mark.parametrize("first, second", [
+    # The second line holds more than the label's closing words.
+    ("Award Source: (funding agency, federal, Larchmont Trust",
+     "foundation, industry; type of grant)* and a second funder"),
+    # The second line is not the label's tail at all.
+    ("Award Source: (funding agency, federal, Larchmont Trust", "Project title: Glade Study"),
+    # The first line does not open with the rest of the label.
+    ("Funded by a federal agency, Larchmont Trust", "foundation, industry; type of grant)*"),
+    # A whole label on one line beside its answer is not wrapped.
+    ("Award Source: (funding agency, federal, foundation, industry; type of grant)*", "Larchmont Trust"),
+    # The second line ends as the label does but is not its closing words.
+    ("Award Source: (funding agency, federal, Larchmont Trust", "a different kind of grant"),
+    # A short label is never read as wrapped: "Current Research Funding" is
+    # under the floor, and these are two lines of the CV's own.
+    ("Current Research projects, 2031", "Funding"),
+    # A protected heading is never read as wrapped, however long: this is
+    # the CV's own section heading on two lines, and nothing is its answer.
+    ("Postdoctoral Training (include Glade Hospital", "residency/fellowships)"),
+    ("Peer-reviewed research Glade Study, 2031", "articles"),
+    # One opening word is not enough to call what follows it an answer.
+    ("Name Rowan Example", "of Principal Investigator:"),
+    ("", "foundation, industry; type of grant)*"),
+    ("Award Source: (funding agency, federal, Larchmont Trust", ""),
+])
+def test_lines_that_are_not_one_wrapped_label_are_left_alone(first, second):
+    assert wrapped_template_label(first, second) is None
+
+
+def test_wrapped_labels_are_found_among_an_entry_s_tab_joined_lines():
+    text = ("Award Source: (funding agency, federal, Larchmont Trust\t"
+            "foundation, industry; type of grant)*\tProject title: Glade Study\t"
+            "Non-financial support (e.g. drugs or services\tprovided):")
+    assert [(found.label.split(":")[0].split(" (")[0], found.answer)
+            for found in wrapped_template_labels(text)] == [
+        ("award source", "Larchmont Trust"), ("non-financial support", "")]
+    assert wrapped_template_labels("Larchmont Trust\tGlade Study, 2031-2034") == []
+
+
+def test_of_two_labels_one_line_pair_fits_the_longer_is_read(monkeypatch):
+    # Two revisions of one label, the shorter's opening words the start of
+    # the longer's (16 such pairs in the tracked phrase list). Read as the
+    # shorter, the rest of the longer label would be the "answer".
+    import unified_pipeline.core.template_boilerplate as tb
+    shorter = "award source (type of grant awarded)"
+    longer = "award source funding agency (type of grant awarded)"
+    lines = ("Award Source funding agency: Larchmont Trust", "(type of grant awarded)")
+    for known in ([shorter, longer], [longer, shorter]):
+        monkeypatch.setattr(tb, "_WRAPPABLE_LABELS", tb._wrappable_labels(known))
+        assert wrapped_template_label(*lines) == (longer, "Larchmont Trust")
+
+
+@pytest.mark.parametrize("text, wanted, held", [
+    ("Larchmont Trust (R01 ZZ000000)", "r01-zz000000", True),    # words, not punctuation or case
+    ("The Larchmont Trust, New York", "Larchmont Trust", True),
+    ("Larchmont Trust", "Larchmont Trust", True),
+    ("Larchmont Hospital Fund", "PI", False),                    # letters inside a word
+    ("Larchmont Trust 20315", "2031", False),                    # digits inside a number
+    ("Trust for Larchmont", "Larchmont Trust", False),           # in order
+    ("Larchmont Family Trust", "Larchmont Trust", False),        # unbroken
+    ("Larchmont", "Larchmont Trust", False),
+    ("Larchmont Trust", "", False),
+    ("", "Larchmont Trust", False),
+    ("Larchmont Trust", " - ", False),                           # no word to hold
+])
+def test_holds_words_compares_whole_words_in_an_unbroken_run(text, wanted, held):
+    assert holds_words(text, wanted) is held
