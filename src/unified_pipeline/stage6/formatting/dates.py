@@ -95,8 +95,8 @@ DATE_FORMATS = MappingProxyType({
     'M2C': 'mm/yy',
     'M2D': 'mm/yyyy',     # Patents: filing/issue dates; template specifies no format
     'N2': 'mm/yyyy',      # Training Grants: Duration of support (mm/yyyy-mm/yyyy) (#1710)
-    'N3A': 'yyyy',        # Mentoring
-    'N3B': 'yyyy',
+    'N3A': 'mm/yyyy',     # Mentees: Mentoring Period (mm/yyyy-mm/yyyy) (owner decision 2026-12-11)
+    'N3B': 'mm/yyyy',
     'O': 'yyyy',          # Leadership
     'P': 'yyyy',          # Committees: Dates (yyyy-yyyy)
     'Q1': 'yyyy',         # Service activities

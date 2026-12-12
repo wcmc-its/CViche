@@ -1438,6 +1438,17 @@ def test_n2_dates_are_mm_yyyy():
     assert DATE_FORMATS["N2"] == "mm/yyyy"
 
 
+@pytest.mark.parametrize("code", ["N3A", "N3B"])
+def test_mentee_dates_are_mm_yyyy(code):
+    """The mentee table's label reads "Mentoring Period (mm/yyyy-mm/yyyy)",
+    and the owner ruled its cell prints that way (2026-12-11), as N2's does;
+    before, both codes were 'yyyy'. A year alone stays a year."""
+    from unified_pipeline.stage6.formatting import DATE_FORMATS
+    assert DATE_FORMATS[code] == "mm/yyyy"
+    assert format_date_for_section("2031-07", code) == "07/2031"
+    assert format_date_for_section("2031", code) == "2031"
+
+
 @pytest.mark.parametrize("start, end, expected", [
     ("2000-11", "2002-06", "11/2000-06/2002"),          # both months stated
     ("November 2000", "June 2002", "11/2000-06/2002"),

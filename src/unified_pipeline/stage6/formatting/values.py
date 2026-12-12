@@ -31,6 +31,8 @@ from ..normalization import (
     resolve_publication,
     written_month_dates,
 )
+from ..parsing.dates import _MONTH_NAME_TO_NUM, _parse_date_components
+from .dates import format_date_for_section
 
 # Money is quantized to cents under a named rounding policy rather than
 # whatever a binary float's repr happens to do (round-2 review of #481,
@@ -704,31 +706,77 @@ _NAMES_A_WORD_RE = re.compile(r'[A-Za-z]')
 
 def _written_in_source(value: str, source_text: str) -> bool:
     """True when `value` appears in `source_text` exactly as stored, not as
-    part of a longer number ("1999-02" in "1999-02 PhD", not in "1999-021")."""
-    return bool(re.search(rf'(?<![\d/]){re.escape(value)}(?![\d/])', source_text))
+    part of a longer number ("1999-02" in "1999-02 PhD", not in "1999-021")
+    or of two dotted dates ("2031-08" in "08.2031-08.2034", LFFKVV)."""
+    return bool(re.search(rf'(?<![\d/])(?<!\d\.){re.escape(value)}(?![\d/])(?!\.\d)',
+                          source_text))
 
 
-def _mentee_date(value: str, source_text: str, *, keep_written: bool = True) -> str:
-    """One date of a mentee period, as the bare year it names.
+#: The key of the mentee tables' date format in `DATE_FORMATS`: N3A's, and
+#: N3B holds the same one (mm/yyyy, the template's own row label).
+_MENTEE_DATE_CODE = 'N3A'
 
-    A completion, visit or class year stored with a month or season stage 4
-    added ("2007-05", "2005-Summer") renders as its year, the way the N3A/N3B
-    rows read everywhere else (`DATE_FORMATS` gives both codes 'yyyy'). Each
-    end of a range renders the same way, so "2019-08" to "2020-06" reads
-    "2019-2020", not the raw "2019-08-2020-06" (EBYSBC autopsy, class E21).
+#: A month's name or abbreviation as a CV line writes it, a digit allowed
+#: right beside it ("May", "Sept", "DEC", "Nov2031"). Read only when
+#: capitalised, so the verb "may" is not one.
+_MONTH_WORD_RE = re.compile(
+    rf"(?<![A-Za-z])(?:{'|'.join(sorted(_MONTH_NAME_TO_NUM, key=len, reverse=True))})(?![A-Za-z])",
+    re.IGNORECASE)
+
+
+def _source_gives_month(month: int, year: str, source_text: str) -> bool:
+    """True when `source_text` writes `month`: by name, anywhere in the line
+    ("May - July 2031" gives both), or as a number beside `year` ("7/2031",
+    "07/01/2031", "7/31", "7/'31", "2031.07"). "2031-07" and "2031/07" are
+    not read as one: a CV writes the years 2031 to 2107, or the academic
+    year 2031-32, the same way (RXYBVF; see `_mentee_date`).
+
+    Stage 4 stores a season as a month the CV never wrote ("Summer 2031" as
+    2031-06 to 2031-08); a stored month the line does not write is not
+    printed (owner decision 2026-12-11: never invent a month).
+    """
+    if any(word[0].isupper() and _MONTH_NAME_TO_NUM[word.lower()] == month
+           for word in _MONTH_WORD_RE.findall(source_text)):
+        return True
+    return bool(re.search(
+        rf"(?<![\d/])0?{month}(?:[/.-](?:\d{{1,2}}[/.-])?{year}"         # 7/2031, 07.01.2031
+        rf"|/(?:\d{{1,2}}/)?['\u2019]?{year[2:]})(?![\d/])"              # 7/31, 7/1/'31
+        rf"|(?<!\d){year}\.0?{month}(?!\d)", source_text))             # 2031.07
+
+
+def _mentee_date(value: str, source_text: str, *, keep_written: bool = True,
+                 keep_month: bool = True) -> str:
+    """One date of a mentee period, as mm/yyyy when the CV gave its month
+    and as the bare year otherwise.
+
+    The format is `DATE_FORMATS`' for the mentee codes, the template's own
+    "Mentoring Period (mm/yyyy-mm/yyyy)" (owner decision 2026-12-11; N2 moved
+    the same way in #1710). A stored month prints only when the entry's text
+    writes that month (`_source_gives_month`), so a completion, visit or
+    class year stage 4 stored with a month or season of its own ("2005-Summer",
+    "Summer 2031" as "2031-06") still renders as its year. Each end of a
+    range renders the same way, so "2019-08" to "2020-06" reads
+    "08/2019-06/2020", not the raw "2019-08-2020-06" (EBYSBC autopsy, class
+    E21). `keep_month` off renders the year whatever is stored (see
+    `_mentee_range`).
 
     Two exceptions keep what the CV wrote. A value the source text carries
     verbatim renders as written: "1999-02" there is the author's own
     1999-2002 range, which stage 4 stored as a year-month end date (class 2,
-    2026-10-02 s7ab autopsy, RXYBVF), and cutting it to "1999" would state
-    a wrong year (`keep_written`; see `_mentee_range` for when it is off).
+    2026-10-02 s7ab autopsy, RXYBVF), and reading it as a date would state
+    a wrong one (`keep_written`; see `_mentee_range` for when it is off).
     A value holding no single four-digit year is rendered as stored rather
     than guessed at.
     """
     if keep_written and _written_in_source(value, source_text):
         return value
     years = _FOUR_DIGIT_YEAR_RE.findall(value)
-    return years[0] if len(years) == 1 else value
+    if len(years) != 1:
+        return value
+    month = _parse_date_components(value)[1]
+    if keep_month and month and _source_gives_month(month, years[0], source_text):
+        return format_date_for_section(value, _MENTEE_DATE_CODE)
+    return years[0]
 
 
 def _mentee_range(start: str, end: str, source_text: str) -> str:
@@ -736,15 +784,23 @@ def _mentee_range(start: str, end: str, source_text: str) -> str:
     when they then read the same.
 
     When only one end keeps a month or season the CV wrote ("1999-September
-    1999", "Fall 2018-2019"), both ends render as their years, so the range
+    1999", "Fall 2018-2019"), neither end is kept as written, so the range
     reads in one format (#1432, ZEIGYO, CAGLNY). Both ends written with one
     ("June 1999-September 1999") are left as the CV wrote them.
+
+    After a start that is a year alone, the end's stored month is not
+    printed: "2016-06/2018" reads as one ISO month and a stray year, the
+    reason N2's range drops it too (`_end_at_start_precision`, #1342).
     """
+    keep_written = True
     ends = [_mentee_date(value, source_text) for value in (start, end)]
     if len({bool(_NAMES_A_WORD_RE.search(text)) for text in ends}) > 1:
+        keep_written = False
         ends = [_mentee_date(value, source_text, keep_written=False)
                 for value in (start, end)]
     first, last = ends
+    if _FOUR_DIGIT_YEAR_RE.fullmatch(first):
+        last = _mentee_date(end, source_text, keep_written=keep_written, keep_month=False)
     return first if first == last else f"{first}-{last}"
 
 
@@ -766,8 +822,8 @@ _CENTURY_YEAR_RE = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
 def _class_year_phrase(period: str, source_text: str) -> str:
     """The source line's one class-of or expected-completion phrase, first
     letter capitalised, when `period` renders only its year ("2028", or
-    "2028-present" for an ongoing mentee) and the line writes no other year;
-    '' otherwise (#2004).
+    "2028-present" for an ongoing mentee; "05/2028" when the line names the
+    month) and the line writes no other year; '' otherwise (#2004).
 
     "Class of 2028" cut to "2028" reads as the year the mentorship ran, not
     the year the mentee graduates. A line with two such phrases or a second
@@ -779,8 +835,9 @@ def _class_year_phrase(period: str, source_text: str) -> str:
     year = phrases[0].group('class_year') or phrases[0].group('expected_year')
     if set(_CENTURY_YEAR_RE.findall(source_text)) != {year}:
         return ''
-    # The two shapes `_mentee_period` gives one year: alone, or open-ended.
-    if not re.fullmatch(rf"{year}(?:-present)?", period):
+    # The shapes `_mentee_period` gives one year: alone or after its month,
+    # and either open-ended.
+    if not re.fullmatch(rf"(?:\d{{2}}/)?{year}(?:-present)?", period):
         return ''
     phrase = ' '.join(phrases[0].group(0).split())
     return phrase[0].upper() + phrase[1:]
@@ -820,8 +877,8 @@ def _mentee_period(fields: Mapping[str, Any], *, ongoing: bool,
     Every date renders through `_mentee_date`, the start of an open range
     and both ends of a closed one (`_mentee_range`) included, and a closed range whose ends
     then read the same is one value: "2011" rather than "2011-2011", and
-    "2021" rather than "2021-08-2021-12" (EBYSBC autopsy, class E21). An
-    end date that is a word ("present") passes through as written.
+    "08/2021-12/2021" rather than "2021-08-2021-12" (EBYSBC autopsy, class
+    E21). An end date that is a word ("present") passes through as written.
 
     A start date that is itself a closed period (`_CLOSED_PERIOD_RE`), with
     no end date, already states its end: it renders as stored and never

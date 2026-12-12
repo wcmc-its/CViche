@@ -1030,7 +1030,7 @@ def _class_record(text=_CLASS_LINE, **fields):
 def test_a_class_of_mentoring_period_keeps_the_period_it_stands_in_for():
     record = _class_record()
 
-    assert (record.mentoring_period, record.planner_period) == ("Expected Graduation June 2024", "2024")
+    assert (record.mentoring_period, record.planner_period) == ("Expected Graduation June 2024", "06/2024")
 
 
 @pytest.mark.parametrize("text, fields, period", [
@@ -1071,7 +1071,7 @@ def test_the_planner_reads_a_class_of_period_cell_as_the_period():
 
     para = _period_paragraph(table)
     assert para.text == "Expected Graduation June 2024"  # the cell prints the phrase
-    assert gen._planner_lines == {para._p: ("Expected Graduation June 2024", ("2024",))}
+    assert gen._planner_lines == {para._p: ("Expected Graduation June 2024", ("06/2024",))}
 
 
 @pytest.mark.parametrize("record", [
