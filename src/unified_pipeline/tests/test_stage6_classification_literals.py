@@ -141,14 +141,14 @@ def test_labelled_dea_and_npi_route_to_their_slots():
 
 def test_fused_npi_prefix_still_routes_to_npi_slot():
     """Extraction sometimes fuses the label into the number itself
-    ("NPI15180546000", corpus CV HU4DXA). A plain \\bNPI\\b would reject it
+    ("NPI10000000040", corpus CV HU4DXA). A plain \\bNPI\\b would reject it
     -- a digit after the I is not a word boundary -- and demote a real NPI
     to a state-less licence row."""
     rows, dea, npi = _render_licensure([
-        _f1("NPI15180546000", number="NPI15180546000"),
+        _f1("NPI10000000040", number="NPI10000000040"),
     ])
     assert rows == []
-    assert npi == "NPI15180546000"
+    assert npi == "NPI10000000040"
     assert dea == ""
 
 

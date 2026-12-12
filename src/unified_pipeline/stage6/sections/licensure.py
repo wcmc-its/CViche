@@ -33,7 +33,7 @@ shape alone cannot do it (#573):
 
 - the `license_type` field, when stage 4 extracted one;
 - else the word "NPI" or "DEA" in the entry's raw text, at a word start and
-  not running on into letters (a fused "NPI15180546000" still counts) -- the
+  not running on into letters (a fused "NPI10000000040" still counts) -- the
   old substring test fired on any entry mentioning "Dean"; the agency's full
   name ("Drug Enforcement Administration") counts as the DEA label, in the
   raw text or in the state field it was extracted into (#1217). A raw-text
@@ -135,7 +135,7 @@ logger = logging.getLogger(__name__)
 # not running on into letters: the old substring test
 # ('DEA' in text.upper()) consumed any licence row whose text mentioned
 # "Dean". A trailing DIGIT is allowed because extraction sometimes fuses
-# the label into the number itself ("NPI15180546000" on corpus CV HU4DXA),
+# the label into the number itself ("NPI10000000040" on corpus CV HU4DXA),
 # and a plain \b would reject exactly those. Shape tests are a tiebreak
 # only -- see _classify_licensure_entry.
 _NPI_LABEL_RE = re.compile(r'\bNPI(?![A-Za-z])', re.IGNORECASE)
