@@ -25,7 +25,7 @@ import os
 import re
 import sys
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -911,41 +911,72 @@ def _repeated_line_fault(lines: list[str], records: list[Mapping[str, Any]],
 _LINE_FUSED = 'line_fused'
 
 
-def _holds_own_value(record: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
-    """Whether `record` holds a value, dates aside, that no value of `other`
-    in the same field begins with: something a line for `other` has no reason
-    to show. 'Knot Tying' is not such a value beside 'Knot Tying Review
-    Session', whose line shows both by showing its own."""
+def _own_values(record: Mapping[str, Any], other: Mapping[str, Any]) -> list[tuple[str, ...]]:
+    """The values of `record` (`_phrase`), dates aside, that no value of
+    `other` in the same field begins with: what a line for `other` has no
+    reason to show. 'Knot Tying' is not such a value beside 'Knot Tying
+    Review Session', whose line shows both by showing its own; a role is,
+    beside a record that has none, whatever their titles share."""
+    own = []
     for key in record:
         theirs = [_phrase(value) for value in _strings(other.get(key))]
         for value in _strings(record[key]):
             phrase = _phrase(value)
             if (phrase and not _is_date_value(key, _normalized(value))
                     and not any(their[:len(phrase)] == phrase for their in theirs)):
-                return True
-    return False
+                own.append(phrase)
+    return own
 
 
-def _fused_line_fault(lines: list[str], records: list[Mapping[str, Any]],
-                      entry_text: str) -> int | None:
+def _take_each(words: list[str], phrases: Iterable[tuple[str, ...]], taken: set[int]) -> bool:
+    """Mark each of `phrases` in `words` (`_take_words`), the longest first;
+    whether every one was there."""
+    return all([_take_words(words, phrase, taken)
+                for phrase in sorted(phrases, key=lambda p: (-len(p), p))])
+
+
+def _shows_other_record(line: str, record: Mapping[str, Any], other_line: str,
+                        other: Mapping[str, Any]) -> bool:
+    """Whether `line`, the reply's line for `record`, also shows `other`,
+    whose line is `other_line`: each value `other` holds of its own
+    (`_own_values`), in words that are neither `record`'s values nor what
+    `other_line` says besides the two records' values.
+
+    The rest of the other line is what the two lines share, however the model
+    worded it: a venue, a series name no field holds. A 'Tides' there ('Tides
+    and Currents Series') is on both lines and shows no record; it is set
+    aside once per time the other line writes it. A record with no value of
+    its own is shown by any line for a record with more: 'Knots, Lecturer'
+    beside a record that is only 'Knots', '2019-2021' beside '2020'.
+    """
+    own = _own_values(other, record)
+    values = [_phrase(value) for value in _strings(record)]
+    words = list(_phrase(line))
+    taken: set[int] = set()
+    _take_each(words, values, taken)
+    context = list(_phrase(other_line))
+    told: set[int] = set()
+    _take_each(context, [*map(_phrase, _strings(other)), *values], told)
+    for place, word in enumerate(context):
+        if place not in told:
+            _take_words(words, (word,), taken)
+    return bool(own) and _take_each(words, own, taken)
+
+
+def _fused_line_fault(lines: list[str], records: list[Mapping[str, Any]]) -> int | None:
     """The place in `lines` (one per record) of the first line that also
     shows another record which has its own, different line, or None.
 
     ONE ID, ONE RECORD: the reply may give the first id of a lecture series
     all five topics on one line and each other id its own topic (HHXCUI 87,
-    89), so every line is distinct and four topics are on the page twice.
-    A line shows another record when it shows both (`_shows_each_record`)
-    and that record holds a value of its own (`_holds_own_value`). Without
-    one, any line for a record with more values shows both: 'Knots,
-    Lecturer' beside a record that is only 'Knots', '2019-2021' beside
-    '2020'. One id's line is not replaced alone (the entry's words are
-    checked as a whole, `fields_text`), so the entry is rejected like any
-    other misstated line.
+    89), so every line is distinct and four topics are on the page twice
+    (`_shows_other_record`). One id's line is not replaced alone (the
+    entry's words are checked as a whole, `fields_text`), so the entry is
+    rejected like any other misstated line.
     """
     for place, (line, record) in enumerate(zip(lines, records, strict=True)):
         for other_line, other in zip(lines, records, strict=True):
-            if (other_line != line and _holds_own_value(other, record)
-                    and _shows_each_record(line, [record, other], entry_text)):
+            if other_line != line and _shows_other_record(line, record, other_line, other):
                 return place
     return None
 
@@ -984,7 +1015,7 @@ def accepted_formatted_text(entry: Mapping[str, Any], entry_ids: list[str],
     fault = _repeated_line_fault(lines, records[:len(lines)], entry_text)
     if fault is not None:
         return Acceptance(None, f'{entry_ids[fault]}:{_LINE_REPEATED}')
-    fault = _fused_line_fault(lines, records[:len(lines)], entry_text)
+    fault = _fused_line_fault(lines, records[:len(lines)])
     if fault is not None:
         return Acceptance(None, f'{entry_ids[fault]}:{_LINE_FUSED}')
     return Acceptance('\n'.join(dict.fromkeys(lines)), restored_ids=tuple(restored_ids))

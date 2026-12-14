@@ -1002,6 +1002,143 @@ def test_5c_a_line_is_not_fused_with_a_record_that_holds_nothing_of_its_own():
         s5c.Acceptance(None, "EC-0001:line_fused")
 
 
+def _dated(records: list[dict], text: str) -> dict:
+    """A K4 entry of these records, each in 2020-2021 (invented values)."""
+    records = [{**record, "start_date": "2020", "end_date": "2021"} for record in records]
+    return {"taxonomy_code": "K4", "element_idx_start": 11, "text": f"{text} 2020-2021",
+            "extracted_fields": {**records[-1], "stage4_records": records}}
+
+
+def _titled(*titles: str, **shared: str) -> list[dict]:
+    return [{"activity_title": title, **shared} for title in titles]
+
+
+@pytest.mark.parametrize("records, text, lines", [
+    # A series name no field holds, on both lines, with a topic's word in it.
+    (_titled("Tides", "Spring Tides Workshop", institution="Harbor Hall"),
+     "Tides and Currents Series, Harbor Hall - Tides, Spring Tides Workshop",
+     ["Tides (Harbor Hall; Tides and Currents Series)",
+      "Spring Tides Workshop (Harbor Hall; Tides and Currents Series)"]),
+    (_titled("Sepsis", "Shock", institution="Harbor Hall"),
+     "Sepsis and Shock Lecture Series, Harbor Hall - Sepsis, Shock",
+     ["Sepsis (Harbor Hall; Sepsis and Shock Lecture Series)",
+      "Shock (Harbor Hall; Sepsis and Shock Lecture Series)"]),
+    # A venue no field holds.
+    (_titled("Surgery", "Anatomy"), "Department of Surgery Grand Rounds - Surgery, Anatomy",
+     ["Surgery (Department of Surgery Grand Rounds)",
+      "Anatomy (Department of Surgery Grand Rounds)"]),
+    (_titled("Introduction to Sailing", "Sailing"),
+     "Harbor Sailing Club - Introduction to Sailing, Sailing",
+     ["Introduction to Sailing (Harbor Sailing Club)", "Sailing (Harbor Sailing Club)"]),
+    ([{"activity_title": "Knots", "audience": "residents"},
+      {"activity_title": "Knots", "audience": "students"}],
+     "Knots, residents; Knots, students. Residents Hall",
+     ["Knots (residents; Residents Hall)", "Knots (students; Residents Hall)"]),
+    # A field the records share that is one record's title.
+    (_titled("Neonatology", "Pediatrics", department="Pediatrics"),
+     "Pediatrics: Neonatology, Pediatrics",
+     ["Neonatology (Pediatrics)", "Pediatrics (Pediatrics)"]),
+    # A shared field the model reworded, so it is not found as the field.
+    (_titled("Surgery", "Anatomy", institution="Harbor University Department of Surgery"),
+     "Surgery, Anatomy. Harbor University Department of Surgery",
+     ["Surgery (Department of Surgery, Harbor University)",
+      "Anatomy (Department of Surgery, Harbor University)"]),
+    # A record's own venue inside its own title: the title takes its words first.
+    ([{"institution": "Harbor Hall", "activity_title": "Harbor Hall Tours"},
+      {"institution": "Harbor Hall", "activity_title": "Tours"}],
+     "Harbor Hall Tours, Tours. Harbor Hall",
+     ["Harbor Hall Tours (Harbor Hall)", "Tours (Harbor Hall)"]),
+    # One of the other record's two own values, inside this record's own
+    # place as the model reworded it: the other record's title is not here.
+    ([{"activity_title": "Pond Walk", "location": "East Shore, Mill Pond"},
+      {"activity_title": "Bird Count", "location": "Mill Pond"}],
+     "Pond Walk, East Shore, Mill Pond; Bird Count, Mill Pond",
+     ["Pond Walk (Mill Pond, East Shore)", "Bird Count (Mill Pond)"]),
+])
+def test_5c_a_word_both_lines_share_shows_no_other_record(records, text, lines):
+    # Each id has its own correct line. A record's value that also stands in
+    # what the lines share (a series, a venue, a shared field) is not that
+    # record written a second time.
+    lines = [f"**2020-2021** - {line}" for line in lines]
+    assert _own_lines(_dated(records, text), *lines).text == "\n".join(lines)
+
+
+_FIVE_TOPICS = ("Kite Repair", "Sail Trimming", "Knot Boards", "Chart Reading", "Fog Signals")
+
+
+def _series_line(*topics: str) -> str:
+    return f"**2020-2021** - {'; '.join(topics)} (Harbor Hall; Evening Workshop Series)"
+
+
+@pytest.mark.parametrize("place, fused", [
+    (0, _FIVE_TOPICS),          # the first id holds the whole series (HHXCUI 87/89)
+    (4, _FIVE_TOPICS),          # the last id does
+    (0, _FIVE_TOPICS[:3]),      # the first id holds three of the five
+    (2, _FIVE_TOPICS[2:]),      # the third holds its own and the two after it
+    (4, _FIVE_TOPICS[3:]),      # the last holds its own and the one before it
+])
+def test_5c_a_line_holding_other_ids_topics_is_fused_wherever_it_stands(place, fused):
+    # The series name and the venue are on every line; the topics of other
+    # ids on one line are not.
+    entry = _dated(_titled(*_FIVE_TOPICS, institution="Harbor Hall"),
+                   f"Evening Workshop Series, Harbor Hall - {', '.join(_FIVE_TOPICS)}")
+    lines = [_series_line(topic) for topic in _FIVE_TOPICS]
+    assert _own_lines(entry, *lines).text == "\n".join(lines)
+    lines[place] = _series_line(*fused)
+    assert _own_lines(entry, *lines) == \
+        s5c.Acceptance(None, f"EC-{place + 1:04d}:line_fused")
+
+
+def test_5c_a_line_for_two_records_beside_the_second_record_own_line_is_fused():
+    entry = _dated(_titled("Kite Repair", "Sail Trimming", institution="Harbor Hall"),
+                   "Harbor Hall - Kite Repair, Sail Trimming")
+    assert _own_lines(entry, "**2020-2021** - Kite Repair; Sail Trimming (Harbor Hall)",
+                      "**2020-2021** - Sail Trimming (Harbor Hall)") == \
+        s5c.Acceptance(None, "EC-0001:line_fused")
+    # A venue the model reworded is found as no field; the topics still are.
+    entry = _dated(_titled("Kite Repair", "Sail Trimming",
+                           institution="Harbor University Department of Sailing"),
+                   "Kite Repair, Sail Trimming. Harbor University Department of Sailing")
+    venue = "(Department of Sailing, Harbor University)"
+    assert _own_lines(entry, f"**2020-2021** - Kite Repair; Sail Trimming {venue}",
+                      f"**2020-2021** - Sail Trimming {venue}") == \
+        s5c.Acceptance(None, "EC-0001:line_fused")
+    # The second line names the first record's walk in passing: those words
+    # are the first record's, not context that sets 'Mill Pond' aside.
+    records = [{"activity_title": "Pond Walk"},
+               {"activity_title": "Bird Count", "location": "Mill Pond"}]
+    entry = _dated(records, "Pond Walk; Bird Count after the Pond Walk, Mill Pond")
+    assert _own_lines(entry, "**2020-2021** - Pond Walk; Bird Count (Mill Pond)",
+                      "**2020-2021** - Bird Count, after the Pond Walk (Mill Pond)") == \
+        s5c.Acceptance(None, "EC-0001:line_fused")
+
+
+def test_5c_a_role_written_on_the_line_of_a_record_without_one_is_fused():
+    # The first title begins the second, so the titles tell nothing; the
+    # role is the first record's alone and is written on both lines.
+    records = [{"activity_title": "Dock Crew", "role": "Crew Leader"},
+               {"activity_title": "Dock Crew Safety Council"}]
+    entry = _dated(records, "Crew Leader, Dock Crew; Dock Crew Safety Council")
+    assert _own_lines(entry, "**2020-2021** - Dock Crew, Crew Leader",
+                      "**2020-2021** - Dock Crew Safety Council, Crew Leader") == \
+        s5c.Acceptance(None, "EC-0002:line_fused")
+    lines = ["**2020-2021** - Dock Crew, Crew Leader", "**2020-2021** - Dock Crew Safety Council"]
+    assert _own_lines(entry, *lines).text == "\n".join(lines)
+
+
+def test_5c_an_open_end_however_capitalised_is_a_date_not_a_value_of_its_own():
+    # Both posts are still held; stage 4 kept one end as 'current' and the
+    # other as 'Present'. 'Present' on the first line is its own open end.
+    records = [{"activity_title": "Tide Log", "institution": "Harbor Hall",
+                "start_date": "2019", "end_date": "current"},
+               {"activity_title": "Tide Log", "institution": "Harbor Hall",
+                "start_date": "2015", "end_date": "Present"}]
+    entry = {"text": "Tide Log, Harbor Hall 2019-current; 2015-Present",
+             "extracted_fields": {**records[-1], "stage4_records": records}}
+    lines = ["**2019-Present** - Tide Log (Harbor Hall)", "**2015-Present** - Tide Log (Harbor Hall)"]
+    assert _own_lines(entry, *lines).text == "\n".join(lines)
+
+
 def test_5c_one_record_entry_with_semicolons_is_not_a_fused_line():
     fields = {"activity_title": "Knots; Tides; Charts", "institution": "Harbor Hall",
               "start_date": "2020", "end_date": "2021"}
