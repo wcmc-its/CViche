@@ -919,6 +919,97 @@ def test_5c_repeated_line_rejection_names_the_first_id_that_holds_the_line():
         s5c.Acceptance(None, "EC-0005:line_repeated")
 
 
+def _own_lines(entry: dict, *lines: str) -> s5c.Acceptance:
+    """What 5c decides when the reply gives the ids of `entry` these `lines`, in order."""
+    ids = [f"EC-{n:04d}" for n in range(1, len(lines) + 1)]
+    return s5c.accepted_formatted_text(entry, ids, dict(zip(ids, lines, strict=True)))
+
+
+def test_run_stage_5c_rejects_a_line_that_also_holds_the_topics_of_other_ids(
+        tmp_path, monkeypatch):
+    # HHXCUI 87/89: the first id got the whole series, each other id its own
+    # topic. No two lines are alike, and two topics would be on the page
+    # twice. The series name is in no field, so the entry renders unformatted.
+    lines = [_SERIES_LINE,
+             "**2020-2021** - Sail Trimming (Harbor Hall; Evening Workshop Series)",
+             "**2020-2021** - Knot Boards (Harbor Hall; Evening Workshop Series)"]
+    reply = "".join(f"- [EC-{n:04d}] {line}\n" for n, line in enumerate(lines, 1))
+    out = _run_5c(tmp_path, monkeypatch, [_series_entry()], reply)
+    assert "formatted_text" not in out["entries"][0]["extracted_fields"]
+    assert out["stage_5c"]["entries_rejected"] == [
+        {"element_idx_start": 7, "taxonomy_code": "K4",
+         "reason": "EC-0001:line_fused", "renders": "unformatted"}]
+    assert out["stage_5c"]["entries_formatted"] == 0
+
+
+def test_run_stage_5c_writes_each_record_once_when_one_id_holds_every_title(
+        tmp_path, monkeypatch):
+    # The fields can write this entry: each topic once, one line per record.
+    entry = _workshops("Kite Repair", "Sail Trimming", "Knot Boards")
+    reply = ("- [EC-0001] **2020-2021** - Kite Repair; Sail Trimming; Knot Boards (Harbor Hall)\n"
+             "- [EC-0002] **2020-2021** - Sail Trimming (Harbor Hall)\n"
+             "- [EC-0003] **2020-2021** - Knot Boards (Harbor Hall)\n")
+    out = _run_5c(tmp_path, monkeypatch, [entry], reply)
+    assert out["entries"][0]["extracted_fields"]["formatted_text"] == (
+        "**2020-2021** - Kite Repair (Harbor Hall)\n**2020-2021** - Sail Trimming (Harbor Hall)\n"
+        "**2020-2021** - Knot Boards (Harbor Hall)")
+    assert out["stage_5c"]["entries_rejected"] == [
+        {"element_idx_start": 9, "taxonomy_code": "K4",
+         "reason": "EC-0001:line_fused", "renders": "stage_4_fields"}]
+
+
+def test_5c_fused_line_rejection_names_the_id_whose_line_shows_another_record():
+    entry = _workshops("Kite Repair", "Sail Trimming", "Knot Boards")
+    assert _own_lines(entry, "**2020-2021** - Kite Repair (Harbor Hall)",
+                      "**2020-2021** - Kite Repair; Sail Trimming (Harbor Hall)",
+                      "**2020-2021** - Knot Boards (Harbor Hall)") == \
+        s5c.Acceptance(None, "EC-0002:line_fused")
+    # Two ids share the line for the whole series and the third has its own:
+    # the shared line shows each of its two records, and the third's as well.
+    series = "**2020-2021** - Kite Repair; Sail Trimming; Knot Boards (Harbor Hall)"
+    assert _own_lines(entry, series, series, "**2020-2021** - Knot Boards (Harbor Hall)") == \
+        s5c.Acceptance(None, "EC-0001:line_fused")
+
+
+def test_5c_a_line_per_record_is_kept_when_the_records_share_words():
+    # Each line shows its own record only, whatever words the records share.
+    for titles in (("Anatomy Lab 1", "Anatomy Lab 2"),
+                   ("Knots", "Knots review"),
+                   ("Spring Tides", "Tides"),
+                   # The first title begins the second, which has two words more.
+                   ("Knot Tying", "Knot Tying Review Session"),
+                   ("Tide Tables: Spring Tides", "Tide Tables: Neap Currents")):
+        lines = [f"**2020-2021** - {title} (Harbor Hall)" for title in titles]
+        assert _own_lines(_workshops(*titles), *lines).text == "\n".join(lines)
+
+
+def test_5c_a_line_is_not_fused_with_a_record_that_holds_nothing_of_its_own():
+    # The second record is the first without its role, on one of its years,
+    # with an audience stage 4 left empty: the first line shows all the
+    # second holds, and prints nothing twice.
+    records = [{"activity_title": "Pond Walk", "role": "Guide",
+                "start_date": "2019", "end_date": "2021"},
+               {"activity_title": "Pond Walk", "audience": "", "date": "2021"}]
+    entry = {"text": "Pond Walk, guide 2019-2021; Pond Walk 2021",
+             "extracted_fields": {**records[-1], "stage4_records": records}}
+    lines = ["**2019-2021** - Pond Walk, Guide", "**2021** - Pond Walk"]
+    assert _own_lines(entry, *lines).text == "\n".join(lines)
+    # With a place of its own that the first line shows, it is on the page twice.
+    records[1]["location"] = "Mill Pond"
+    entry["text"] += ", Mill Pond"
+    assert _own_lines(entry, "**2019-2021** - Pond Walk, Guide (Mill Pond)",
+                      "**2021** - Pond Walk (Mill Pond)") == \
+        s5c.Acceptance(None, "EC-0001:line_fused")
+
+
+def test_5c_one_record_entry_with_semicolons_is_not_a_fused_line():
+    fields = {"activity_title": "Knots; Tides; Charts", "institution": "Harbor Hall",
+              "start_date": "2020", "end_date": "2021"}
+    entry = {"text": "Knots; Tides; Charts. Harbor Hall 2020-2021", "extracted_fields": fields}
+    line = "**2020-2021** - Knots; Tides; Charts (Harbor Hall)"
+    assert _own_lines(entry, line) == s5c.Acceptance(line)
+
+
 def test_run_stage_5c_multi_record_entry_missing_a_line_is_left_unformatted(tmp_path, monkeypatch):
     out = _run_5c(tmp_path, monkeypatch, [_two_record_entry()],
                   "- [EC-0002] **1995-2001** - Simulation Lab Leader\n")
