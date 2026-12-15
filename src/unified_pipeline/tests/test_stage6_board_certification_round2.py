@@ -1262,6 +1262,73 @@ class TestBoardCellCarriesTheSpecialty:
             ("American Board of Internal Medicine (Cardiovascular Disease)", "98765", "2015"),
         ]
 
+    # #2194 item 46: the board's own name holds the specialty word, so the
+    # specialty the CV writes beside the board was taken for a repeat.
+    @pytest.mark.parametrize("text", [
+        "American Board of Pediatrics \u2013 Pediatrics 11111 03/02/2016",
+        "Pediatrics, American Board\tof Pediatrics 11111 03/02/2016",
+    ])
+    def test_a_specialty_the_line_writes_beside_the_board_is_kept(self, text):
+        gen = _generator()
+        gen._fill_board_certification([
+            {"text": text,
+             "extracted_fields": {"certifying_board": "American Board of Pediatrics",
+                                  "specialty": "Pediatrics",
+                                  "certificate_number": "11111", "year_certified": "2016-03-02"}},
+        ])
+        assert _rows_after_board(gen) == [("American Board of Pediatrics, Pediatrics", "11111", "2016")]
+
+    @pytest.mark.parametrize(("board", "specialty", "text"), [
+        # stage 4 read the specialty off the board's name
+        ("American Board of Pediatrics", "Pediatrics", "American Board of Pediatrics 11111 2017"),
+        # another certification's line names it
+        ("American Board of Pediatrics", "Pediatrics",
+         "American Board of Pediatrics 11111 2017\nSample College of Physicians, Pediatrics"),
+        # the specialty only inside a longer word
+        ("American Board of Surgery", "Surgery", "American Board of Surgery 11111 2017, Neurosurgery unit"),
+        # the board string already carries it after its name
+        ("American Board of Pediatrics, Pediatrics", "Pediatrics",
+         "Pediatrics: American Board of Pediatrics, Pediatrics 11111 2017"),
+        ("American Board of Pediatrics - Pediatrics", "Pediatrics",
+         "Pediatrics: American Board of Pediatrics - Pediatrics 11111 2017"),
+    ])
+    def test_a_specialty_the_cell_already_prints_is_not_printed_twice(self, board, specialty, text):
+        gen = _generator()
+        gen._fill_board_certification([
+            {"text": text,
+             "extracted_fields": {"certifying_board": board, "specialty": specialty,
+                                  "certificate_number": "11111", "year_certified": "2017"}},
+        ])
+        assert _rows_after_board(gen) == [(board, "11111", "2017")]
+
+    @pytest.mark.parametrize("marker", ["fanned_out_from", "last_stage4_record"])
+    def test_a_split_records_text_is_no_evidence_of_a_second_specialty(self, marker):
+        gen = _generator()
+        gen._fill_board_certification([
+            {"text": "American Board of Pediatrics | Pediatrics | 11111 | 2017",
+             marker: {"key": "certifications", "index": 0, "count": 2},
+             "extracted_fields": {"certifying_board": "American Board of Pediatrics",
+                                  "specialty": "Pediatrics",
+                                  "certificate_number": "11111", "year_certified": "2017"}},
+        ])
+        assert _rows_after_board(gen) == [("American Board of Pediatrics", "11111", "2017")]
+
+    @pytest.mark.parametrize(("marker", "cell"), [
+        ({}, "American Board of Pediatrics, Pediatrics"),
+        # a split record's text is no evidence here either
+        ({"last_stage4_record": {"key": "certifications", "index": 1, "count": 2}},
+         "American Board of Pediatrics"),
+    ])
+    def test_the_structured_fallback_keeps_a_specialty_beside_the_board(self, marker, cell):
+        gen = _generator()
+        gen._fill_board_certification([
+            {**marker,
+             "text": "2017-2019: American Board of Pediatrics, Pediatrics, Board Eligible",
+             "extracted_fields": {"certifying_board": "American Board of Pediatrics",
+                                  "specialty": "Pediatrics", "year_certified": "2017, 2019"}},
+        ])
+        assert [row[0] for row in _rows_after_board(gen)] == [cell]
+
     def test_no_specialty_renders_the_board_alone(self):
         gen = _generator()
         gen._fill_board_certification([
