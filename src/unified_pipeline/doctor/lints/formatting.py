@@ -34,6 +34,7 @@ from unified_pipeline.stage_5c_teaching_formatter import (
     REJECTED_RENDERS_KEY,
     TEACHING_CODES,
     _normalized,
+    _phrase,
     _record_dates,
     _strings,
     _years_shown,
@@ -67,17 +68,24 @@ _ROLE_INVENTED = "role_invented"
 # The shapes this lint adds to the post-check's own.
 SHAPE_RECORD_UNFORMATTED = "record_unformatted"
 SHAPE_ID_TAG = "id_tag"
+SHAPE_RECORD_REPEATED = "record_repeated"
 
 # A role word with no evidence in the entry is often the right role anyway
-# (a talk to residents read as 'Presenter'), so it is reported at INFO; the
+# (a talk to residents read as 'Presenter'), so it is reported at INFO.
+# record_repeated is INFO because only 7 stored entries show it, under the 10
+# hand-checked hits a WARN asks for (TPC-REP in doctor/PRECISION.md). The
 # other shapes drop or misplace a fact the record holds, and are WARN.
-_INFO_SHAPES = frozenset({_ROLE_INVENTED})
+_INFO_SHAPES = frozenset({_ROLE_INVENTED, SHAPE_RECORD_REPEATED})
 
 # The title-like fields of one teaching record, across the K schemas.
 _RECORD_TITLE_KEYS = ("course_title", "program_name", "activity_title", "teaching_role")
 # A record of a multi-record entry counts as formatted when at least this
 # share of its title words is in the formatted text.
 _TITLE_WORDS_SHOWN_MIN = 0.5
+# Lines that differ repeat an entry's records when they print at least this many
+# of its titles too often. One title alone can be a word the lines share: a
+# series name that is also the first record's title, an audience.
+_REPEATED_TITLES_MIN = 2
 _TITLE_WORD_MIN_CHARS = 4
 _TITLE_WORD_RE = re.compile(rf"[^\W\d_]{{{_TITLE_WORD_MIN_CHARS},}}")
 _EVIDENCE_CHARS = 120
@@ -116,6 +124,36 @@ def _record_missing(text: str, record: Mapping[str, Any], entry_text: str) -> bo
     return present / len(words) < _TITLE_WORDS_SHOWN_MIN
 
 
+def _padded_words(text: str) -> str:
+    """`text` as its words (`_phrase`) between spaces, so that one such
+    string is in another only as whole words in order."""
+    return f" {' '.join(_phrase(text))} "
+
+
+def _titles_repeated(lines: list[str], records: list[Mapping[str, Any]]) -> int:
+    """How many of the records' titles stand in more of `lines` than there
+    are records that hold them."""
+    held = [[_padded_words(value) for value in _strings(record)] for record in records]
+    titles = {_padded_words(record[key]) for record in records for key in _RECORD_TITLE_KEYS
+              if isinstance(record.get(key), str) and _phrase(record[key])}
+    return sum(1 for title in titles
+               if sum(title in line for line in lines)
+               > sum(any(title in value for value in values) for values in held))
+
+
+def _repeat_detail(lines: list[str], records: list[Mapping[str, Any]]) -> str | None:
+    """How a multi-record entry's `lines` print one record twice, or None:
+    the same line again (the whole topic list under each id, VXTRLC 87), or
+    one line that holds the titles other records have lines of their own for
+    (HHXCUI 87). The post-check passes each such line, since it reads one
+    line against one record and the line does show it."""
+    shown = [_padded_words(line) for line in lines]
+    if copies := len(shown) - len(set(shown)):
+        return f"{copies} identical line(s)"
+    titles = _titles_repeated(shown, records)
+    return f"{titles} titles on two lines" if titles >= _REPEATED_TITLES_MIN else None
+
+
 def _role_in_headings(reason: str, entry: Mapping[str, Any]) -> bool:
     """Whether a role the post-check calls invented is named by the entry's
     section headings ('Courses Attended' for an 'Attendee' line). The
@@ -128,7 +166,7 @@ def _role_in_headings(reason: str, entry: Mapping[str, Any]) -> bool:
 def _formatted_line_reasons(entry: Mapping[str, Any]) -> list[str]:
     """Why the rendered 5c text of one teaching entry misstates its stage-4
     records: the post-check's own reasons per record line, plus a record the
-    text leaves out and an id tag left in it."""
+    text leaves out, records it repeats and an id tag left in it."""
     fields = entry.get("extracted_fields") or {}
     formatted = str(fields.get(_FORMATTED_TEXT_KEY) or "")
     entry_text = str(entry.get("text") or "")
@@ -149,6 +187,8 @@ def _formatted_line_reasons(entry: Mapping[str, Any]) -> list[str]:
         if missing:
             reasons.append(f"{SHAPE_RECORD_UNFORMATTED}{_REASON_SEPARATOR}"
                            f"{len(missing)} of {len(records)}")
+    if len(records) > 1 and (repeat := _repeat_detail(lines, records)):
+        reasons.append(f"{SHAPE_RECORD_REPEATED}{_REASON_SEPARATOR}{repeat}")
     for line, record in pairs:
         reason = postcheck_line(line, record, entry_text)
         if reason and not (reason.startswith(_ROLE_INVENTED) and _role_in_headings(reason, entry)):
@@ -183,8 +223,9 @@ def lint_teaching_postcheck(stage_5d: dict) -> list[dict]:
     """Teaching lines stage 5c wrote that misstate their stage-4 records
     (EBYSBC E20): a date apart from its title, a year dropped or not in the
     source, a role nothing names, an echoed 'Original:' line, a record left
-    out of a multi-record entry, an id tag left in. One finding per entry,
-    INFO when the only reason is a role, WARN otherwise. Lines 5c's post-check
+    out of a multi-record entry or printed again on another record's line
+    (VXTRLC, HHXCUI), an id tag left in. One finding per entry, INFO when the
+    only reasons are a role or a repeat, WARN otherwise. Lines 5c's post-check
     (#1349) already rejected are reported at INFO from its own record."""
     findings = _rejection_findings(stage_5d)
     for entry in stage_5d.get("entries") or []:

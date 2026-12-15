@@ -120,6 +120,77 @@ def test_one_line_per_record_is_checked_line_by_line():
     assert _reasons(finding) == "year_missing:2005"
 
 
+def _topics(titles, lines, series="Sample Lecture Series", idx=41):
+    """One entry stage 4 split into a record per topic, all in 2019, and the
+    lines 5c wrote for it."""
+    records = [{"activity_title": title, "date": "2019"} for title in titles]
+    return _k(idx, f"{series}: {', '.join(titles)} 2019",
+              {**records[-1], "stage4_records": records},
+              "\n".join(f"**2019** - {line} ({series})" for line in lines))
+
+
+_TOPICS = ["Tide Tables", "Knot Basics", "Chart Reading"]
+
+
+def test_the_whole_topic_list_under_each_id_is_reported_at_info():
+    [finding] = _run(_topics(_TOPICS, ["; ".join(_TOPICS)] * 3))
+    assert finding["severity"] == "INFO"
+    assert finding["message"].startswith("entry 41 (K4): ")
+    assert _reasons(finding) == "record_repeated:2 identical line(s)"
+
+
+def test_one_topic_line_printed_twice_is_reported():
+    """The lines differ only in markdown and punctuation: one line to a reader."""
+    entry = _topics(["Tide Tables", "Tide Tables Review"], ["Tide Tables Review", "*Tide Tables* Review."])
+    [finding] = _run(entry)
+    assert _reasons(finding) == "record_repeated:1 identical line(s)"
+
+
+def test_one_line_holding_every_topic_beside_the_topics_own_lines_is_reported():
+    """HHXCUI 87: every line differs, and two topics stand on two of them."""
+    entry = _topics(_TOPICS, ["; ".join(_TOPICS), "Knot Basics", "Chart Reading"])
+    [finding] = _run(entry)
+    assert (finding["severity"], _reasons(finding)) == ("INFO", "record_repeated:2 titles on two lines")
+
+
+def test_one_title_the_lines_share_is_no_repeat():
+    """The first record's title is also the series the other lines name."""
+    entry = _topics(["Harbor Rounds", "Knot Basics", "Chart Reading"],
+                    ["Harbor Rounds", "Knot Basics", "Chart Reading"], series="Harbor Rounds")
+    assert _run(entry) == []
+
+
+def test_a_title_inside_another_records_value_is_no_repeat():
+    titles = ["Knot Basics", "Knot Basics Review", "Tide Tables", "Advanced Tide Tables"]
+    assert _run(_topics(titles, titles)) == []
+
+
+def test_a_title_is_matched_as_whole_words():
+    """The series, in no record's fields, holds each title inside a longer word."""
+    titles = ["Tide", "Knot"]
+    assert _run(_topics(titles, titles, series="Tidewater Knotwork Series")) == []
+
+
+def test_a_shared_line_written_once_is_no_repeat():
+    assert _run(_topics(_TOPICS, ["; ".join(_TOPICS)])) == []
+
+
+def test_a_one_record_entry_has_no_record_to_repeat():
+    entry = _k(42, "Tide Tables, Harbor Program 2019",
+               {"activity_title": "Tide Tables", "program_name": "Harbor Program", "date": "2019"},
+               "**2019** - Tide Tables, Harbor Program\nTide Tables, Harbor Program: notes")
+    assert _run(entry) == []
+
+
+def test_a_repeat_beside_a_dropped_year_warns():
+    entry = _topics(_TOPICS, ["; ".join(_TOPICS)] * 3)
+    fields = entry["extracted_fields"]
+    fields["formatted_text"] = fields["formatted_text"].replace("**2019** - ", "")
+    [finding] = _run(entry)
+    assert finding["severity"] == "WARN"
+    assert _reasons(finding).startswith("record_repeated:2 identical line(s), year_missing:2019")
+
+
 def test_a_faithful_line_and_an_unformatted_entry_are_clean():
     faithful = _k(8, "2014 Example Workshop, Sample Hall",
                   {"activity_title": "Example Workshop", "date": "2014"},
