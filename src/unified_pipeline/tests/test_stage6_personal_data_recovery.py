@@ -2386,6 +2386,23 @@ def test_month_year_a_orphan_without_the_cv_date_verdict_is_recovered(tmp_path):
     assert "April 2020" in _list_item_texts_after(tmp_path, [plain], _SAMPLE_OWNER)
 
 
+def test_date_of_preparation_line_is_answered_by_the_form_field(tmp_path):
+    """#2194 item 45: stage 6 fills the form's "Date of preparation" with the
+    render date, so the source's own line is not a recovered orphan. Stage 3b's
+    wording does not name a date stamp here, so the text alone decides."""
+    line = dict(_a("Date of Preparation: May 3rd, 2031", idx=0), classification_reasoning=(
+        "[T-validation reclassified from T] Date of preparation is administrative personal data."))
+    keeper = _a("Foreign Languages: Spanish, French", idx=1)
+    items = _list_item_texts_after(tmp_path, [line, keeper], _SAMPLE_OWNER)
+    assert "Foreign Languages: Spanish, French" in items
+    assert line["text"] not in items
+
+
+def test_date_of_preparation_line_with_other_content_is_recovered(tmp_path):
+    fused = "Date of Preparation: May 3rd, 2031 Citizenship: Examplia"
+    assert fused in _list_item_texts_after(tmp_path, [_a(fused)], _SAMPLE_OWNER)
+
+
 def test_labelled_email_already_in_personal_data_is_not_recovered(tmp_path):
     """X6 UXBHHF 47: a running footer repeats the work email that Personal Data
     already renders in its own cell, so the whole line is never on the page."""
