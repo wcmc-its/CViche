@@ -6,7 +6,7 @@ spec:
   template:
     spec:
       nodeSelector:
-        eks.amazonaws.com/nodegroup: cviche-al2023-nodes
+        workload: cviche-dev
       # --- Give the one-shot db-migration init container the same DB config the
       #     main container gets: the cviche-secrets env + the auth_config.yaml file
       #     (which carries DB_HOST/DB_PORT/DB_NAME/DB_USER). Without this the
