@@ -11,7 +11,7 @@ spec:
   template:
     spec:
       nodeSelector:
-        eks.amazonaws.com/nodegroup: cviche-al2023-nodes
+        workload: cviche-dev
       containers:
         - name: worker # Must match the name in base/worker/deployment.yaml
           resources:
