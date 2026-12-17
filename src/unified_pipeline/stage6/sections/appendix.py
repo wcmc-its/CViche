@@ -798,6 +798,11 @@ _SWITCHLESS_FIELD_NAME_RE = re.compile(r"\b(?:PAGE|NUMPAGES|SECTIONPAGES|MERGEFO
 # "P a g e": a PDF header's letter-spaced word.
 _SPACED_PAGE_RE = re.compile(r"\bp\s+a\s+g\s+e\b", re.IGNORECASE)
 _POSSESSIVE_RE = re.compile(r"['’]s\b")
+# #2194: the WCM form's own "Date of Preparation: <date>" line. Stage 6 fills that
+# field with the render date, so the source's line is never found on the page. The
+# whole label reads as "prepared"; "preparation" alone is no furniture word, since a
+# wrapped citation can leave "preparation, 2031" on its own line.
+_PREPARATION_LABEL_RE = re.compile(r"\bdate\s+of\s+preparation\b")
 # A page number, arabic, ordinal or roman ("26", "3rd", "iv"), or a date's day,
 # month or year once its separators are gone. Four digits at most, so a ZIP code
 # or a phone number written without separators is not one.
@@ -909,6 +914,7 @@ def _is_furniture_words(stripped: str, owner_tokens: OwnerTokens) -> bool:
     if _RECORD_NUMBER_RE.search(stripped):
         return False
     body = _POSSESSIVE_RE.sub("", _SPACED_PAGE_RE.sub(" page ", _fold_accents(stripped)).lower().replace(".", ""))
+    body = _PREPARATION_LABEL_RE.sub("prepared", body)
     evidence = has_field
     for word in _WORD_RE.findall(body):
         if word in _FURNITURE_EVIDENCE_WORDS or _names_owner(word, owner_tokens):

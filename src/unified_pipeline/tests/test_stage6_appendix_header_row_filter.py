@@ -1886,6 +1886,25 @@ def test_resume_word_needs_a_furniture_only_line(text):
 
 
 @pytest.mark.parametrize("text", [
+    "Date of Preparation: May 3rd, 2031",
+    "9. Date of preparation: 3-May-2031",
+    "DATE OF PREPARATION OF CV: 5/3/31",
+])
+def test_date_of_preparation_line_is_page_furniture(text):
+    """#2194 item 45: the WCM form's own line, whose field stage 6 fills."""
+    assert _sig(text, None) == DROP_PAGE_FURNITURE
+
+
+@pytest.mark.parametrize("text", [
+    "Date of Preparation: May 3rd, 2031 Citizenship: Examplia",
+    "Date of Preparation: May 3rd, 2031\nExample Teaching Award, 2030",
+    "preparation, 2031",  # the tail of a wrapped citation
+])
+def test_preparation_needs_the_whole_label_and_nothing_else(text):
+    assert _sig(text, None) is None
+
+
+@pytest.mark.parametrize("text", [
     "Example University School of Medicine\tStandardized Curriculum Vitae\tJane Q. Doe, MD",
     "Example University School of Medicine: Standardized Curriculum Vitae — Jane Q. Doe, MD",
     "Curriculum Vitae | Jane Q. Doe, MD",
