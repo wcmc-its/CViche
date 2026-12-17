@@ -54,7 +54,7 @@ from datetime import datetime
 from typing import Literal
 
 from unified_pipeline.core.render_check import entry_lines
-from unified_pipeline.core.text_norm import MONTH_PATTERN
+from unified_pipeline.core.text_norm import MONTH_PATTERN, norm
 
 from ..fan_out import is_split_record
 from ..formatting import _set_font, format_date_for_section
@@ -214,7 +214,33 @@ def _is_fused_certification(fields: dict, cert_numbers: list[str]) -> bool:
 _BOARD_NOTES_KEY = 'notes'
 
 
-def _board_cell_text(fields: dict) -> str:
+# Where a board's own name ends inside `certifying_board` and what stage 4 kept
+# after it begins: "American Board of Internal Medicine (Cardiovascular
+# Disease)", "<board>, Sub-board of <specialty>", "<board> - <specialty>".
+_BOARD_NAME_END_RE = re.compile(r'[,;:()/\u2013\u2014]|\s-\s')
+
+
+def _line_names_specialty_beside_board(board: str, specialty: str, source_text: str) -> bool:
+    """Whether the CV writes `specialty` apart from a board whose own name
+    holds the same word: "American Board of Pediatrics - Pediatrics", against
+    "American Board of Pediatrics, 2001", whose specialty stage 4 read off
+    the board's name (#2194 item 46).
+
+    Only a line that holds `board` whole is read, with the board taken out of
+    it, so another certification's line never counts. False when `board`
+    already carries the specialty after its name (`_BOARD_NAME_END_RE`):
+    the cell then prints it in full.
+    """
+    board, specialty = norm(board), norm(specialty)
+    names_specialty = re.compile(rf'(?<!\w){re.escape(specialty)}(?!\w)')
+    after_name = _BOARD_NAME_END_RE.split(board, maxsplit=1)[1:]
+    if any(names_specialty.search(part) for part in after_name):
+        return False
+    return any(names_specialty.search(line.replace(board, '\n'))
+               for line in map(norm, entry_lines(source_text)) if board in line)
+
+
+def _board_cell_text(fields: dict, source_text: str) -> str:
     """The "Full Name of Board" cell for one entry's structured fields:
     the board, then the certification named beside it.
 
@@ -223,14 +249,17 @@ def _board_cell_text(fields: dict) -> str:
     Pediatric Emergency Medicine" as two rows; stage 4 splits that into
     `certifying_board` + `specialty`, and rendering the board alone made the
     two rows read identically (faculty feedback 2026-09-15, #897). The
-    specialty is appended unless the board string already contains it.
+    specialty is appended unless the board string already contains it and
+    `source_text`, this one certification's text, does not write it again
+    beside the board (`_line_names_specialty_beside_board`).
     Stage 4's off-schema `notes` (`_BOARD_NOTES_KEY`) follows in
     parentheses, unless the cell already holds it.
     """
     board = str(fields.get('certifying_board') or '').strip()
     specialty = str(fields.get('specialty') or '').strip()
     cell = board
-    if specialty and specialty.casefold() not in board.casefold():
+    if specialty and (specialty.casefold() not in board.casefold()
+                      or _line_names_specialty_beside_board(board, specialty, source_text)):
         cell = f"{board}, {specialty}" if board else specialty
     notes = fields.get(_BOARD_NOTES_KEY)
     notes = notes.strip() if isinstance(notes, str) else ''
@@ -1090,9 +1119,13 @@ class BoardCertificationSection:
             # are reparsed from text. See _renders_as_structured_row.
             if _renders_as_structured_row(fields, original_text):
                 certificate_number = _certificate_number_text(fields.get('certificate_number', ''))
+                own_line = not is_split_record(entry)
                 date_str = _format_certification_date_str(
-                    fields, original_text, current_year, own_line=not is_split_record(entry))
-                self._add_board_cert_row(table, _board_cell_text(fields), certificate_number, date_str)
+                    fields, original_text, current_year, own_line=own_line)
+                # A split record's text may be built from its fields or be its
+                # parent's, so it says nothing about what the CV wrote.
+                board_cell = _board_cell_text(fields, original_text if own_line else '')
+                self._add_board_cert_row(table, board_cell, certificate_number, date_str)
             else:
                 self._parse_and_add_multiple_certifications(table, original_text, entry)
         self._row_receipts.end_entry()  # a later row is not the last entry's (#534)
@@ -1134,7 +1167,7 @@ class BoardCertificationSection:
                 reason, structured_board, structured_cert,
             )
             self._add_board_cert_row(
-                table, _board_cell_text(fields), structured_cert,
+                table, _board_cell_text(fields, '' if is_split_record(entry) else text), structured_cert,
                 _format_certification_date_str(fields, text),
             )
 
