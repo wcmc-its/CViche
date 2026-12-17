@@ -893,6 +893,12 @@ Over the farm the shape adds 1 finding on 1 run (1 of 376 distinct CVs): Y9AG6A 
 
 Hand-checked: 15 of 15 true (farm 1 of 1, KYRYIJ 14 of 14), so the shape keeps the lint's WARN. The farm sample is one finding; the shape's precision rests mostly on one CV.
 
+| TPC-REP | 2026-12-15 | `feat/doctor-teaching-line-twice` on origin/dev `1618dbbc`, against the same code with the shape off: `lint_teaching_postcheck` called on each stored stage-5c and 5d file | 2,182 files unique by content, about 650 run ids, 418 to 501 distinct CVs (`scripts/corpus_distinct_cvs.py`); 108 of the ids hold a multi-record teaching entry 5c formatted | every added finding read against its entry text, its stage-4 records and its stored docx | #2194 |
+
+TPC-REP adds a `record_repeated` reason (INFO) to `teaching_postcheck`: a multi-record teaching entry whose 5c text prints one line again, or has two or more record titles standing in more of its lines than there are records that hold them. The post-check reads one line against one record, so it passes a line that shows its own record and others too. The duplicate lints miss the shape as well: `duplicate_records`' block rule reads only paragraphs that open on a typed number or bullet, and its record rule only citations and grants; `duplicate_passages` needs two consecutive repeated blocks, so it sees the same line three or more times running (VXTRLC) but not twice (GCGRHZ) and not a longer line beside its parts (HHXCUI); `cross_section_duplicate` never pairs two records of one entry.
+
+It fires on 7 entries on 4 runs, 3 distinct CVs, and no other finding changes: VXTRLC 87 and 89 and HHXCUI 87 and 89 (one CV run twice), GCGRHZ 587 and 588, SPINJC 399. All 7 are true: each entry's text states each topic once and its docx prints it twice or more (GCGRHZ's two topics of one course fused on both lines; SPINJC's one talk split into two records). A floor of one title would add 3 entries, all false (CKDDEG 652, a course taught again at another school; GFIDGK 86, an audience stage 4 filed as a title; WWSEWY 443, one talk given on two dates). 7 hand-checked hits are under the 10 a WARN asks for, and the rule was written from these same 7, so the figure is in-sample and the shape is INFO. 5c itself now rejects or merges these lines (#2282, #2286), so on new runs the shape guards against their return.
+
 ## Per-lint precision
 
 | lint | hits | warn+ | judged TP / partial / FP | TP / judged | matched / hits | caught | measured |
@@ -996,6 +1002,7 @@ Hand-checked: 15 of 15 true (farm 1 of 1, KYRYIJ 14 of 14), so the shape keeps t
 | `table_shape` | 12 | 0 | 1 / 2 / 3 | 1 / 6 (17%) | names text | 0 | M1 |
 | `taxonomy_code_coverage` | 3 | 0 | none | none | names text | 0 | M1 |
 | `teaching_postcheck` | 105 | 42 | 86 / 3 / 16 | 86 / 105 (82%) | 51 / 105 (49%) | 11 | M3b-5c |
+| `teaching_postcheck`: `record_repeated` | 7 | 0 | none | 7 / 7 hand-checked (100%), 3 distinct CVs | none | 0 | TPC-REP |
 | `stage2_unaccounted` | 11 | 11 | none | 11 / 11 hand-checked (100%) | 1 / 1 on labelled runs (100%) | 1 | NEC-S2 |
 | `record_date_shift` | 29 | 29 | none | 29 / 29 hand-checked (100%) | 28 / 29 in a list a verified HIGH names (97%) | 9 | NEC-S2 |
 | `header_consumed_record` | 11 | 11 | none | 9 / 11 hand-checked (82%), 2 partial | 7 / 7 on labelled runs (100%) | 6 | NEC-S2 |

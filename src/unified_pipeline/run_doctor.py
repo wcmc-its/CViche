@@ -244,9 +244,12 @@ Lints, ranked by the severity of the failure class they catch:
                           from its title, a year dropped or not in the
                           source, an echoed 'Original:' line, a role nothing
                           names -- plus a record of a multi-record entry
-                          left out and an id tag left in (EBYSBC E20). WARN;
-                          INFO when the only reason is a role, and INFO for
-                          each line 5c's post-check rejected
+                          left out, an id tag left in (EBYSBC E20), and a
+                          record printed twice: one line again under another
+                          record's id, or a line holding the titles other
+                          records have lines for (VXTRLC, HHXCUI). WARN;
+                          INFO when the only reasons are a role or a repeat,
+                          and INFO for each line 5c's post-check rejected
 14s. contact_slot_lost    an office phone or office address stage 4
                           extracted for Personal Data (off-schema contact
                           keys included) that the rendered Office telephone
