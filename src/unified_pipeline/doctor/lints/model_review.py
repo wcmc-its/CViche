@@ -14,8 +14,8 @@ defects against the doctor's 43%, and 81% of its findings were real (76%
 exactly as worded). It is review-copy only: each finding is a comment on the
 output text it quotes, or a review note. A finding is INFO, and costs no
 score, unless its kind is in WARN_KINDS: the kinds whose findings clear the
-WARN bar (80% exactly as worded on 10 or more judged) on that measurement
-pooled with production batch UNSKBH (MR-P1). A lost record is also must-fix:
+WARN bar (80% exactly as worded on 10 or more judged) on the model the lint
+runs today (Opus 5.5, MR-O1). A lost record is also must-fix:
 the score charges it points whatever the CV's length
 (`quality_score.MUST_FIX_SHAPES`, #1595).
 
@@ -70,15 +70,14 @@ KIND_LABELS = {
     "split": "May be one entry cut in two",
     "protected_data": "Personal data that may need removing",
 }
-#: The kinds a finding is WARN for, so the quality score counts it. MR-V2 and
-#: MR-P1 pooled, exactly as worded: field_lost 67 of 76 (88%), duplicated 22
-#: of 22. record_lost 25 of 29 (86%) with MR-H1's 13 autopsy-checked
-#: production findings (13 of 13; the 4 misses are partial, real but worded
-#: partly wrong). wrong_value (60%, and no better on the model's own high
-#: severity or confidence; a discriminator for its misleading cases is
-#: #2257), merged (2 of 3), split (1 of 2) and the rest stay INFO until more
+#: The kinds a finding is WARN for, so the quality score counts it. Read from
+#: Opus 5.5's own findings (MR-O1), exactly as worded: field_lost 40 of 46
+#: (87%), misplaced 23 of 26 (88%), split 9 of 10 (90%). record_lost keeps its
+#: Haiku 5.5 verdicts (MR-H1): Opus has 7 judged, 5 true, too few to move it.
+#: wrong_value (34 of 43, 79%), duplicated (7 of 10; the other 3 are real
+#: defects worded partly wrong) and merged (1 of 2) stay INFO until more
 #: verdicts.
-WARN_KINDS = frozenset({"field_lost", "duplicated", "record_lost"})
+WARN_KINDS = frozenset({"field_lost", "record_lost", "misplaced", "split"})
 #: The model's word for an output quote it could not find.
 ABSENT = "ABSENT"
 #: Opens the finding that says how much of the CV went unchecked: coverage,
