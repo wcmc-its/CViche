@@ -11266,7 +11266,7 @@ def test_run_doctor_wires_the_model_review_to_stage_2_and_the_docx(tmp_path, mon
     monkeypatch.setattr(llm_client, "call_llm", fake_call)
     payload = run_doctor(_build_clean_run(tmp_path), _UID, model_review=True)
     [finding] = [f for f in payload["findings"] if f["lint"] == "model_review"]
-    assert finding["severity"] == "INFO" and finding["evidence"][-1] == "entry 2"
+    assert finding["severity"] == "WARN" and finding["evidence"][-1] == "entry 2"
     [(stage, messages)] = seen
     assert stage == MODEL_REVIEW_STAGE
     assert "[O" in messages[0]["content"] and "Pending Funding" in messages[0]["content"]
