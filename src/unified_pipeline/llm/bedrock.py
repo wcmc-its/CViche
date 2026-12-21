@@ -157,9 +157,9 @@ DEFAULT_MAX_TOKENS = 16000
 # gets the request shape it always had.
 NO_SAMPLING_PARAMS_MODELS = frozenset({"anthropic.claude-sonnet-5"})
 # Models that also 400 on a sampling parameter but keep their own thinking
-# default: the doctor's model review was measured on Haiku 5.5 thinking at its
+# default: the doctor's model review was measured on Haiku 5.5, then Opus 5.5, thinking at its
 # default (adaptive, effort medium), so it is sent no thinking field at all.
-DEFAULT_THINKING_MODELS = frozenset({"anthropic.claude-haiku-5-5"})
+DEFAULT_THINKING_MODELS = frozenset({"anthropic.claude-haiku-5-5", "anthropic.claude-opus-5-5"})
 
 
 @dataclass(frozen=True)

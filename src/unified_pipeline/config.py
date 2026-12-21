@@ -93,13 +93,21 @@ PRICING = {
             "input": 1.100,
             "output": 5.500,
         },
-        # Haiku 5.5 (the doctor's model review): $0.10 / $0.50 list, x1.1. A
+        # Haiku 5.5 (the doctor's model review until 2026-12, and its rollback): $0.10 / $0.50 list, x1.1. A
         # prompt over LONG_PROMPT_TOKENS input tokens (uncached + cache read +
         # cache write) bills every token of that call at the long rates.
         "anthropic.claude-haiku-5-5": {
             "input": 0.110,
             "output": 0.550,
             "long_prompt": {"input": 0.550, "output": 2.750},
+        },
+        # Opus 5.5 (the doctor's model review since 2026-12): $4 / $20 list, x1.1.
+        # Its cache read lists at $0.20, 0.05x input and not the usual 0.1x, so
+        # the row carries its own rate (platform.claude.com pricing, 2026-12-21).
+        "anthropic.claude-opus-5-5": {
+            "input": 4.400,
+            "output": 22.000,
+            "cache_read": 0.220,
         },
         # Bedrock requires the FULL versioned inference-profile id for Haiku 4.5
         # (the bare alias above is rejected by the API), and _normalize_model_id
@@ -288,7 +296,7 @@ def calculate_cost(prompt_tokens: int, completion_tokens: int,
     return (
         prompt_tokens * input_rate / 1_000_000
         + completion_tokens * pricing["output"] / 1_000_000
-        + cache_read_tokens * input_rate * CACHE_READ_PRICE_MULTIPLIER / 1_000_000
+        + cache_read_tokens * pricing.get("cache_read", input_rate * CACHE_READ_PRICE_MULTIPLIER) / 1_000_000
         + cache_write_tokens * input_rate * CACHE_WRITE_PRICE_MULTIPLIER / 1_000_000
     )
 
@@ -459,6 +467,7 @@ _FRIENDLY_MODEL_NAMES = {
     "anthropic.claude-haiku-4-5": "Claude Haiku 4.5",
     "anthropic.claude-haiku-4-5-20251001-v1:0": "Claude Haiku 4.5",
     "anthropic.claude-haiku-5-5": "Claude Haiku 5.5",
+    "anthropic.claude-opus-5-5": "Claude Opus 5.5",
     "anthropic.claude-opus-4-7": "Claude Opus 4.7",
     "anthropic.claude-opus-4-6": "Claude Opus 4.6",
     "gpt-4o": "GPT-4o",

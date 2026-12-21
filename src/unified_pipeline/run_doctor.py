@@ -648,7 +648,7 @@ Lints, ranked by the severity of the failure class they catch:
                           another kind between the copies, on a citation
                           and on a copy under other headings. Reads
                           stage 3b
-14bi. model_review        a model (Haiku 5.5, `llm_config.yaml`'s
+14bi. model_review        a model (Opus 5.5, `llm_config.yaml`'s
                           doctor_model_review stage) reads the source CV a
                           section at a time beside the whole output and names
                           each record it finds lost, changed, misplaced,
