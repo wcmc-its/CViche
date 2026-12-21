@@ -112,7 +112,7 @@ def test_a_claim_becomes_an_info_finding_the_scorer_can_locate():
 
 
 #: The measurement behind each WARN kind's PRECISION.md shape row.
-WARN_KIND_MEASUREMENTS = {"field_lost": "MR-P1", "duplicated": "MR-P1", "record_lost": "MR-H1"}
+WARN_KIND_MEASUREMENTS = {"field_lost": "MR-O1", "misplaced": "MR-O1", "split": "MR-O1", "record_lost": "MR-H1"}
 #: PRECISION.md's WARN bar: 80% as worded, on 10 or more judged.
 WARN_BAR_PRECISION = 0.8
 WARN_BAR_JUDGED = 10
@@ -120,8 +120,8 @@ WARN_BAR_JUDGED = 10
 
 @pytest.mark.parametrize("kind", sorted(mr.KIND_LABELS))
 def test_a_warn_kind_is_warn_and_reads_its_own_precision_row(kind):
-    """MR-P1, MR-H1: only the kinds over the WARN bar (a lost detail, a
-    duplicate, a lost record) count toward the score, and each reads the
+    """MR-O1, MR-H1: only the kinds over the WARN bar (a lost detail, a lost
+    record, a wrong section, a cut entry) count toward the score, and each reads the
     PRECISION.md shape row of its label, so rewording a label cannot silently
     drop it back to the lint's pooled row."""
     from unified_pipeline.doctor.precision import finding_precision

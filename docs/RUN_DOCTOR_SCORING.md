@@ -184,8 +184,8 @@ fraction = min(1, share / (share + 0.0333) + points / 40)
   divided by the CV's length: a 400-entry CV stays GREEN on the share alone
   with up to 8 estimated minutes, eight certain lost records. The must-fix set (`MUST_FIX_SHAPES`) is a `model_review`
   lost record (`record_lost`, WARN since #2259) and nothing else: its
-  `wrong_value` (60% as worded) and the deterministic lost-record lints stay
-  out until they clear the bar. The precision is the must-fix table's row in
+  `wrong_value` (34 of 43 as worded on Opus 5.5, 79%) and the deterministic
+  lost-record lints stay out until they clear the bar. The precision is the must-fix table's row in
   `doctor/PRECISION.md` (MF-I7): 14 of 18 as worded, which the owner accepted
   for scoring, so one finding costs about 12 points and one finding alone does
   not take a run at 100 out of GREEN. This is the "severity-proportional,
