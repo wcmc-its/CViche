@@ -2354,6 +2354,29 @@ def test_haiku_5_5_is_priced_and_a_long_prompt_bills_at_the_long_rates() -> None
     assert long == pytest.approx((10_000 * 0.55 + 1_000 * 2.75 + 95_000 * 0.55 * 0.1) / 1_000_000)
 
 
+OPUS_5_5 = "us.anthropic.claude-opus-5-5"
+
+
+def test_opus_5_5_is_sent_no_sampling_params_and_is_priced_with_its_own_cache_read_rate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The doctor's model review runs on Opus 5.5 at its default thinking, as it
+    was measured (MR-O1). List price $4 / $20, cache read $0.20 (0.05x, where
+    every other model's is 0.1x), cache write 1.25x; billed at 1.1x."""
+    fake = _FakeBedrockClient([_converse_response("hi")])
+    monkeypatch.setattr(bedrock, "_get_bedrock_client", lambda: fake)
+    bedrock._call_bedrock(OPUS_5_5, [{"role": "user", "content": "hi"}], 0.0,
+                          response_format=None, max_tokens=None, enable_prompt_caching=False)
+    sent = fake.calls[0]
+    assert "temperature" not in sent["inferenceConfig"]
+    assert "additionalModelRequestFields" not in sent
+
+    cost = pipeline_config.calculate_cost(10_000, 1_000, model=OPUS_5_5, provider="bedrock",
+                                          cache_read_tokens=100_000, cache_write_tokens=20_000)
+    assert cost == pytest.approx((10_000 * 4.4 + 1_000 * 22.0 + 100_000 * 0.22 + 20_000 * 4.4 * 1.25) / 1_000_000)
+    assert pipeline_config.get_stage_config("doctor_model_review")["model"] == OPUS_5_5
+
+
 
 # ---------------------------------------------------------------------------
 # #2241: a reply cut off at a token limit raises instead of being returned
