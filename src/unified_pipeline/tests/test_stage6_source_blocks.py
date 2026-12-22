@@ -4,6 +4,7 @@ block capture, the unfilled test and the copy cleaner. Synthetic text only.
 import sys
 from pathlib import Path
 
+import pytest
 from docx import Document
 from docx.oxml import parse_xml
 from docx.oxml.ns import nsdecls, qn
@@ -93,6 +94,28 @@ def test_capture_skips_a_non_wcm_source_and_a_runaway_block(tmp_path):
     long_block = [f"Line {i}" for i in range(sb.MAX_BLOCK_ELEMENTS + 1)]
     blocks = sb.capture_source_blocks(_source(tmp_path, {"EMPLOYMENT STATUS": long_block}), _passthrough_letter)
     assert "E" not in blocks and "G" in blocks
+
+
+@pytest.mark.parametrize("heading", ["HONORS & AWARDS", "HONORS, AWARDS (chronological order)", "H. HONORS & AWARDS"])
+def test_capture_ends_at_another_sections_heading_in_other_words(tmp_path, heading):
+    """#2292: the honors table under an unlisted wording is not the affiliation's."""
+    headings = [heading if h == "HONORS, AWARDS" else h for h in WCM_HEADINGS]
+    path = _source(tmp_path, {"INSTITUTIONAL/HOSPITAL AFFILIATION": ["Primary Hospital Affiliation: Example Hospital"],
+                              heading: [[["Invented Prize", "2020"]]]}, headings=headings)
+    blocks = sb.capture_source_blocks(path, _passthrough_letter)
+    assert [sb.element_text(e) for e in blocks["G"]] == ["Primary Hospital Affiliation: Example Hospital"]
+
+
+@pytest.mark.parametrize("line", [
+    "Research Institute of Example City",        # not in capitals
+    "HONORS COMMITTEE: EXAMPLE HOSPITAL",        # a label and its value
+    "EXAMPLE HOSPITAL RESEARCH INSTITUTE",       # names a section, does not open with it
+    "AFFILIATIONS, OTHER",                       # the block's own section
+])
+def test_capture_keeps_a_line_that_only_mentions_a_section(tmp_path, line):
+    path = _source(tmp_path, {"INSTITUTIONAL/HOSPITAL AFFILIATION": [line, "Example Hospital"]})
+    blocks = sb.capture_source_blocks(path, _passthrough_letter)
+    assert [sb.element_text(e) for e in blocks["G"]] == [line, "Example Hospital"]
 
 
 def _block(paragraphs: list[str], table: list[list[str]] | None = None) -> list:
