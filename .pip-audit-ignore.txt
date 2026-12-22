@@ -5,3 +5,8 @@
 # Add an entry only with an issue number and the fix version it waits on.
 #
 # New advisories in any dep still fail the gate.
+
+# #2296: pillow <= 13.0.0, crash in ImageMath integer divide/modulo. Nothing in
+# the image calls ImageMath. Waits on the first Pillow release after 13.0.0
+# that fixes it; remove this entry with that bump.
+CVE-2026-137940
