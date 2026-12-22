@@ -13,9 +13,8 @@ whole output. The reverse pass checks each part of the output against the
 whole source, which is how an entry the source never states is found. The
 extent pass goes back over each chunk with both lists and settles how many
 records each fault touches, so one mis-paired table is one finding with its
-full count. On ten real-user CVs no prompt had seen, three passes caught 29
-of 31 HIGH and the forward pass alone 23 (a local harness reading markdown,
-not this lint's chunks).
+full count. On the ten MR-O1 runs this lint caught 12 of 17 HIGH, against 9
+with the forward pass alone (MR-T1).
 
 Measured before it shipped (PRECISION.md, MR-V2): on 16 labelled runs the
 prompt had never seen, the doctor plus this lint caught 66% of the verified
