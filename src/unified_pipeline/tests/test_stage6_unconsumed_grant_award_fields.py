@@ -905,7 +905,57 @@ def test_the_template_goals_row_joins_the_project():
              "extracted_fields": {"research_focus": "Archive move"}}
     assert _normalize_mentee(entry, ongoing=True).project == "Archive move\nGoals: Better archive access"
     entry["extracted_fields"] = {}
+    entry["text"] = entry["text"].replace("Archive move", "")
     assert _normalize_mentee(entry, ongoing=True).project == "Goals: Better archive access"
+
+
+def _template_mentee(accomplishments, goals="Goals/expected Outcomes | Learn cataloguing\n", **fields):
+    return {"text": "Name | Jane Roe\nSite/Position | Fictional University\n"
+                    "Expected Mentoring Period | 01/2020- current\n"
+                    f"{accomplishments}{goals}Type of Supervision | Research",
+            "extracted_fields": {"mentee_name": "Jane Roe", **fields}}
+
+
+def test_the_template_accomplishments_row_prints_as_the_cv_wrote_it():
+    # #2292: stage 4 kept the topic of the row and dropped the papers and awards beside it.
+    entry = _template_mentee(
+        "Project/Accomplishments** | Co-wrote two papers (CV #: 4, 11)\nPresented an archive map.\n"
+        "Won the Acme Prize\n",
+        research_focus="Archive maps", funding_source="Acme Prize (first place)")
+    assert _normalize_mentee(entry, ongoing=True).project == (
+        "Co-wrote two papers (CV #: 4, 11)\nPresented an archive map.\nWon the Acme Prize\n"
+        "Goals: Learn cataloguing")
+
+
+def test_a_goals_row_prints_every_line_of_its_value():
+    entry = _template_mentee("Project/Accomplishments | Archive move\n",
+                             goals="Goals/expected Outcomes | Learn cataloguing\nRun an archive\n")
+    assert _normalize_mentee(entry, ongoing=True).project == (
+        "Archive move\nGoals: Learn cataloguing\nRun an archive")
+
+
+@pytest.mark.parametrize("row", [
+    "Project/Accomplishments** |\n",   # blank: the next row's label is not its value
+    "Project/Accomplishments | N/A\n",
+    "Project/Accomplishments**Project/Accomplishments**\n",   # a PDF's doubled label
+    "",
+    # two mentees fused into one entry: neither row is known to be this one's
+    "Project/Accomplishments | Hers\nProject/Accomplishments | His\n",
+])
+def test_without_one_filled_row_the_extracted_project_stands(row):
+    entry = _template_mentee(row, research_focus="Archive maps", funding_source="Acme Prize")
+    assert _normalize_mentee(entry, ongoing=True).project == (
+        "Archive maps\nAwards: Acme Prize\nGoals: Learn cataloguing")
+
+
+def test_a_tab_inside_the_row_prints_as_a_space():
+    entry = _template_mentee("Project/Accomplishments** Archive move at the Fictional\tLibrary\n", goals="")
+    assert _normalize_mentee(entry, ongoing=True).project == "Archive move at the Fictional Library"
+
+
+def test_a_row_label_inside_prose_does_not_cut_the_row():
+    entry = _template_mentee("Project/Accomplishments | Reached her current position; name on a paper\n", goals="")
+    assert _normalize_mentee(entry, ongoing=True).project == "Reached her current position; name on a paper"
 
 
 def test_the_template_current_position_row_fills_an_n3a_mentee():

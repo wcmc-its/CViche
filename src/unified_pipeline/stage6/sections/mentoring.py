@@ -174,10 +174,19 @@ _NOT_A_SUPERVISION_VALUE_RE = re.compile(r':\s*$|^\s*n/?a\s*$|^[^A-Za-z]*$', re.
 #: Tried in this order: the pipe row first, as before #1973.
 _SUPERVISION_SOURCE_RES = (_SUPERVISION_ROW_RE, _SUPERVISION_SPLIT_LABEL_RE, _SUPERVISION_INLINE_RE)
 
-#: The revised template's "Goals/expected Outcomes | <value>" row (YDSVDB,
-#: #829). No schema field holds it and the WCM table has no goals row, so it
-#: joins Project/Accomplishments; before, all 5 of YDSVDB's goals were lost.
-_GOALS_ROW_RE = re.compile(r'Goals/expected Outcomes[^|\t\n]*\| *([^|\t\n]+)', re.I)
+#: The row labels of the WCM mentee table, at the start of a line or cell of
+#: an entry's text (`_mentee_row`). "Expected Mentoring Period" and "Expected
+#: Period" are the Current Mentees table's; "Name" needs the separator a label
+#: has, since it also opens ordinary prose.
+_MENTEE_ROW_LABEL_RE = re.compile(
+    r'(?:^|(?<=[|\t\n]))[ ]*(?:'
+    r'(?P<project>Project ?/ ?Accomplishments?)'
+    r'|(?P<goals>Goals? ?/ ?Expected Outcomes?)'
+    r'|Name(?=\s*[:|\t])|Site ?/ ?Position|(?:Expected )?(?:Mentoring )?Period\b'
+    r'|Current Position|Type of Supervision)', re.I)
+#: What stands between a row's label and its value: the template's footnote
+#: asterisks ("Project/Accomplishments**,"), a colon, the cell separator.
+_ROW_LABEL_TAIL = ' *,:|\t\n'
 
 #: The template's "Current Position | <value>" row. Only the N3B schema has a
 #: `current_position` field, so a Current Mentees (N3A) table filled from the
@@ -1108,6 +1117,45 @@ def _source_row_value(pattern: re.Pattern[str], text: str) -> str:
     return ''
 
 
+def _mentee_row(row: str, text: str) -> str:
+    """What the CV wrote in its own "Project/Accomplishments" (`project`) or
+    "Goals/expected Outcomes" (`goals`) row, whole, up to the next row label.
+
+    '' when the text has no such row, the row is blank, N/A or only a label
+    again, or the text holds the label twice: two mentees fused into one
+    entry, and nothing says which row is this one's. A tab inside the value
+    is a PDF's line wrap, so it becomes a space.
+    """
+    labels = list(_MENTEE_ROW_LABEL_RE.finditer(text))
+    found = [n for n, label in enumerate(labels) if label.group(row)]
+    if len(found) != 1:
+        return ''
+    end = labels[found[0] + 1].start() if found[0] + 1 < len(labels) else len(text)
+    value = text[labels[found[0]].end():end].lstrip(_ROW_LABEL_TAIL).rstrip(' |\t\n')
+    if _NOT_A_SUPERVISION_VALUE_RE.search(value) or _MENTEE_ROW_LABEL_RE.match(value):
+        return ''
+    return re.sub(r' *\t\s*', ' ', value)
+
+
+def _extracted_project(fields: Mapping[str, Any]) -> str:
+    """Project/Accomplishments from what stage 4 extracted, for a CV without
+    the template's own row: the project, a past mentee's `outcome`, the
+    awards, then an N3 entry's `narrative`. A value the cell already holds is
+    not repeated."""
+    project = _text(fields.get('research_focus') or fields.get('dissertation_title')
+                    or fields.get('thesis_title'))
+    outcome = _plain_text(fields.get(_MENTEE_OUTCOME_KEY))
+    if outcome and outcome.casefold() not in project.casefold():
+        project = f"{project}\n{outcome}" if project else outcome
+    mentee_awards = _mentee_awards(fields)
+    if mentee_awards and mentee_awards.casefold() not in project.casefold():
+        project = f"{project}\nAwards: {mentee_awards}" if project else f"Awards: {mentee_awards}"
+    narrative = _text(fields.get('narrative')).strip()
+    if narrative and narrative.casefold() not in project.casefold():
+        project = f"{project}\n{narrative}" if project else narrative
+    return project
+
+
 def _source_supervision_type(text: str) -> str:
     """The Type of Supervision value the entry's own source text states, or ''."""
     for pattern in _SUPERVISION_SOURCE_RES:
@@ -1543,7 +1591,11 @@ def _normalize_mentee(entry: Mapping[str, Any], *, ongoing: bool) -> MenteeRecor
     awards/funding_source, which nothing read before -- 133 corpus values
     were extracted and then dropped. A `funding_source` that is a visa
     category is not one of them (`_mentee_awards`); it joins Site/Position.
-    A bare N3 entry rendered as a mentee
+    A CV that fills in the template's own Project/Accomplishments row gets
+    that row as written (`_mentee_row`, #2292): the N3A/N3B schema has only
+    `research_focus` for it, so stage 4 kept the topic and dropped the
+    papers, talks and awards beside it. Stage 4's own values are then left
+    out: they paraphrase the row. A bare N3 entry rendered as a mentee
     (#1574) carries the N3 schema's `thesis_title` and `narrative` instead:
     the thesis is the project, and the narrative (a program or scholarship
     note) follows it, as the Appendix line it came from printed both. A past
@@ -1576,19 +1628,8 @@ def _normalize_mentee(entry: Mapping[str, Any], *, ongoing: bool) -> MenteeRecor
         _level_and_site(name, mentee_level, site_pos_raw, headings, _text(entry.get('text'))),
         fields)
 
-    project = _text(fields.get('research_focus') or fields.get('dissertation_title')
-                    or fields.get('thesis_title'))
-    outcome = _plain_text(fields.get(_MENTEE_OUTCOME_KEY))
-    if outcome and outcome.casefold() not in project.casefold():
-        project = f"{project}\n{outcome}" if project else outcome
-    mentee_awards = _mentee_awards(fields)
-    if mentee_awards and mentee_awards.casefold() not in project.casefold():
-        project = f"{project}\nAwards: {mentee_awards}" if project else f"Awards: {mentee_awards}"
-    narrative = _text(fields.get('narrative')).strip()
-    if narrative and narrative.casefold() not in project.casefold():
-        project = f"{project}\n{narrative}" if project else narrative
-    goals_match = _GOALS_ROW_RE.search(_text(entry.get('text')))
-    goals = goals_match.group(1).strip() if goals_match else ''
+    project = _mentee_row('project', _text(entry.get('text'))) or _extracted_project(fields)
+    goals = _mentee_row('goals', _text(entry.get('text')))
     if goals and goals.casefold() not in project.casefold():
         project = f"{project}\nGoals: {goals}" if project else f"Goals: {goals}"
     project = _with_folded_lines(project, entry.get(FOLDED_MENTEE_LINES_KEY) or ())
