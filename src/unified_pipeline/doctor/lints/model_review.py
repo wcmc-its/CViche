@@ -60,19 +60,13 @@ MODEL_REVIEW_STAGE = "doctor_model_review"
 #: Source characters in one chunk, and entries, whichever is reached first.
 CHUNK_MAX_CHARS = 8000
 CHUNK_MAX_ENTRIES = 45
-#: Model calls one run may make.
+#: Source chunks one run may check. The review has no limit in dollars (owner
+#: decision, 2026-12-21): a very large CV gets all three passes.
 MAX_CHUNKS = 80
 #: Calls in flight after the first, which writes the prompt cache alone.
 CALL_WORKERS = 4
 #: Output characters in one reverse-pass call, as measured (#2291).
 SECTION_MAX_CHARS = 35000
-#: US dollars. The extent pass is left out when its projected cost would take
-#: the run's review past this. It bounds that pass only: MAX_CHUNKS bounds the
-#: forward pass.
-REVIEW_COST_CEILING = 3.0
-#: What an extent call costs against the forward pass's average call, as
-#: measured on 8 real-user CVs (2026-12-21; 1.0 to 1.7 by CV).
-EXTENT_CALL_COST_RATIO = 1.4
 #: Characters of the model's reason kept in a finding.
 MAX_REASON_CHARS = 300
 
@@ -442,17 +436,14 @@ class ChunkClaims(NamedTuple):
 
 
 def _extent_pass(call: Callable[..., dict], system: str, claimed: Sequence[ChunkClaims], total: int,
-                 usage: LlmUsage, affordable: bool) -> tuple[list[tuple[SourceChunk, dict]], list[str]]:
+                 usage: LlmUsage) -> tuple[list[tuple[SourceChunk, dict]], list[str]]:
     """Each chunk's final claims, in chunk order, and the reason for each
     chunk left without its extent check, whose claims stand as first made.
 
     ponytail: a chunk neither pass said anything about is not asked again.
     Measured, 30 of 351 final findings were new in this pass (2 HIGH); ask
     every chunk if a port check shows recall lost here."""
-    if affordable:
-        results = _run_pass(call, system, [c.extent_user(total) for c in claimed], usage)
-    else:
-        results = [CallResult([], "over the cost ceiling")] * len(claimed)
+    results = _run_pass(call, system, [c.extent_user(total) for c in claimed], usage)
     final = [(c.chunk, claim) for c, r in zip(claimed, results, strict=True)
              for claim in (r.claims if r.error is None else c.unchecked())]
     return final, [r.error for r in results if r.error is not None]
@@ -487,7 +478,6 @@ def lint_model_review(stage_2: Mapping, review_text: str,
     if _call_failed(forward[0]):
         return [_finding("model_review", "INFO", f"skipped: the review call failed ({forward[0].error})",
                          status=STATUS_SKIPPED, reason="model call")]
-    forward_cost = usage.cost
 
     source = "\n".join(line for chunk in chunks for line in chunk.lines)
     sections = output_sections(review_text)
@@ -500,9 +490,7 @@ def lint_model_review(stage_2: Mapping, review_text: str,
                              [c for c in reverse_claims if _claim_idxs(c, chunk.idxs)])
                  for i, (chunk, result) in enumerate(zip(checked, forward, strict=True), 1)]
     claimed = [c for c in per_chunk if c.first or c.reverse]
-    extent_cost = forward_cost / len(checked) * len(claimed) * EXTENT_CALL_COST_RATIO
-    final, unmerged = _extent_pass(call, system, claimed, len(checked), usage,
-                                   affordable=usage.cost + extent_cost <= REVIEW_COST_CEILING)
+    final, unmerged = _extent_pass(call, system, claimed, len(checked), usage)
 
     findings = [claim_finding(claim, chunk) for chunk, claim in final]
     findings += [unsupported_finding(c) for c in reverse_claims if not c.get("idx")]

@@ -301,16 +301,12 @@ def test_a_failed_extent_check_keeps_both_readings_once_each(extent):
                                       "(their findings stand as first made)"]
 
 
-@pytest.mark.parametrize("ceiling, asked", [(0.043, 0), (0.045, 1)])
-def test_the_extent_pass_is_left_out_when_it_would_pass_the_cost_ceiling(monkeypatch, ceiling, asked):
-    """Two forward calls and one reverse cost 0.03; one chunk of the two has a
-    claim, so the pass is projected at one call, 0.014, not at two."""
-    monkeypatch.setattr(mr, "REVIEW_COST_CEILING", ceiling)
+def test_the_extent_pass_runs_whatever_the_review_has_cost():
+    """No dollar limit: the largest CVs hold the most defects."""
     stub = _Stub({"[E1]": _reply(_claim(["E1"])), "[E2]": _reply()})
-    findings = mr.lint_model_review(_two_chunks(), OUTPUT, stub, LlmUsage())
-    assert len(stub.users("EXTENT CHECK")) == asked
-    assert findings[0]["evidence"][-1] == "entry 1"
-    assert [f["evidence"] for f in findings[1:]] == ([] if asked else [["over the cost ceiling"]])
+    findings = mr.lint_model_review(_two_chunks(), OUTPUT, stub, LlmUsage(cost=100.0))
+    assert len(stub.users("EXTENT CHECK")) == 1
+    assert _not_checked(findings) == []
 
 
 def test_a_failed_reverse_pass_leaves_the_forward_findings():
