@@ -67,10 +67,13 @@ MAX_CHUNKS = 80
 CALL_WORKERS = 4
 #: Output characters in one reverse-pass call, as measured (#2291).
 SECTION_MAX_CHARS = 35000
-#: US dollars. The extent pass costs about what the forward pass did; it is
-#: left out when that would take the run's review past this. It bounds that
-#: pass only: MAX_CHUNKS bounds the forward pass.
+#: US dollars. The extent pass is left out when its projected cost would take
+#: the run's review past this. It bounds that pass only: MAX_CHUNKS bounds the
+#: forward pass.
 REVIEW_COST_CEILING = 3.0
+#: What an extent call costs against the forward pass's average call, as
+#: measured on 8 real-user CVs (2026-12-21; 1.0 to 1.7 by CV).
+EXTENT_CALL_COST_RATIO = 1.4
 #: Characters of the model's reason kept in a finding.
 MAX_REASON_CHARS = 300
 
@@ -498,8 +501,9 @@ def lint_model_review(stage_2: Mapping, review_text: str,
                              [c for c in reverse_claims if _claim_idxs(c, chunk.idxs)])
                  for i, (chunk, result) in enumerate(zip(checked, forward, strict=True), 1)]
     claimed = [c for c in per_chunk if c.first or c.reverse]
+    extent_cost = forward_cost / len(checked) * len(claimed) * EXTENT_CALL_COST_RATIO
     final, unmerged = _extent_pass(call, system, claimed, len(checked), usage,
-                                   affordable=usage.cost + forward_cost <= REVIEW_COST_CEILING)
+                                   affordable=usage.cost + extent_cost <= REVIEW_COST_CEILING)
 
     findings = [claim_finding(claim, chunk) for chunk, claim in final]
     findings += [unsupported_finding(c) for c in reverse_claims if not c.get("idx")]
