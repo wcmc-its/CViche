@@ -24,21 +24,39 @@ def _stage2(*entries):
     return {"document_uid": "TEST01", "entries": list(entries)}
 
 
-class _Stub:
-    """call_llm's shape. ``replies`` maps a source tag ("[E3]") to the reply for
-    the chunk that holds it, since the calls after the first run concurrently;
-    a reply that is an exception is raised."""
+def _echo_first(user):
+    """An extent check that finds nothing to change in the first reading."""
+    return f'{{"findings": {user.split("FIRST:", 1)[1].split("REVERSE:", 1)[0]}}}'
 
-    def __init__(self, replies):
+
+class _Stub:
+    """call_llm's shape. ``replies`` maps a source tag ("[E3]") to the forward
+    pass's reply for the chunk that holds it, since the calls after the first
+    run concurrently; ``reverse`` answers every output section, and ``extent``
+    every extent check (by default, the first reading unchanged). A reply that
+    is an exception is raised."""
+
+    def __init__(self, replies, reverse='{"findings": []}', extent=_echo_first):
         self.replies = replies
+        self.reverse = reverse
+        self.extent = extent
         self.calls = []
         self._lock = threading.Lock()
+
+    def users(self, opening):
+        """The user messages of one pass, by the words they open with."""
+        return [m[-1]["content"] for _, m in self.calls if m[-1]["content"].startswith(opening)]
 
     def __call__(self, stage, messages, response_format=None, **kwargs):
         with self._lock:
             self.calls.append((stage, messages))
         user = messages[-1]["content"]
-        reply = next(r for tag, r in self.replies.items() if tag in user)
+        if user.startswith("OUTPUT SECTION"):
+            reply = self.reverse
+        elif user.startswith("EXTENT CHECK"):
+            reply = self.extent(user) if callable(self.extent) else self.extent
+        else:
+            reply = next(r for tag, r in self.replies.items() if tag in user)
         if isinstance(reply, Exception):
             raise reply
         return {"content": reply, "cost": 0.01, "prompt_tokens": 100, "completion_tokens": 10,
@@ -193,7 +211,9 @@ def test_each_chunk_is_one_call_on_the_review_stage_and_its_cost_is_counted(monk
     assert system["role"] == "system" and system["content"].startswith(mr.REVIEW_PROMPT)
     assert system["content"].endswith(OUTPUT)  # the whole output, behind the prompt, for the cache
     assert "[E1] MD, Example School, 2009" in user["content"]
-    assert usage.cost == pytest.approx(0.03) and usage.cache_read_tokens == 240
+    assert len(stub.users("SOURCE CHUNK")) == 3 and len(stub.users("OUTPUT SECTION")) == 1
+    assert len(stub.users("EXTENT CHECK")) == 2  # not the chunk nobody said anything about
+    assert usage.cost == pytest.approx(0.06) and usage.cache_read_tokens == 480
 
 
 def test_a_first_call_that_raises_stops_the_review():
@@ -212,7 +232,7 @@ def test_a_later_failure_or_unparseable_reply_is_named_and_the_rest_still_count(
     stage2 = _stage2(*(_entry(i, f"record {i}", hierarchy=(f"S{i}",)) for i in range(1, 5)))
     findings = mr.lint_model_review(stage2, OUTPUT, stub, LlmUsage())
     assert findings[0]["evidence"][-1] == "entry 4"
-    not_checked = findings[-1]
+    [not_checked] = findings[1:]
     assert not_checked["message"].startswith(f"{mr.NOT_CHECKED_PREFIX}2 of 4 source chunks not checked")
     assert any(label.startswith("RuntimeError") for label in not_checked["evidence"])
     assert "unparseable reply" in not_checked["evidence"]
@@ -223,11 +243,128 @@ def test_a_cv_past_the_call_ceiling_is_checked_up_to_it_and_says_so(monkeypatch)
     stub = _Stub({"[E": _reply()})
     stage2 = _stage2(*(_entry(i, f"record {i}", hierarchy=(f"S{i}",)) for i in range(1, 5)))
     findings = mr.lint_model_review(stage2, OUTPUT, stub, LlmUsage())
-    assert len(stub.calls) == 2
+    assert len(stub.users("SOURCE CHUNK")) == 2
     assert findings[-1]["message"] == (f"{mr.NOT_CHECKED_PREFIX}2 of 4 source chunks not checked "
                                        f"(only the first 2 are reviewed)")
 
 
-def test_the_prompt_fingerprint_is_the_templates():
+# --- the reverse and extent passes (#2291) --------------------------------------------------
+
+def _two_chunks():
+    return _stage2(_entry(1, "MD, Example School, 2009", hierarchy=("A",)),
+                   _entry(2, "Example Award, 2015", hierarchy=("B",)))
+
+
+def _not_checked(findings):
+    return [f["message"] for f in findings if f["message"].startswith(mr.NOT_CHECKED_PREFIX)]
+
+
+def test_the_reverse_pass_reads_the_output_against_the_whole_source():
+    stub = _Stub({"[E": _reply()})
+    mr.lint_model_review(_two_chunks(), OUTPUT, stub, LlmUsage())
+    [(system, user)] = [(m[0]["content"], m[1]["content"]) for _, m in stub.calls
+                        if m[1]["content"].startswith("OUTPUT SECTION")]
+    assert system.startswith(mr.REVERSE_PROMPT)
+    assert "[E1] MD, Example School, 2009" in system and "[E2] Example Award, 2015" in system
+    assert OUTPUT in user
+
+
+def test_the_extent_check_sees_both_readings_of_its_own_chunk_and_has_the_last_word():
+    both = _claim(["E2"], kind="misplaced") | {"why": "Shifted dates."}
+    stub = _Stub({"[E1]": _reply(), "[E2]": _reply(_claim(["E2"]))}, reverse=_reply(both),
+                 extent=_reply(_claim(["E2"]) | {"why": "One shift, both rows."}))
+    [finding] = mr.lint_model_review(_two_chunks(), OUTPUT, stub, LlmUsage())
+    assert finding["message"].endswith("One shift, both rows.")
+    [user] = stub.users("EXTENT CHECK")
+    assert user.startswith("EXTENT CHECK, SOURCE CHUNK 2 of 2.")
+    first, reverse = user.split("FIRST:", 1)[1].split("REVERSE:", 1)
+    assert "The output gives 2010" in first and "Shifted dates." in reverse
+
+
+def test_an_extent_check_reads_the_forward_passs_cache():
+    """The same system prompt, or the pass pays for the output document again."""
+    stub = _Stub({"[E": _reply(_claim(["E1"]))})
+    mr.lint_model_review(_stage2(_entry(1, "MD, Example School, 2009")), OUTPUT, stub, LlmUsage())
+    systems = {m[1]["content"].split()[0]: m[0]["content"] for _, m in stub.calls}
+    assert systems["EXTENT"] == systems["SOURCE"] != systems["OUTPUT"]
+
+
+@pytest.mark.parametrize("extent", [RuntimeError("Throttling"), "no json here"])
+def test_a_failed_extent_check_keeps_both_readings_once_each(extent):
+    """The reverse claim that repeats a forward one (same kind, same element)
+    is not a second finding."""
+    stub = _Stub({"[E1]": _reply(_claim(["E1"])), "[E2]": _reply()},
+                 reverse=_reply(_claim(["E1"]), _claim(["E2"], kind="misplaced")), extent=extent)
+    findings = mr.lint_model_review(_two_chunks(), OUTPUT, stub, LlmUsage())
+    assert [f["evidence"][-1] for f in findings[:2]] == ["entry 1", "entry 2"]
+    assert _not_checked(findings) == [f"{mr.NOT_CHECKED_PREFIX}2 of 2 source chunks without an extent check "
+                                      "(their findings stand as first made)"]
+
+
+@pytest.mark.parametrize("ceiling, asked", [(0.043, 0), (0.045, 1)])
+def test_the_extent_pass_is_left_out_when_it_would_pass_the_cost_ceiling(monkeypatch, ceiling, asked):
+    """Two forward calls and one reverse cost 0.03; one chunk of the two has a
+    claim, so the pass is projected at one call, 0.014, not at two."""
+    monkeypatch.setattr(mr, "REVIEW_COST_CEILING", ceiling)
+    stub = _Stub({"[E1]": _reply(_claim(["E1"])), "[E2]": _reply()})
+    findings = mr.lint_model_review(_two_chunks(), OUTPUT, stub, LlmUsage())
+    assert len(stub.users("EXTENT CHECK")) == asked
+    assert findings[0]["evidence"][-1] == "entry 1"
+    assert [f["evidence"] for f in findings[1:]] == ([] if asked else [["over the cost ceiling"]])
+
+
+def test_a_failed_reverse_pass_leaves_the_forward_findings():
+    stub = _Stub({"[E1]": _reply(_claim(["E1"])), "[E2]": _reply()}, reverse=RuntimeError("Throttling"))
+    findings = mr.lint_model_review(_two_chunks(), OUTPUT, stub, LlmUsage())
+    assert findings[0]["evidence"][-1] == "entry 1"
+    [message] = _not_checked(findings)
+    assert message.startswith(f"{mr.NOT_CHECKED_PREFIX}1 of 1 output sections not read back against the CV")
+
+
+def test_an_output_entry_with_no_source_record_is_a_finding_on_the_output():
+    stub = _Stub({"[E": _reply()}, reverse=_reply(
+        _claim([], output="Chair | Example Board", source="ABSENT") | {"why": "No such role in the CV."}))
+    [finding] = mr.lint_model_review(_two_chunks(), OUTPUT, stub, LlmUsage())
+    assert finding["evidence"] == ["Chair | Example Board"]
+    assert finding["message"] == f"{mr.KIND_LABELS['wrong_value']}: No such role in the CV."
+    assert not stub.users("EXTENT CHECK")
+
+
+@pytest.mark.parametrize("claim", [
+    _claim([], kind="record_lost", source="ABSENT"),      # one section cannot show a loss
+    _claim(["E1"], kind="record_lost"),
+    _claim([], source="MD, Example School, 2009"),        # a source record it did not name
+    _claim([], output="ABSENT", source="ABSENT"),         # nowhere to put it
+    _claim([], kind="looks_odd", source="ABSENT"),
+])
+def test_a_reverse_claim_the_lint_cannot_use_is_dropped(claim):
+    stub = _Stub({"[E": _reply()}, reverse=_reply(claim))
+    assert mr.lint_model_review(_two_chunks(), OUTPUT, stub, LlmUsage()) == []
+
+
+def test_output_sections_cut_at_a_top_heading_and_lose_no_line(monkeypatch):
+    monkeypatch.setattr(mr, "SECTION_MAX_CHARS", 60)
+    text = "\n".join(["[O1] EDUCATION", "[O2.1] | MD | Example School | 2009 |",
+                      "[O3] HONORS, AWARDS", "[O4.1] | Example Award | 2015 |",
+                      "[O4.2] | Example Prize | 2016 |", "[O5] COVID-19 response award, 2020"])
+    first, second, third = mr.output_sections(text)
+    assert first.splitlines()[-1] == "[O2.1] | MD | Example School | 2009 |"
+    assert second.startswith("[O3] HONORS, AWARDS")
+    assert third.startswith("(continues under: HONORS, AWARDS)\n")  # cut inside the section
+    kept = [line for s in (first, second, third) for line in s.splitlines() if line.startswith("[O")]
+    assert kept == text.splitlines()
+
+
+def test_a_nested_tables_row_index_is_read_and_can_be_claimed():
+    """Stage 2 numbers a nested table's row "421.0.1", which is no number: the
+    lint raised on it, and the CV went without its whole review."""
+    stage2 = _stage2(_entry("421.0.1", "MD, Example School, 2009"))
+    [chunk] = mr.review_chunks(stage2)
+    assert chunk.lines == ["[E421.0.1] MD, Example School, 2009"] and chunk.idxs == {421}
+    assert mr.claim_finding(_claim(["E421.0.1"]), chunk)["evidence"][-1] == "entry 421.0.1"
+
+
+def test_the_prompt_fingerprint_covers_all_three_templates():
     import hashlib
-    assert hashlib.sha256(mr.REVIEW_PROMPT.encode("utf-8")).hexdigest() == mr.REVIEW_PROMPT_SHA256
+    templates = "\0".join((mr.REVIEW_PROMPT, mr.REVERSE_PROMPT, mr.EXTENT_PROMPT))
+    assert hashlib.sha256(templates.encode("utf-8")).hexdigest() == mr.REVIEW_PROMPT_SHA256

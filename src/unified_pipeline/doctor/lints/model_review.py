@@ -8,6 +8,14 @@ with the whole output document, and lists each record the model says is lost,
 changed, misplaced, duplicated, run together, cut in two, or shows protected
 personal data.
 
+Three passes (#2291). The forward pass checks each source chunk against the
+whole output. The reverse pass checks each part of the output against the
+whole source, which is how an entry the source never states is found. The
+extent pass goes back over each chunk with both lists and settles how many
+records each fault touches, so one mis-paired table is one finding with its
+full count. On the ten MR-O1 runs this lint caught 12 of 17 HIGH, against 9
+with the forward pass alone (MR-T1).
+
 Measured before it shipped (PRECISION.md, MR-V2): on 16 labelled runs the
 prompt had never seen, the doctor plus this lint caught 66% of the verified
 defects against the doctor's 43%, and 81% of its findings were real (76%
@@ -56,6 +64,15 @@ CHUNK_MAX_ENTRIES = 45
 MAX_CHUNKS = 80
 #: Calls in flight after the first, which writes the prompt cache alone.
 CALL_WORKERS = 4
+#: Output characters in one reverse-pass call, as measured (#2291).
+SECTION_MAX_CHARS = 35000
+#: US dollars. The extent pass is left out when its projected cost would take
+#: the run's review past this. It bounds that pass only: MAX_CHUNKS bounds the
+#: forward pass.
+REVIEW_COST_CEILING = 3.0
+#: What an extent call costs against the forward pass's average call, as
+#: measured on 8 real-user CVs (2026-12-21; 1.0 to 1.7 by CV).
+EXTENT_CALL_COST_RATIO = 1.4
 #: Characters of the model's reason kept in a finding.
 MAX_REASON_CHARS = 300
 
@@ -84,14 +101,16 @@ ABSENT = "ABSENT"
 #: not a defect, so the review copy leaves it out.
 NOT_CHECKED_PREFIX = "model review: "
 #: A source element tag, "[E12]" in the chunk, "E12" in a reply.
-_TAG_RE = re.compile(r"^\s*E?(\d+(?:\.\d+)?)\s*$", re.IGNORECASE)
+_TAG_RE = re.compile(r"^\s*E?(\d+(?:\.\d+)*)\s*$", re.IGNORECASE)
+#: An output line that is one of the template's top headings: a paragraph
+#: (a table row's tag has a dot) opening with a word in capitals ("COVID-19 ..." is not one).
+_TOP_HEADING_RE = re.compile(r"^\[O\d+\] ([A-Z]{5,}(?![\w-]).*)$")
+#: The error of a call that answered with something that is not findings.
+UNPARSEABLE = "unparseable reply"
 _FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL)
 
-REVIEW_PROMPT = """\
-You review one automated conversion of a faculty member's CV into the Weill Cornell Medicine (WCM) CV template. The OUTPUT DOCUMENT below is what the faculty member receives. Each user message gives you one chunk of the SOURCE CV as it was parsed: one line per source element, "[E<n>] text", where E<n> is the element's index tag (E followed by a number; numbers inside the text, such as a publication's list number, are not indices); "##" marks a heading; "(heading path: ...)" names the headings the following lines sit under; " ⏎ " joins lines of one element.
-
-Your job: for EVERY record in the chunk, find where it landed in the output document and report each defect a reader of the output would be misled or shortchanged by. A record is one appointment, degree, training period, certification, licence, honor, membership, committee role, grant, mentee, course, talk, publication, abstract, patent, or clinical or service activity. Work record by record and do not sample. Before reporting wrong_value, misplaced or record_lost, make sure the output entry you compared was made from THIS source record: the CV may hold a similar record elsewhere (another section, another term or year) that explains what you see. Table rows print their cells in column order, empty cells included, so read a value under its column header. Headings are not records, but a heading's text can carry facts (an employer, a date range) that apply to the lines under it. When the source holds two or more records that look alike (the same title, name, award or date: two talks with one title at different venues, one honor from two bodies), match each of them to its own output entry, one by one. One output entry accounts for one source record only; a look-alike left without an entry of its own is record_lost. After checking that the source's facts reached the output entry, read the entry the other way: every value the output states for the record must be stated by the source, for that record or by a heading above it. A value the source never states (a guessed type, role, level, degree or date filled into a template slot) is wrong_value, counted once per record that carries it.
-
+#: What counts as a defect, what is by design, and how bad: read by every pass.
+_KINDS_AND_DESIGN = """\
 Kinds of defect:
 - record_lost: the record appears nowhere in the output. Search the WHOLE document, including any Appendix, before saying so. If its only trace is struck-through text, it is lost.
 - field_lost: the record is present but a fact the source states for it is missing from its output entry: a date or year, a role or title, an institution or organization, a location, an amount, a funder, a grant number, a co-investigator, mentor or mentee name, a status (pending, funded, completed), a course or talk title.
@@ -120,7 +139,8 @@ By design, NOT defects (never report these). Each note excuses only the exact be
 - A publication's bibliography sub-section (original research, reviews and editorials, case reports, and so on) follows the publication type PubMed gives the paper, when PubMed has it.
 - Credentials: a licence to practise, a state controlled-substance registration, the DEA and the NPI go to Licensure; specialty board certifications and registry certifications (ASCP kind) go to Board Certification; licensing exams (USMLE, COMLEX, NBME, FLEX), the ECFMG certificate, an early board-exam step, life-support courses (BLS, ACLS, PALS, NALS), permits, procedure credentials and certificates of completion go to Other Educational Experiences.
 - One activity the CV lists with several separate terms or years may print as one row per term. That is not a split, and nothing is lost.
-
+"""
+_SEVERITY = """\
 Severity:
 - high: a record lost; protected data shown; any defect on 20 or more records; or the output states a false fact about the owner that a reader would believe (wrong date, role, amount, funder, authorship, funding status).
 - medium: a record in the wrong section; a field lost or a value wrong on 2 to 19 records; spurious or duplicate rows on 20 or more records.
@@ -129,13 +149,68 @@ When one defect affects several records the same way, report it once and list ev
 
 Confidence: "high" when you quoted both sides and are sure; "medium" when likely; "low" when you suspect it but could not confirm. Leave out anything you would only guess at.
 
+"""
+
+REVIEW_PROMPT = """\
+You review one automated conversion of a faculty member's CV into the Weill Cornell Medicine (WCM) CV template. The OUTPUT DOCUMENT below is what the faculty member receives. Each user message gives you one chunk of the SOURCE CV as it was parsed: one line per source element, "[E<n>] text", where E<n> is the element's index tag (E followed by a number; numbers inside the text, such as a publication's list number, are not indices); "##" marks a heading; "(heading path: ...)" names the headings the following lines sit under; " ⏎ " joins lines of one element.
+
+Your job: for EVERY record in the chunk, find where it landed in the output document and report each defect a reader of the output would be misled or shortchanged by. A record is one appointment, degree, training period, certification, licence, honor, membership, committee role, grant, mentee, course, talk, publication, abstract, patent, or clinical or service activity. Work record by record and do not sample. Before reporting wrong_value, misplaced or record_lost, make sure the output entry you compared was made from THIS source record: the CV may hold a similar record elsewhere (another section, another term or year) that explains what you see. Table rows print their cells in column order, empty cells included, so read a value under its column header. Headings are not records, but a heading's text can carry facts (an employer, a date range) that apply to the lines under it. When the source holds two or more records that look alike (the same title, name, award or date: two talks with one title at different venues, one honor from two bodies), match each of them to its own output entry, one by one. One output entry accounts for one source record only; a look-alike left without an entry of its own is record_lost. After checking that the source's facts reached the output entry, read the entry the other way: every value the output states for the record must be stated by the source, for that record or by a heading above it. A value the source never states (a guessed type, role, level, degree or date filled into a template slot) is wrong_value, counted once per record that carries it.
+
+""" + _KINDS_AND_DESIGN + "\n" + _SEVERITY + """\
 Answer with JSON only, no prose:
 {"findings": [{"idx": ["E<n>", ...], "kind": "record_lost|field_lost|wrong_value|misplaced|duplicated|merged|split|protected_data", "severity": "high|medium|low", "confidence": "high|medium|low", "source_quote": "at most 120 characters", "output_quote": "at most 120 characters, or ABSENT", "output_block": "O123 or null", "why": "one sentence"}]}
 Use only E<n> index tags that appear in this chunk. If the chunk has no defect, answer {"findings": []}.
 """
-#: The template's fingerprint, before any CV text goes in (CODING_STANDARDS §5.12).
-REVIEW_PROMPT_SHA256 = hashlib.sha256(REVIEW_PROMPT.encode("utf-8")).hexdigest()
+
+REVERSE_PROMPT = """\
+You review one automated conversion of a faculty member's CV into the Weill Cornell Medicine (WCM) CV template. The SOURCE CV below is what the faculty member submitted, as it was parsed: one line per source element, "[E<n>] text", where E<n> is the element's index tag (E followed by a number; numbers inside the text, such as a publication's list number, are not indices); "##" marks a heading; "(heading path: ...)" names the headings the following lines sit under; " ⏎ " joins lines of one element. Each user message gives you one section of the OUTPUT DOCUMENT, which is what the faculty member receives, as numbered blocks: "[O<n>] text" for a paragraph, "[O<n>.<row>] | cell | cell |" for a table row, empty cells included; ⟦struck-through: ...⟧ is a tracked deletion the reader sees crossed out.
+
+Your job is the reverse reading: for EVERY entry in the output section (a table row, a list item, a filled template slot), find the source record it was made from, and report each defect a reader of the output would be misled or shortchanged by. Work entry by entry and do not sample. Skip "N/A", template instructions and example text. Look for these in particular:
+- An entry, or a value in an entry, that no source record states: a row built from a heading, a column label, a sentence fragment or another record's description; a guessed type, role, level, degree, date or status. Report wrong_value (or split, when the entry is a piece cut off a real record), counted once per entry that carries it.
+- Values bound to the wrong record. In a table or list, read each row's date, role, title and institution against the source record that row is made from. Source CVs often list records and their dates, or titles and their institutions, in separate columns, cells or runs of lines; the output may have paired them wrongly or shifted them by one. When one row carries a value that belongs to a neighbouring record, check EVERY row of that table or list and report once, naming every record affected.
+- Entries under a heading of the wrong kind for what the source says they are. When many entries from one source list sit under one wrong output heading, report misplaced once, naming every record affected, even though nothing is lost.
+- The same source record printed as two entries in this section (duplicated), or two source records run together in one entry (merged).
+- A fact the source states for the record that its output entry lacks (field_lost).
+Do not report record_lost: you see only one section of the output. Each output entry must be compared with the source record it was made from: the CV may hold a similar record elsewhere that explains what you see. One cause that damages many rows is ONE finding that lists every affected record, never one small finding per symptom.
+
+""" + _KINDS_AND_DESIGN + """\
+- The output carries the date it was prepared; that date is not a CV fact.
+- The Past (Completed) Funding table has no percent-effort row; effort missing there is not a field lost.
+- The template groups records its own way (for example by role or by institution type); a record under the template's heading for its kind is not misplaced because the CV grouped it differently.
+
+""" + _SEVERITY + """\
+Answer with JSON only, no prose:
+{"findings": [{"idx": ["E<n>", ...], "kind": "field_lost|wrong_value|misplaced|duplicated|merged|split|protected_data", "severity": "high|medium|low", "confidence": "high|medium|low", "source_quote": "at most 120 characters, or ABSENT when no source record supports the entry", "output_quote": "at most 120 characters", "output_block": "O123", "why": "one sentence"}]}
+"idx" names the source elements of the records affected; leave it empty only when source_quote is ABSENT. If the section has no defect, answer {"findings": []}.
+"""
+
+#: The extent pass's user message (`str.format`). Its system prompt is the
+#: forward pass's, so it reads that pass's prompt cache.
+EXTENT_PROMPT = """\
+EXTENT CHECK, SOURCE CHUNK {position} of {total}. Top-level source section: "{top}".
+
+{lines}
+
+A first reading of this chunk against the OUTPUT DOCUMENT reported the findings in FIRST. A separate reading of the output against the whole source reported the findings in REVERSE; those may also name records of another chunk.
+
+FIRST:
+{first}
+
+REVERSE:
+{reverse}
+
+Go back over this chunk and the output, and return the final, complete list of findings for THIS chunk:
+1. For each FIRST finding, and each REVERSE finding for its records in this chunk, establish how far the same fault runs. Check every record of the same source table, list or sub-section against its output entry, not only the one quoted. A mis-paired column, a shifted list or a mis-split table usually damages many rows in several ways (wrong dates, blank dates, spurious rows, roles and titles swapped, a parent record gone while its children remain): report that as ONE finding per cause, name the cause in "why", and list the index of every record affected. If the parent record of a group is absent while its items print, that is also a record_lost.
+2. Rate severity again from the final count, by the rubric: any defect on 20 or more records is high; a false fact about the owner that a reader would believe is high; a lost record is high.
+3. Keep a finding unchanged when its extent was already right. Drop a finding only if, on checking, it is not true of the documents or is by-design behaviour.
+4. Add any defect in this chunk that neither list has.
+
+Answer with JSON only, in the same format as before."""
+#: The three templates' fingerprint, before any CV text goes in (CODING_STANDARDS §5.12).
+REVIEW_PROMPT_SHA256 = hashlib.sha256(
+    "\0".join((REVIEW_PROMPT, REVERSE_PROMPT, EXTENT_PROMPT)).encode("utf-8")).hexdigest()
 _OUTPUT_HEADER = "OUTPUT DOCUMENT (numbered blocks; table rows as [O<n>.<row>]):\n\n"
+_SOURCE_HEADER = "SOURCE CV:\n\n"
 
 
 class SourceChunk(NamedTuple):
@@ -146,21 +221,32 @@ class SourceChunk(NamedTuple):
     idxs: frozenset[int]
 
 
-class ChunkResult(NamedTuple):
-    """What one call produced: its findings, or why it produced none."""
-    findings: list[dict]
+class CallResult(NamedTuple):
+    """What one call produced: the model's claims, or why it produced none."""
+    claims: list[dict]
     error: str | None = None
 
 
-def _fmt_idx(value: float) -> str:
-    return str(int(value)) if float(value) == int(value) else str(value)
+def _fmt_idx(value: object) -> str:
+    """An element index as its tag prints it: 12 and "12.0" as "12", "4.1" as
+    is, and a nested table's row ("421.0.1"), which is no number, as is."""
+    text = str(value).strip()
+    if text.count(".") > 1:
+        return text
+    number = float(text)
+    return str(int(number)) if number == int(number) else str(number)
+
+
+def _element(value: object) -> int:
+    """The body element an index belongs to: 421 for "421.0.1"."""
+    return int(str(value).strip().partition(".")[0])
 
 
 def _entry_line(entry: Mapping) -> str:
     """One source element as the model reads it: "[E12] ## HEADING" or "[E13] text"."""
     text = " ⏎ ".join(line.strip() for line in str(entry.get("text") or "").splitlines() if line.strip())
     heading = "## " if entry.get("element_type") == "header" else ""
-    return f"[E{_fmt_idx(float(entry['element_idx_start']))}] {heading}{text}"
+    return f"[E{_fmt_idx(entry['element_idx_start'])}] {heading}{text}"
 
 
 def review_chunks(stage_2: Mapping) -> list[SourceChunk]:
@@ -182,11 +268,33 @@ def review_chunks(stage_2: Mapping) -> list[SourceChunk]:
             lines.append(f"(heading path: {' > '.join(entry_path)})")
             path = entry_path
         lines.append(line)
-        idxs.add(int(float(entry["element_idx_start"])))
+        idxs.add(_element(entry["element_idx_start"]))
         chars += len(line)
     if lines:
         chunks.append(SourceChunk(top, lines, frozenset(idxs)))
     return chunks
+
+
+def output_sections(review_text: str) -> list[str]:
+    """The output document in pieces of about SECTION_MAX_CHARS for the
+    reverse pass, cut at a top heading once a piece is half full, else at the
+    limit. A piece cut inside a section opens by naming its heading, without
+    which nobody could tell that its entries are misplaced."""
+    sections: list[str] = []
+    lines: list[str] = []
+    size, heading = 0, ""
+    for line in review_text.splitlines():
+        match = _TOP_HEADING_RE.match(line)
+        if lines and (size > SECTION_MAX_CHARS or (match and size > SECTION_MAX_CHARS / 2)):
+            sections.append("\n".join(lines))
+            lines, size = [], 0
+            if heading and not match:
+                lines.append(f"(continues under: {heading})")
+        if match:
+            heading = match.group(1)
+        lines.append(line)
+        size += len(line) + 1
+    return [*sections, "\n".join(lines)] if lines else sections
 
 
 def parse_reply(text: str) -> list[dict] | None:
@@ -204,14 +312,14 @@ def parse_reply(text: str) -> list[dict] | None:
     return None
 
 
-def _claim_idxs(claim: Mapping, valid: frozenset[int]) -> list[float]:
+def _claim_idxs(claim: Mapping, valid: frozenset[int]) -> list[str]:
     """The claim's element indices that name an element of its own chunk."""
     raw = claim.get("idx")
     out = []
     for value in raw if isinstance(raw, list) else [raw]:
         match = _TAG_RE.match(str(value))
-        if match and int(float(match.group(1))) in valid:
-            out.append(float(match.group(1)))
+        if match and _element(match.group(1)) in valid:
+            out.append(_fmt_idx(match.group(1)))
     return out
 
 
@@ -229,11 +337,24 @@ def claim_finding(claim: Mapping, chunk: SourceChunk) -> dict | None:
     idxs = _claim_idxs(claim, chunk.idxs)
     if kind not in KIND_LABELS or not idxs:
         return None
-    reason = " ".join(str(claim.get("why") or "").split())[:MAX_REASON_CHARS]
     quotes = [q for q in (_quote(claim.get("output_quote")), _quote(claim.get("source_quote"))) if q]
-    entries = [f"entry {_fmt_idx(i)}" for i in idxs]
-    return _finding(MODEL_REVIEW_LINT, _kind_severity(kind), f"{KIND_LABELS[kind]}: {reason}",
-                    quotes + entries)
+    return _kind_finding(kind, claim, quotes + [f"entry {i}" for i in idxs])
+
+
+def unsupported_finding(claim: Mapping) -> dict | None:
+    """A reverse-pass claim that no source record supports an output entry, as
+    a finding on that entry; None for any other claim. It names no element,
+    so no extent check sees it."""
+    kind, output = claim.get("kind"), _quote(claim.get("output_quote"))
+    source = str(claim.get("source_quote") or "").strip().upper()
+    if source != ABSENT or not output or kind not in KIND_LABELS:
+        return None
+    return _kind_finding(kind, claim, [output])
+
+
+def _kind_finding(kind: str, claim: Mapping, evidence: list[str]) -> dict:
+    reason = " ".join(str(claim.get("why") or "").split())[:MAX_REASON_CHARS]
+    return _finding(MODEL_REVIEW_LINT, _kind_severity(kind), f"{KIND_LABELS[kind]}: {reason}", evidence)
 
 
 def _kind_severity(kind: str) -> str:
@@ -252,42 +373,105 @@ def message_severity(message: str) -> str | None:
     return None
 
 
-def _review_chunk(call: Callable[..., dict], system: str, chunk: SourceChunk,
-                  position: int, total: int, usage: LlmUsage) -> ChunkResult:
-    """One call: the chunk's findings, or the reason it has none. Never
-    raises, so one failed call leaves the rest of the run's chunks running."""
-    user = (f'SOURCE CHUNK {position} of {total}. Top-level source section: "{chunk.top}".\n\n'
-            + "\n".join(chunk.lines)
-            + "\n\nCheck every record above against the OUTPUT DOCUMENT. Answer with JSON only.")
+def _ask(call: Callable[..., dict], system: str, user: str, usage: LlmUsage) -> CallResult:
+    """One call: the model's claims, or the reason it has none. Never raises,
+    so one failed call leaves the rest of the pass running."""
     try:
         result = call(MODEL_REVIEW_STAGE, [{"role": "system", "content": system},
                                            {"role": "user", "content": user}])
-    except Exception as e:  # recorded as this chunk's error; the finding below names it
-        logger.debug("model_review: chunk %d failed", position, exc_info=True)
-        return ChunkResult([], redacted_error_label(e))
+    except Exception as e:  # recorded as this call's error; a not-checked finding names it
+        logger.debug("model_review: a call failed", exc_info=True)
+        return CallResult([], redacted_error_label(e))
     usage.add(result)
     claims = parse_reply(str(result.get("content") or ""))
-    if claims is None:
-        return ChunkResult([], "unparseable reply")
-    return ChunkResult([f for f in (claim_finding(c, chunk) for c in claims) if f is not None])
+    return CallResult([], UNPARSEABLE) if claims is None else CallResult(claims)
 
 
-def _not_checked(failed: Sequence[str], total: int, reason: str) -> dict:
-    """The INFO finding that says how much of the CV the review did not cover."""
-    labels = sorted(set(failed))
-    return _finding(MODEL_REVIEW_LINT, "INFO",
-                    f"{NOT_CHECKED_PREFIX}{len(failed)} of {total} source chunks not checked ({reason})",
-                    labels)
+def _run_pass(call: Callable[..., dict], system: str, users: Sequence[str],
+              usage: LlmUsage) -> list[CallResult]:
+    """One call per user message, results in order. The first runs alone, so
+    the rest read ``system`` from the prompt cache; when it raises, the pass
+    stops there: the same fault (an outage, a model the role may not invoke)
+    would fail every call."""
+    if not users:
+        return []
+    first = _ask(call, system, users[0], usage)
+    if _call_failed(first):
+        return [first] * len(users)
+    return [first, *map_in_order(_ask, [(call, system, user, usage) for user in users[1:]],
+                                 workers=CALL_WORKERS)]
+
+
+def _call_failed(result: CallResult) -> bool:
+    return result.error is not None and result.error != UNPARSEABLE
+
+
+def _forward_user(chunk: SourceChunk, position: int, total: int) -> str:
+    return (f'SOURCE CHUNK {position} of {total}. Top-level source section: "{chunk.top}".\n\n'
+            + "\n".join(chunk.lines)
+            + "\n\nCheck every record above against the OUTPUT DOCUMENT. Answer with JSON only.")
+
+
+def _reverse_user(section: str, position: int, total: int) -> str:
+    return (f"OUTPUT SECTION {position} of {total}.\n\n{section}"
+            "\n\nCheck every entry above against the SOURCE CV. Answer with JSON only.")
+
+
+class ChunkClaims(NamedTuple):
+    """One chunk with what the first two passes say about it."""
+    chunk: SourceChunk
+    position: int
+    first: list[dict]
+    reverse: list[dict]
+
+    def extent_user(self, total: int) -> str:
+        """The chunk's extent-check message."""
+        return EXTENT_PROMPT.format(
+            position=self.position, total=total, top=self.chunk.top, lines="\n".join(self.chunk.lines),
+            first=json.dumps(self.first, ensure_ascii=False, indent=0),
+            reverse=json.dumps(self.reverse, ensure_ascii=False, indent=0))
+
+    def unchecked(self) -> list[dict]:
+        """The two passes' claims with no extent check to merge them: the
+        first pass's, then each reverse claim that repeats none of them (the
+        same kind on an element in common)."""
+        def named(claim: Mapping) -> set[str]:
+            return set(_claim_idxs(claim, self.chunk.idxs))
+        return self.first + [r for r in self.reverse if not any(
+            f.get("kind") == r.get("kind") and named(f) & named(r) for f in self.first)]
+
+
+def _extent_pass(call: Callable[..., dict], system: str, claimed: Sequence[ChunkClaims], total: int,
+                 usage: LlmUsage, affordable: bool) -> tuple[list[tuple[SourceChunk, dict]], list[str]]:
+    """Each chunk's final claims, in chunk order, and the reason for each
+    chunk left without its extent check, whose claims stand as first made.
+
+    ponytail: a chunk neither pass said anything about is not asked again.
+    Measured, 30 of 351 final findings were new in this pass (2 HIGH); ask
+    every chunk if a port check shows recall lost here."""
+    if affordable:
+        results = _run_pass(call, system, [c.extent_user(total) for c in claimed], usage)
+    else:
+        results = [CallResult([], "over the cost ceiling")] * len(claimed)
+    final = [(c.chunk, claim) for c, r in zip(claimed, results, strict=True)
+             for claim in (r.claims if r.error is None else c.unchecked())]
+    return final, [r.error for r in results if r.error is not None]
+
+
+def _not_checked(failed: Sequence[str], total: int, what: str, reason: str) -> list[dict]:
+    """The INFO finding that says how much the review did not cover, if any."""
+    if not failed:
+        return []
+    return [_finding(MODEL_REVIEW_LINT, "INFO",
+                     f"{NOT_CHECKED_PREFIX}{len(failed)} of {total} {what} ({reason})", sorted(set(failed)))]
 
 
 def lint_model_review(stage_2: Mapping, review_text: str,
                       call: Callable[..., dict] | None, usage: LlmUsage | None) -> list[dict]:
-    """Every defect the model names, one finding each, plus one saying
-    which chunks went unchecked. Skipped when ``call`` is None (the review is
-    off) or the output document has no text. The first call runs alone, so
-    the calls after it read the output document from the prompt cache; when
-    it raises, the review stops there: the same fault (an outage, a model the
-    role may not invoke) would fail every call."""
+    """Every defect the three passes name, one finding each, plus one per
+    pass that left something unchecked. Skipped when ``call`` is None (the
+    review is off), the output document has no text, or the first call
+    raises (`_run_pass`)."""
     if call is None:
         return [_finding("model_review", "INFO", "skipped: model review off",
                          status=STATUS_SKIPPED, reason="off")]
@@ -299,19 +483,38 @@ def lint_model_review(stage_2: Mapping, review_text: str,
         return []
     system = REVIEW_PROMPT + "\n" + _OUTPUT_HEADER + review_text
     checked = chunks[:MAX_CHUNKS]
-    first = _review_chunk(call, system, checked[0], 1, len(checked), usage)
-    if first.error is not None and first.error != "unparseable reply":
-        return [_finding("model_review", "INFO", f"skipped: the review call failed ({first.error})",
+    forward = _run_pass(call, system, [_forward_user(c, i, len(checked)) for i, c in enumerate(checked, 1)], usage)
+    if _call_failed(forward[0]):
+        return [_finding("model_review", "INFO", f"skipped: the review call failed ({forward[0].error})",
                          status=STATUS_SKIPPED, reason="model call")]
-    rest = map_in_order(_review_chunk, [(call, system, chunk, i + 2, len(checked), usage)
-                                        for i, chunk in enumerate(checked[1:])],
-                        workers=CALL_WORKERS)
-    results = [first, *rest]
-    findings = [f for r in results for f in r.findings]
-    failed = [r.error for r in results if r.error is not None]
-    if failed:
-        findings.append(_not_checked(failed, len(chunks), "the call failed or its reply did not parse"))
-    if len(chunks) > MAX_CHUNKS:
-        findings.append(_not_checked(["over the per-run ceiling"] * (len(chunks) - MAX_CHUNKS),
-                                     len(chunks), f"only the first {MAX_CHUNKS} are reviewed"))
-    return findings
+    forward_cost = usage.cost
+
+    source = "\n".join(line for chunk in chunks for line in chunk.lines)
+    sections = output_sections(review_text)
+    reverse = _run_pass(call, REVERSE_PROMPT + "\n" + _SOURCE_HEADER + source,
+                        [_reverse_user(s, i, len(sections)) for i, s in enumerate(sections, 1)], usage)
+    # One section cannot show that a record is lost, and a lost record is must-fix.
+    reverse_claims = [c for r in reverse for c in r.claims if c.get("kind") != "record_lost"]
+
+    per_chunk = [ChunkClaims(chunk, i, result.claims,
+                             [c for c in reverse_claims if _claim_idxs(c, chunk.idxs)])
+                 for i, (chunk, result) in enumerate(zip(checked, forward, strict=True), 1)]
+    claimed = [c for c in per_chunk if c.first or c.reverse]
+    extent_cost = forward_cost / len(checked) * len(claimed) * EXTENT_CALL_COST_RATIO
+    final, unmerged = _extent_pass(call, system, claimed, len(checked), usage,
+                                   affordable=usage.cost + extent_cost <= REVIEW_COST_CEILING)
+
+    findings = [claim_finding(claim, chunk) for chunk, claim in final]
+    findings += [unsupported_finding(c) for c in reverse_claims if not c.get("idx")]
+    failed = "the call failed or its reply did not parse"
+    return [
+        *(f for f in findings if f is not None),
+        *_not_checked([r.error for r in forward if r.error is not None], len(chunks),
+                      "source chunks not checked", failed),
+        *_not_checked(["over the per-run ceiling"] * (len(chunks) - len(checked)), len(chunks),
+                      "source chunks not checked", f"only the first {MAX_CHUNKS} are reviewed"),
+        *_not_checked([r.error for r in reverse if r.error is not None], len(sections),
+                      "output sections not read back against the CV", failed),
+        *_not_checked(unmerged, len(claimed), "source chunks without an extent check",
+                      "their findings stand as first made"),
+    ]

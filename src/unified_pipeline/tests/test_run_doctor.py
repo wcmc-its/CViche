@@ -11267,13 +11267,14 @@ def test_run_doctor_wires_the_model_review_to_stage_2_and_the_docx(tmp_path, mon
     payload = run_doctor(_build_clean_run(tmp_path), _UID, model_review=True)
     [finding] = [f for f in payload["findings"] if f["lint"] == "model_review"]
     assert finding["severity"] == "WARN" and finding["evidence"][-1] == "entry 2"
-    [(stage, messages)] = seen
-    assert stage == MODEL_REVIEW_STAGE
-    assert "[O" in messages[0]["content"] and "Pending Funding" in messages[0]["content"]
-    assert "[E2]" in messages[1]["content"]
+    assert {stage for stage, _ in seen} == {MODEL_REVIEW_STAGE}
+    forward, reverse, extent = (messages for _, messages in seen)  # the three passes (#2291)
+    assert "[O" in forward[0]["content"] and "Pending Funding" in forward[0]["content"]
+    assert "[E2]" in forward[1]["content"] and "[E2]" in extent[1]["content"]
+    assert "[E2]" in reverse[0]["content"] and "Pending Funding" in reverse[1]["content"]
     assert payload["model_review"] == {
-        "stage": MODEL_REVIEW_STAGE, "prompt_sha256": REVIEW_PROMPT_SHA256, "cost": 0.002,
-        "prompt_tokens": 900, "completion_tokens": 40, "cache_read_tokens": 0, "cache_write_tokens": 850}
+        "stage": MODEL_REVIEW_STAGE, "prompt_sha256": REVIEW_PROMPT_SHA256, "cost": pytest.approx(0.006),
+        "prompt_tokens": 2700, "completion_tokens": 120, "cache_read_tokens": 0, "cache_write_tokens": 2550}
 
 
 def test_run_doctor_model_review_reads_a_cut_off_reply_as_before(tmp_path, monkeypatch):
@@ -11294,7 +11295,7 @@ def test_run_doctor_model_review_reads_a_cut_off_reply_as_before(tmp_path, monke
     monkeypatch.setattr(llm_client, "call_llm", cut_off)
     payload = run_doctor(_build_clean_run(tmp_path), _UID, model_review=True)
 
-    assert payload["model_review"]["cost"] == 0.002
+    assert payload["model_review"]["cost"] == pytest.approx(0.004)  # source chunk, output section
     assert [f for f in payload["findings"] if f["lint"] == "model_review"]
 
 

@@ -47,7 +47,9 @@ default:
 # The doctor's model review (run_doctor lint 14bi, doctor/lints/model_review.py)
 # runs on Opus 5.5 since 2026-12 (PRECISION.md MR-O1: on 10 held-out real-user
 # runs it caught 9 of 17 HIGH against Haiku 5.5's 6, at 83% as worded against
-# 74%, for about $0.76 a CV against $0.02). It needs Bedrock model access and
+# 74%, for about $0.61 a CV against $0.02). Those figures are for one pass over
+# the source; the lint makes three since #2291: 12 of 17 HIGH, 85% as worded,
+# about $1.37 a CV on the same runs (MR-T1). It needs Bedrock model access and
 # the pods' role allowed on its inference profile. Roll back with
 # us.anthropic.claude-haiku-5-5.
 stages:

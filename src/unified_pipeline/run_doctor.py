@@ -650,7 +650,10 @@ Lints, ranked by the severity of the failure class they catch:
                           stage 3b
 14bi. model_review        a model (Opus 5.5, `llm_config.yaml`'s
                           doctor_model_review stage) reads the source CV a
-                          section at a time beside the whole output and names
+                          section at a time beside the whole output, then
+                          each part of the output beside the whole source,
+                          then settles how far each fault runs (#2291; that
+                          third pass is left out past $3 a CV), and names
                           each record it finds lost, changed, misplaced,
                           duplicated, run together, cut in two, or showing
                           protected data (doctor recall 36% on two fresh
