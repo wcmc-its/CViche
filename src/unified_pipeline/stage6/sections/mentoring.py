@@ -336,11 +336,14 @@ def _n3a_entry_has_ended(entry: Mapping[str, Any], current_year: int) -> bool:
 #: plural, "(Pre|Post)doctoral" allowed in front. "PI" is matched in capitals
 #: only, so the word "pi" in prose is not a label. "Mentor:" is not one of
 #: them: on these rows it names the CV's owner, whom the role already gives.
+#: In a two-column table the name is the next cell of the same row ("Name of
+#: Principal Investigator: | <name>", #2292); a next cell that holds a colon
+#: is another label, so the name's own cell was empty.
 _N2_PERSON_LABEL_RE = re.compile(
     r'(?<![\w-])(?P<label>'
     r'(?:(?:pre|post)-?doctoral\s+)?(?:trainees?|mentees?|fellows?|scholars?|awardees?)'
     r'|(?-i:PI)(?:\s*name)?|principal\s+investigator)'
-    r'\s*:\s*(?P<name>[^\t\n;|]{2,160})', re.I)
+    r'\s*:\s*(?:\|[^\S\n]*(?![^\n|]*:))?(?P<name>[^\t\n;|]{2,160})', re.I)
 
 #: Where a labelled name ends: a tab, semicolon, pipe or quote, a date
 #: ("7/01", "(10/2004", ", 2019"), or a run of spaces (the next column).
@@ -413,6 +416,13 @@ N2_TOTAL_AWARD_LABEL = 'Total award'
 #: digits and commas, then any cents.
 _N2_AMOUNT_LABEL_RE = re.compile(
     r'(?P<label>[A-Za-z][A-Za-z ./&()%-]{1,40}?)\s*:\s*\$?\s?(?P<amount>\d[\d,]{2,})(?:\.\d+)?')
+
+#: An "Amount" row of a grant's two-column table ("Amount | 25,000", #2292):
+#: the label, with or without "Total" or "Award" and a colon, then an amount
+#: alone in the next cell, any "K" or "M" after it kept.
+_N2_AMOUNT_ROW_RE = re.compile(
+    r'^[^\S\n]*(?P<label>(?:total\s+)?(?:award\s+)?amount)[^\S\n]*:?[^\S\n]*\|'
+    r'[^\S\n]*(?P<amount>\$?\d[\d,]*(?:\.\d+)?[KM]?)[^\S\n]*$', re.I | re.M)
 
 #: Where a cell of a grant's line ends: a tab, a pipe, a semicolon or a line break.
 _N2_CELL_BREAK_RE = re.compile(r'[\t|;\n]')
@@ -514,6 +524,8 @@ def _n2_award_phrases(fields: Mapping[str, Any], shown: str, line: str,
     - "<label>: <total>", the total as `_format_currency` writes it, under
       the label `line` (the grant's own line) writes right before it
       (`_n2_amount_label`), else `N2_TOTAL_AWARD_LABEL`;
+    - with no `total_funding`, the amount `line` gives in a table row of its
+      own (`_N2_AMOUNT_ROW_RE`), label and amount as written: "Amount: 25,000";
     - `notes` verbatim, however long.
 
     A name or a note is held when `shown` (the table's cells and the role
@@ -532,6 +544,9 @@ def _n2_award_phrases(fields: Mapping[str, Any], shown: str, line: str,
     shown_numbers = _DIGIT_RUN_RE.findall(shown.replace(',', ''))
     if total and digits not in shown_numbers:
         phrases.append(f"{_n2_amount_label(line, digits) or N2_TOTAL_AWARD_LABEL}: {total}")
+    amount_row = None if total else _N2_AMOUNT_ROW_RE.search(line)
+    if amount_row and _amount_digits(amount_row.group('amount')) not in shown_numbers:
+        phrases.append(f"{' '.join(amount_row.group('label').split())}: {amount_row.group('amount')}")
     notes = _plain_text(fields.get(N2_NOTES_FIELD))
     if notes and not holds(notes):
         phrases.append(notes)
