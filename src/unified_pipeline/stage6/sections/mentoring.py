@@ -111,6 +111,18 @@ N2_INSTRUCTION = ("Duplicate table below as needed. Examples include serving "
 # asks for "Goals/expected Outcomes" there instead).
 MENTEE_NAME_LABEL = 'Name:'
 MENTEE_PROJECT_LABEL = 'Project/Accomplishments:'
+
+#: A mentee row that cites the CV's own papers by number ("CV # 12",
+#: "publication #9", "publications No. 2, 3"). A bare "#9" is not one.
+_CITED_PAPER_NUMBER_RE = re.compile(
+    r'\b(?:CV|publications?|papers?|articles?)\s*(?:#|nos?\.)\s*\d', re.I)
+
+#: The Word comment on such a row, and its author. Stage 6 re-sorts and
+#: renumbers the bibliography, so the number no longer finds the paper.
+CITED_PAPER_NUMBER_COMMENT = (
+    'The publication numbers here refer to the list in your original CV. CViche sorts and '
+    'renumbers publications, so please check each number against the Bibliography below.')
+CITED_PAPER_NUMBER_AUTHOR = 'CViche'
 MENTEE_CURRENT_POSITION_LABEL = 'Current Position:'
 # The row whose cell the #1205 planner reads as its period (`_plan_period_as`).
 MENTEE_PERIOD_LABEL = 'Mentoring Period:'
@@ -2065,6 +2077,10 @@ class MentoringSection:
             for para in value_cell.paragraphs:
                 for run in para.runs:
                     _set_font(run)
+            if _CITED_PAPER_NUMBER_RE.search(value_cell.text):
+                # For the faculty member, so it ignores `emit_comments`.
+                self._add_word_comment(value_cell.paragraphs[0], CITED_PAPER_NUMBER_COMMENT,
+                                       author=CITED_PAPER_NUMBER_AUTHOR, always=True)
 
         if record.source_entry and first_cell_para:
             self._add_entry_comments(first_cell_para, record.source_entry)
