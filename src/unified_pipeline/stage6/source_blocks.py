@@ -57,6 +57,7 @@ LOOSE_HEADING_MAX_LEN = 80
 MAX_BLOCK_ELEMENTS = 25
 
 _LEADING_LETTER_RE = re.compile(r"^\s*(?:[A-Z]|[IVX]{1,4}|\d{1,2})[.)]\s*")
+_PARENTHETICAL_RE = re.compile(r"\([^()]*\)")
 _HEADERS = frozenset(normalize_template_text(_LEADING_LETTER_RE.sub("", h))
                      for h in template_section_headers())
 # The October-2022 template's section order, by a phrase each heading contains;
@@ -129,6 +130,18 @@ def _section_rank(text: str) -> int | None:
     return next((i for i, phrase in enumerate(_SECTION_ORDER) if phrase in upper), None)
 
 
+def _starts_another_section(text: str, own_heading: str) -> bool:
+    """`text` reads as the heading of a template section other than the one
+    `own_heading` names, in a wording `is_template_heading` does not know
+    ("HONORS & AWARDS", "HONORS, AWARDS (chronological order)"): short, no
+    colon, capitals outside any parentheses, opening with the section's phrase."""
+    bare = _PARENTHETICAL_RE.sub("", _LEADING_LETTER_RE.sub("", text)).strip()
+    if len(text) > LOOSE_HEADING_MAX_LEN or ":" in text or not bare.isupper():
+        return False
+    own_rank = _section_rank(own_heading)
+    return any(bare.startswith(phrase) for rank, phrase in enumerate(_SECTION_ORDER) if rank != own_rank)
+
+
 def _longest_increasing_run(ranks: list[int]) -> int:
     tails: list[int] = []
     for rank in ranks:
@@ -145,7 +158,10 @@ def is_wcm_format(heading_texts: list[str]) -> bool:
 
 def section_blocks(body: _Element, letter_of: LetterOf) -> tuple[list[str], dict[str, tuple[_Element, list[_Element]]]]:
     """(every heading's text, {letter: (heading paragraph, elements up to the
-    next heading)}) for the first E, G and J heading in `body`."""
+    next heading)}) for the first E, G and J heading in `body`.
+
+    A block also ends at a line that `_starts_another_section`; that line is
+    not added to the headings, which decide whether the source is WCM-format."""
     children = [el for el in body.iterchildren() if el.tag in (qn("w:p"), qn("w:tbl"))]
     heads = [(i, element_text(el)) for i, el in enumerate(children)
              if el.tag == qn("w:p") and is_template_heading(element_text(el), letter_of)]
@@ -154,6 +170,8 @@ def section_blocks(body: _Element, letter_of: LetterOf) -> tuple[list[str], dict
         letter = letter_of(text)
         if letter and letter not in blocks:
             end = heads[n + 1][0] if n + 1 < len(heads) else len(children)
+            end = next((j for j in range(i + 1, end) if children[j].tag == qn("w:p")
+                        and _starts_another_section(element_text(children[j]), text)), end)
             blocks[letter] = (children[i], children[i + 1:end])
     return [text for _, text in heads], blocks
 

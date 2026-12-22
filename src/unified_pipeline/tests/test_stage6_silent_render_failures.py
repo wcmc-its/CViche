@@ -989,6 +989,38 @@ def test_training_grant_rows_read_the_record_line_over_the_entry_text():
         _AWARD_SOURCE_LABEL] == 'Invented Fund'
 
 
+_TWO_COLUMN_GRANT = ('Award Source: | Invented Fund\nName of Principal Investigator: | {name}\n'
+                     'Your role* | Co-Mentor\n{amount}')
+
+
+@pytest.mark.parametrize('name, amount, added', [
+    ('Jordan Testperson, PhD', '', '; Principal Investigator: Jordan Testperson, PhD'),
+    ('Jordan Testperson', 'Amount | 25,000',
+     '; Principal Investigator: Jordan Testperson; Amount: 25,000'),
+    ('', 'Total Award Amount: | $1,000,000M', '; Total Award Amount: $1,000,000M'),
+    ('', 'Amount | ', ''),                      # both cells empty: the next row is no name
+    ('', 'Amount | 3 awards', ''),              # a cell that holds more than an amount
+])
+def test_training_grant_rows_read_a_two_column_table(name, amount, added):
+    """#2292: the value of a label is the next cell of its own row."""
+    text = _TWO_COLUMN_GRANT.format(name=name, amount=amount)
+    fields = {'agency': 'Invented Fund', 'role': 'Co-Mentor'}
+    assert _award_source(fields, text) == f'Invented Fund (Co-Mentor{added})'
+
+
+def test_training_grant_rows_empty_name_cell_beside_another_label():
+    text = 'PI: | Your role: | Co-Mentor'
+    assert _award_source({'agency': 'Invented Fund', 'role': 'Co-Mentor'}, text) == (
+        'Invented Fund (Co-Mentor)')
+
+
+def test_training_grant_rows_prefer_the_stage_4_total_over_the_amount_row():
+    fields = {'agency': 'Invented Fund', 'total_funding': '60000'}
+    assert _award_source(fields, 'Amount | 25,000') == 'Invented Fund (Total award: $60,000)'
+    assert _award_source({'agency': 'Invented Fund', 'grant_title': 'Award of 25,000'},
+                         'Amount | 25,000') == 'Invented Fund'
+
+
 # --- N2 widened (#1710, owner ruling 2026-11-06): mm/yyyy, no invented Present,
 # --- and M2's PI, total and notes in Award Source -----------------------------
 
