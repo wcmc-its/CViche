@@ -70,6 +70,7 @@ from unified_pipeline.stage6.formatting import (  # noqa: E402
 from unified_pipeline.stage6.sections.appendix import CODE_ORIGIN_ENTRY  # noqa: E402
 from unified_pipeline.stage6.sections.mentoring import (  # noqa: E402
     AWARD_TITLE_MENTEE_CHECK,
+    CITED_PAPER_NUMBER_COMMENT,
     N1_HEADING,
     N2_HEADING,
     N2_INSTRUCTION,
@@ -508,6 +509,27 @@ _SCRAMBLED_OUTCOME_TEXT = ("2021 Kestrel Travel Spray drying of Jane Roe\t"
 _OUTCOME_FIELDS = {'output_type': 'Kestrel Travel Award', 'mentee_name': 'Jane Roe',
                    'title': 'Spray drying of protein formulations', 'date': '2021'}
 _OUTCOME_LINE = "2021 — Kestrel Travel Award — Spray drying of protein formulations — Jane Roe"
+
+
+@pytest.mark.parametrize('project, commented', [
+    ('Published an invented paper (CV # 12, 14)', True),
+    ('Co-author, publications #3, 4', True),
+    ('First author of paper No. 7', True),
+    ('Published 12 papers', False),
+    ('Curriculum committee, CV workshop 2019', False),
+    ('Invented Study #9', False),
+])
+def test_mentee_row_citing_a_paper_by_number_gets_one_comment(project, commented):
+    """The bibliography is renumbered, so the faculty member is told, even
+    with classification comments off (production's setting)."""
+    gen = _new_generator()
+    gen.emit_comments = False
+    anchor = gen.doc.add_paragraph('Current Mentees')
+    gen._create_mentee_table(MenteeRecord(name='Jordan Testperson', project=project), anchor._element)
+    assert [c['text'] for c in gen._comments] == [CITED_PAPER_NUMBER_COMMENT] * commented
+    cell = gen.doc.tables[0].rows[3].cells[1]
+    assert cell.text == project
+    assert bool(cell._tc.findall('.//' + qn('w:commentReference'))) is commented
 
 
 def _n4(text: str, **fields) -> dict:
