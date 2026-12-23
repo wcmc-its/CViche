@@ -267,3 +267,13 @@ def test_a_publication_that_only_moves_keeps_its_citation(code, change, kept):
     work, _, refused = _run([CITED], [{"op": "set_code", "entry": 1, "code": code, "fields": fields}],
                             _facts(CITED["text"]))
     assert not refused and ("formatted_citation" in work.entries[0]["extracted_fields"]) is kept
+
+
+@pytest.mark.parametrize("cut, left", [
+    (", which was famous", "I study valves in J Widgets. I run a lab."),
+    ("I run a lab.", "I study valves in J Widgets, which was famous."),
+])
+def test_a_cut_leaves_no_space_before_the_punctuation(cut, left):
+    work = WorkingCopy({"entries": []}, "I study valves in J Widgets, which was famous. I run a lab.")
+    work, _, refused = apply_guarded(work, [{"op": "cut_summary", "text": cut, "finding": "F1"}], FACTS)
+    assert not refused and work.summary == left

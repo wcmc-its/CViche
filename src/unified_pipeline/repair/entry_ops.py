@@ -378,7 +378,9 @@ def _passage_re(op: Op) -> re.Pattern[str]:
 
 
 def _cut_summary(work: WorkingCopy, op: Op) -> None:
-    work.summary = " ".join(_passage_re(op).sub(" ", work.summary).split())
+    passage = _passage_re(op).pattern
+    joined = re.sub(rf"\s*{passage}\s*(?=[.,;:])", "", work.summary)
+    work.summary = " ".join(re.sub(passage, " ", joined).split())
 
 
 _APPLY: dict[str, Callable[[WorkingCopy, Op], None]] = {
@@ -542,7 +544,8 @@ def _check_values(entry: Entry, op: Op, source: Source) -> None:
         raise RefusedError(f"value without a word or number: {blank[:3]}; write null to clear a field")
     unstated = [value for value in values if not source.states(value)]
     if unstated:
-        raise RefusedError(f"value not stated in the source: {unstated[:3]}")
+        raise RefusedError(f"value not stated in the source: {unstated[:3]}"
+                           + ("; write each source line on a line of its own" if op["op"] == "add_entry" else ""))
     for title, value in written_pairs(op, entry):
         why = source.mispaired(title, value)
         if why:

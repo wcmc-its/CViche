@@ -124,7 +124,9 @@ class Source:
 
     def __init__(self, markdown: str) -> None:
         lines = [line for line in markdown.split("\n") if line.strip()]
-        facts = [stated(line) | ({"present"} if _OPEN_RANGE_RE.search(line) else set()) for line in lines]
+        # Stage 2's entries drop a tab, so a text copied from one reads "NYJul. 2023".
+        facts = [stated(line) | stated(line.replace("\t", ""))
+                 | ({"present"} if _OPEN_RANGE_RE.search(line) else set()) for line in lines]
         self._windows = [set().union(*facts[i:i + WINDOW_LINES]) for i in range(len(facts))]
         self._prose = [stated(line) for line in lines if not line.startswith("|")]
         #: (table number, cells) per table row.

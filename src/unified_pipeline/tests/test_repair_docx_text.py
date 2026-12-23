@@ -26,6 +26,15 @@ def test_headings_tables_and_tracked_changes_are_read(tmp_path):
     assert lines == ["## HONORS", "Example Prize 2001", "~~Old Prize 1999~~", "| Example Award | 2020<br>2021 |"]
 
 
+def test_a_tab_or_a_line_break_keeps_two_words_apart(tmp_path):
+    doc = Document()
+    paragraph = doc.add_paragraph("Example Hospital, Springfield, IL\tJul. 2023")
+    paragraph.paragraph_format.tab_stops.add_tab_stop(914400)
+    paragraph.add_run("Example role\nExample unit")
+    doc.save(tmp_path / "cv.docx")
+    assert docx_markdown(tmp_path / "cv.docx") == "Example Hospital, Springfield, IL\tJul. 2023Example role\tExample unit"
+
+
 def test_the_templates_own_labels_are_known(tmp_path):
     doc = Document()
     doc.add_paragraph("Name of award")

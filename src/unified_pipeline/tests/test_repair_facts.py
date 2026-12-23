@@ -40,3 +40,8 @@ def test_of_two_records_with_one_title_either_value_is_right():
     source = Source("| Talk one alpha<br><br>Talk one alpha<br><br>Talk two beta | Rome<br><br>Oslo<br><br>Bern |")
     assert not source.mispaired("Talk one alpha", "Oslo") and not source.mispaired("Talk one alpha", "Rome")
     assert source.mispaired("Talk one alpha", "Bern")
+
+
+def test_a_tab_reads_as_a_gap_and_as_the_entries_drop_it():
+    source = Source("Example Hospital, Springfield, IL\tJul. 2023")
+    assert source.states("Springfield, IL") and source.states("07/2023") and source.states("Springfield, ILJul. 2023")

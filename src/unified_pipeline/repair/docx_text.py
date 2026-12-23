@@ -22,7 +22,10 @@ if TYPE_CHECKING:
 #: An all-capitals paragraph shorter than this is a heading.
 HEADING_MAX_CHARS = 90
 
-_TEXT, _DELETED_TEXT = qn("w:t"), qn("w:delText")
+_RUN, _TEXT, _DELETED_TEXT = qn("w:r"), qn("w:t"), qn("w:delText")
+#: A tab or a line break inside a paragraph, read as a tab: many CVs put one
+#: between the place and the date.
+_GAPS = (qn("w:tab"), qn("w:br"), qn("w:cr"))
 _PARAGRAPH, _TABLE, _ROW, _CELL = qn("w:p"), qn("w:tbl"), qn("w:tr"), qn("w:tc")
 _CONTROL = (qn("w:sdt"), qn("w:sdtContent"))
 #: Wrappers a row or a cell can sit in.
@@ -38,14 +41,16 @@ def _strike(text: str) -> str:
 
 def _paragraph_text(paragraph: _Element) -> str:
     parts: list[tuple[bool, str]] = []  # (deleted, text), neighbours of one kind merged
-    for element in paragraph.iter(_TEXT, _DELETED_TEXT):
-        if not element.text:
+    for element in paragraph.iter(_TEXT, _DELETED_TEXT, *_GAPS):
+        gap = element.tag in _GAPS
+        text = "\t" if gap else element.text
+        if not text or gap and element.getparent().tag != _RUN:  # a tab stop's definition
             continue
-        deleted = element.tag == _DELETED_TEXT
+        deleted = parts[-1][0] if gap and parts else element.tag == _DELETED_TEXT
         if parts and parts[-1][0] == deleted:
-            parts[-1] = (deleted, parts[-1][1] + element.text)
+            parts[-1] = (deleted, parts[-1][1] + text)
         else:
-            parts.append((deleted, element.text))
+            parts.append((deleted, text))
     return "".join(_strike(text) if deleted else text for deleted, text in parts).strip()
 
 
