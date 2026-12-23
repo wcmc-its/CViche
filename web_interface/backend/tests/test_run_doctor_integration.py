@@ -364,9 +364,9 @@ def test_doctor_source_is_the_runs_private_input_copy(monkeypatch, tmp_path, db)
     seen = {}
     monkeypatch.setattr(
         run_doctor_mod, "run_doctor",
-        lambda out_dir, uid, source=None, prompt_log_dir=None, model_review=False: seen.update(source=source) or _doctor_payload(),
+        lambda out_dir, uid, source=None, prompt_log_dir=None, **kwargs: seen.update(source=source) or _doctor_payload(),
     )
-    o._doctor_report(model_review=False)
+    o._doctor_report()
 
     assert seen["source"] == copied
 
@@ -380,10 +380,10 @@ def test_doctor_report_records_the_executing_image_tag(monkeypatch, tmp_path, db
     o = _orchestrator(monkeypatch, tmp_path, db, "DOC_TAG")
     monkeypatch.setattr(
         run_doctor_mod, "run_doctor",
-        lambda out_dir, uid, source=None, prompt_log_dir=None, model_review=False: _doctor_payload(),
+        lambda out_dir, uid, source=None, prompt_log_dir=None, **kwargs: _doctor_payload(),
     )
 
-    payload = o._doctor_report(model_review=False)
+    payload = o._doctor_report()
     out_path = o._write_doctor_report(payload)
 
     assert payload["image_tag"] == "dev-7.tag"
@@ -508,9 +508,9 @@ def test_the_model_review_is_on_by_default_and_its_cost_joins_the_run(monkeypatc
 
     def fake_run_doctor(*args, **kwargs):
         seen.append((kwargs.get("model_review"), prompt_logger._current_run_id.get()))
-        return {**_doctor_payload(), "model_review": {
-            "stage": "doctor_model_review", "prompt_sha256": "x", "cost": 0.04, "prompt_tokens": 9000,
-            "completion_tokens": 600, "cache_read_tokens": 8000, "cache_write_tokens": 0}}
+        spent = {"cost": 0.04, "prompt_tokens": 9000, "completion_tokens": 600, "cache_read_tokens": 8000}
+        kwargs["review_caller"].usage.add(spent)
+        return {**_doctor_payload(), "model_review": {"stage": "doctor_model_review", "prompt_sha256": "x", **spent}}
 
     monkeypatch.setattr(run_doctor_mod, "run_doctor", fake_run_doctor)
     o = _orchestrator(monkeypatch, tmp_path, db, "DOC_MR")
@@ -572,6 +572,16 @@ def _reviewed_payload(lint="model_review"):
     return {**_doctor_payload(), "findings": findings, "model_review": {"stage": "doctor_model_review", "cost": 0.5}}
 
 
+def _doctor(review=_reviewed_payload):
+    """A run_doctor whose model review costs 0.5."""
+    def run_doctor(*args, model_review, review_caller, **kwargs):
+        if not model_review:
+            return _free_payload()
+        review_caller.usage.add({"cost": 0.5})
+        return review()
+    return run_doctor
+
+
 def _free_payload():
     return {**_doctor_payload(), "findings": [
         {"lint": "pipe_leaks", "severity": "INFO", "message": "seen on the corrected document", "evidence": []}]}
@@ -604,8 +614,7 @@ def _with_repair(monkeypatch, tmp_path, db, run_id, repair):
     monkeypatch.delenv("CVICHE_RUN_DOCTOR", raising=False)
     monkeypatch.delenv("CVICHE_DOCTOR_MODEL_REVIEW", raising=False)
     monkeypatch.delenv("CVICHE_TEAMS_WEBHOOK_URL", raising=False)
-    monkeypatch.setattr(run_doctor_mod, "run_doctor",
-                        lambda *a, model_review, **k: _reviewed_payload() if model_review else _free_payload())
+    monkeypatch.setattr(run_doctor_mod, "run_doctor", _doctor())
     monkeypatch.setattr(orch, "repair_run", lambda first, paths, uid, source, report, usage, work_dir, check:
                         repair(work_dir, check, usage))
     document = _stage6_docx(tmp_path, run_id)
@@ -641,6 +650,7 @@ def test_the_corrected_document_becomes_the_runs(monkeypatch, tmp_path, db):
 
     def repair(work_dir, check, usage):
         check()
+        assert not o.db.in_transaction()  # one held for minutes would read the run's row as it was
         usage.add({"cost": 0.25, "prompt_tokens": 7, "completion_tokens": 3})
         with db.get_bind().connect() as connection:
             status_during.append(connection.exec_driver_sql("select status from runs where id='REP_OK'").scalar())
@@ -667,7 +677,8 @@ def test_the_corrected_document_becomes_the_runs(monkeypatch, tmp_path, db):
     listed = {Path(f).name for f in json.loads(db.query(Step).filter(Step.run_id == "REP_OK").first().output_files)}
     assert {"REP_OK_unrepaired.docx", "REP_OK_repair_changes.json", "REP_OK_doctor.json",
             "REP_OK_wcm_review.docx"} <= listed
-    assert {str(document), str(document.with_name("REP_OK_unrepaired.docx"))} <= set(o.persisted)
+    assert {str(document.with_name(f"REP_OK_{name}")) for name in (
+        "wcm.docx", "unrepaired.docx", "render_warnings.json", "repair_changes.json")} <= set(o.persisted)
     assert not list((tmp_path / "outputs").glob(".repair_*"))
 
 
@@ -753,13 +764,57 @@ def test_a_review_that_outlasts_its_limit_leaves_the_free_checks(monkeypatch, tm
     repairs = []
     o, document = _with_repair(monkeypatch, tmp_path, db, "REP_SLOW", lambda *_: repairs.append(1))
     monkeypatch.setattr(orch, "REVIEW_TIMEOUT_S", 0.05)
-    monkeypatch.setattr(run_doctor_mod, "run_doctor", lambda *a, model_review, **k:
-                        (time.sleep(0.3), _reviewed_payload())[1] if model_review else _free_payload())
+    monkeypatch.setattr(run_doctor_mod, "run_doctor", _doctor(lambda: (time.sleep(0.3), _reviewed_payload())[1]))
     asyncio.run(o.execute())
 
-    assert _run_row(db, "REP_SLOW").status == "complete" and not repairs
+    run = _run_row(db, "REP_SLOW")
+    assert run.status == "complete" and run.total_cost == 0.5 and not repairs
     report = json.loads((tmp_path / "outputs" / "stage_7_doctor" / "REP_SLOW_doctor.json").read_text())
     assert [f["message"] for f in report["findings"]] == ["seen on the corrected document"]
+
+
+def test_a_cancel_stops_the_review_before_its_next_call(monkeypatch, tmp_path, db):
+    from app.pipeline import orchestrator as orch
+
+    cancelled = []
+    monkeypatch.setattr(orch, "is_cancelled", lambda run_id: bool(cancelled))
+    o, document = _with_repair(monkeypatch, tmp_path, db, "REP_STOP", lambda *_: pytest.fail("repaired"))
+
+    def run_doctor(*args, model_review, review_caller, **kwargs):
+        cancelled.append(True)
+        with pytest.raises(orch.CancelledException):
+            review_caller.check()
+        return _reviewed_payload()
+    monkeypatch.setattr(run_doctor_mod, "run_doctor", run_doctor)
+    with contextlib.suppress(orch.CancelledException):
+        asyncio.run(o.execute())
+    assert _run_row(db, "REP_STOP").status == "cancelled"
+
+
+def test_a_corrected_document_that_cannot_be_put_in_place_is_not_reported(monkeypatch, tmp_path, db):
+    from app.pipeline import run_repair
+    from unified_pipeline.repair.auto_repair import RepairOutcome
+
+    o, document = _with_repair(monkeypatch, tmp_path, db, "REP_FULL", lambda work_dir, check, usage: RepairOutcome(
+        _write_corrected(work_dir, "REP_FULL"), frozenset({0}), _changes("REP_FULL")))
+    before = document.read_bytes()
+
+    def disk_full(*args):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(run_repair.shutil, "copy2", disk_full)
+    asyncio.run(o.execute())
+
+    assert _run_row(db, "REP_FULL").status == "complete" and document.read_bytes() == before
+    assert json.loads(document.with_name("REP_FULL_repair_changes.json").read_text())["document_changed"] is False
+
+
+def test_a_cost_that_cannot_be_recorded_does_not_cost_the_report(monkeypatch, tmp_path, db):
+    o, _ = _with_repair(monkeypatch, tmp_path, db, "REP_COST", lambda *_: None)
+    monkeypatch.setattr(o, "_track_llm_cost", AsyncMock(side_effect=RuntimeError("row changed")))
+    asyncio.run(o.execute())
+    assert _run_row(db, "REP_COST").status == "complete"
+    assert (tmp_path / "outputs" / "stage_7_doctor" / "REP_COST_doctor.json").exists()
+
 
 
 def test_a_run_out_of_time_is_not_repaired(monkeypatch, tmp_path, db):

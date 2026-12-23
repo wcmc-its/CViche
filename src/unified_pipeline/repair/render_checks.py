@@ -56,7 +56,7 @@ _REFILED_CODES = frozenset({"M2A", "M2B", "M2C", "N2", "N3A", "N3B"})
 _STRUCK_RE = re.compile(r"~~.*?~~")
 _STRUCK_TEXT_RE = re.compile(r"~~(.*?)~~")
 _LINK_RE = re.compile(r"https?://\S+")
-_LIST_NUMBER_RE = re.compile(r"^(~*)\d+\.\s")
+_LIST_NUMBER_RE = re.compile(r"^(~*)\d+\.\s", re.MULTILINE)
 
 
 def _by_id(entries: Iterable[Entry]) -> dict[str, Entry]:
@@ -89,8 +89,11 @@ def not_printed(document: str, ops: Iterable[Op]) -> list[dict[str, Any]]:
 
 def lost_lines(before: str, after: str, original: WorkingCopy, ops: Sequence[Op],
                template: Collection[str]) -> list[str]:
-    """Lines of `before` gone from `after` that no corrected entry accounts for."""
-    touched = {str(idx) for op in ops for key in ("entry", "duplicate_of") for idx in as_list(op.get(key))}
+    """Lines of `before` gone from `after` that no corrected entry accounts for.
+    A list item's number is not part of it: it changes with any item above."""
+    before, after = (_LIST_NUMBER_RE.sub(r"\1", document) for document in (before, after))
+    touched = {str(idx) for op in ops for idx in
+               [*as_list(op.get("entry")), *as_list(op.get("duplicate_of") if op["op"] == "delete_entry" else None)]}
     cut = set().union(*(tokens(op["text"]) for op in ops if op["op"] == "cut_summary"))
     corrected = [tokens(_all_facts(e)) for e in original.entries if entry_id(e) in touched]
     kept, had = set(after.split("\n")), set(before.split("\n"))

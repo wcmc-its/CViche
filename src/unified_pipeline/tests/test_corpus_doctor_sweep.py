@@ -118,6 +118,7 @@ _EXPECTED_SUFFIX_DIRS = {
     "_institution_enriched.json": "stage_5b_institution_enrichment",
     "_wcm.docx": "stage_6_wcm_documents",
     "_render_warnings.json": "stage_6_wcm_documents",
+    "_repair_changes.json": "stage_6_wcm_documents",
 }
 
 

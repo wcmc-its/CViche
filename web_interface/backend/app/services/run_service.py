@@ -177,10 +177,22 @@ SHUTDOWN_INTERRUPT_MESSAGE = (
 )
 
 
+def _interrupted_step_ids(db: Session, run_id: str) -> list[int]:
+    """The steps a dead run was on: the running ones or, when every step is
+    complete, the last. Its document was then being checked and corrected,
+    and only a step in error can be retried."""
+    steps = db.execute(
+        select(Step.id, Step.status).where(Step.run_id == run_id).order_by(Step.step_number)).all()
+    running = [step.id for step in steps if step.status == "running"]
+    if not running and steps and all(step.status == "complete" for step in steps):
+        return [steps[-1].id]
+    return running
+
+
 def _mark_run_failed(
     run: Run, db: Session, now: datetime, message: str = RESTART_INTERRUPT_MESSAGE
 ) -> None:
-    """Mark an orphaned "running" run (and any still-running steps) failed.
+    """Mark an orphaned "running" run (and the step it was on) failed.
 
     This is the pre-#145 behaviour, factored out so both the default path and
     the auto-retry fallback (when a resume launch fails) can reuse it.
@@ -188,12 +200,7 @@ def _mark_run_failed(
     run.status = RunState.FAILED
     run.completed_at = now
     run.error_message = message
-    running_steps = (
-        db.query(Step)
-        .filter(Step.run_id == run.id, Step.status == "running")
-        .all()
-    )
-    for step in running_steps:
+    for step in db.query(Step).filter(Step.id.in_(_interrupted_step_ids(db, run.id))).all():
         step.status = "error"
         step.completed_at = now
         if not step.error_message:
@@ -1025,7 +1032,7 @@ def mark_failed(run_id: str, message: str, *, from_statuses: tuple[str, ...]) ->
     hand-written UPDATE (section 1.5). Own short session, matching
     claim_queued.
 
-    Also errors out any Step rows still "running" for this run -- the same
+    Also errors out the Step this run was on (`_interrupted_step_ids`) -- the same
     cleanup ``_mark_run_failed`` (the startup reaper's ORM path, above) does
     for an orphaned run -- so a dead-lettered or watchdog-killed run never
     leaves a phantom "running" step in the UI. Returns the Run UPDATE's
@@ -1043,7 +1050,7 @@ def mark_failed(run_id: str, message: str, *, from_statuses: tuple[str, ...]) ->
         if rowcount:
             db.execute(
                 update(Step)
-                .where(Step.run_id == run_id, Step.status == "running")
+                .where(Step.id.in_(_interrupted_step_ids(db, run_id)))
                 .values(status="error", completed_at=now)
             )
         batch_id = db.scalar(select(Run.batch_id).where(Run.id == run_id)) if rowcount else None

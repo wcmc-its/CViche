@@ -206,7 +206,7 @@ HOME_ONLY_IMPORTS = {
                                       "_distinct_bare_names", "_lists_name",
                                       "_names_a_sibling", "_names_record", "_other_journal_same_row",
                                       "_place_only_event", "_record_name", "_title_only_fragment",
-                                      "recovered_row_already_rendered","restore_kept","_row_residue",
+                                      "recovered_row_already_rendered","restore_kept","REPAIR_KEEP_KEY","_row_residue",
                                       "_DECISION_FIELD_MAX_CHARS", "_decision_fields",
                                       "_GROUP_HEADER_RE", "_bare_occasion_apart", "_carries_record",
                                       "_counts", "_different_book", "_different_rank", "_part_numbers",

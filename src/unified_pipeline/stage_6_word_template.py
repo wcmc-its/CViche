@@ -433,6 +433,9 @@ class RenderAnswers:
     #: `_reclassify_entry_segments`, keyed on (text, original code); None when
     #: the call failed or its reply was refused.
     segments: dict[tuple[str, str], list[tuple[str, str]] | None] = field(default_factory=dict)
+    #: The activities whose scope steps failed, so that they stay where the
+    #: default put them.
+    failed_scopes: list[ScopeActivity] = field(default_factory=list)
 
 
 # XML namespaces for Word documents
@@ -3281,6 +3284,9 @@ class WCMTemplateGenerator(AdministrativeActivitiesSection, AppendixSection,
         activity = self._scope_activity(entry)
         if activity is None:
             return GEO_SCOPE_DEFAULT
+        if activity in self._answers.failed_scopes:
+            self.stats[GEO_SCOPE_FAILURE_STAT] += 1
+            return GEO_SCOPE_DEFAULT
         try:
             reach = self._named_reach(activity)
             return reach if reach is not None else self._distance_scope(activity)
@@ -3292,6 +3298,7 @@ class WCMTemplateGenerator(AdministrativeActivitiesSection, AppendixSection,
             # National with no record. The default itself is kept.
             logger.warning("Geographic scope classification failed; "
                            "defaulting to National", exc_info=True)
+            self._answers.failed_scopes.append(activity)
             self.stats[GEO_SCOPE_FAILURE_STAT] += 1
             return GEO_SCOPE_DEFAULT
 

@@ -11275,6 +11275,39 @@ def test_run_doctor_records_the_model_review_off_by_default(tmp_path):
     assert payload["model_review"] is None
 
 
+def test_a_caller_can_stop_a_review_and_still_read_what_it_cost(tmp_path, monkeypatch):
+    import unified_pipeline.llm_client as llm_client
+    from unified_pipeline.run_doctor import ReviewCaller
+
+    asked = []
+
+    def fake_call(stage, messages, **kwargs):
+        asked.append(stage)
+        return {"content": '{"findings": []}', "cost": 0.5}
+
+    def check():
+        if asked:
+            raise RuntimeError("stopped")
+
+    monkeypatch.setattr(llm_client, "call_llm", fake_call)
+    usage = llm_client.LlmUsage()
+    run_doctor(_build_clean_run(tmp_path), _UID, model_review=True, review_caller=ReviewCaller(usage, check))
+    assert len(asked) == 1 and usage.cost == 0.5
+
+
+def test_stage_4_as_repaired_holds_the_corrected_entries_and_not_the_deleted():
+    from unified_pipeline.run_doctor import _as_repaired
+
+    stage4 = {"entries": [{"element_idx_start": i, "taxonomy_code": "H", "extracted_fields": {"date": "1"}, "text": "t"}
+                          for i in (1, 2, 3)]}
+    changes = {"document_changed": True, "operations": [{"op": "delete_entry", "entry": 2}],
+               "entries": [{"element_idx_start": 3, "taxonomy_code": "I", "extracted_fields": {"date": "2"}}]}
+    assert _as_repaired(stage4, changes)["entries"] == [
+        stage4["entries"][0],
+        {"element_idx_start": 3, "taxonomy_code": "I", "extracted_fields": {"date": "2"}, "text": "t"}]
+    assert _as_repaired(stage4, {**changes, "document_changed": False}) is stage4
+
+
 def test_run_doctor_wires_the_model_review_to_stage_2_and_the_docx(tmp_path, monkeypatch):
     """On, the review reads stage 2 and the rendered docx, and the report says
     what its calls cost (the orchestrator adds that to the run's total)."""

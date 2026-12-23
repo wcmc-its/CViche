@@ -2112,6 +2112,15 @@ def test_a_later_render_reuses_the_first_ones_answers(monkeypatch):
     assert again.stats[GEO_SCOPE_FAILURE_STAT] == 0
 
 
+def test_a_scope_that_could_not_be_asked_stays_national_in_a_later_render(monkeypatch):
+    answers = s6.RenderAnswers()
+    for llm in (_raising_llm, _ScopeLLM(reach='Regional')):
+        gen = _reach_generator(monkeypatch, llm)
+        gen._answers = answers
+        assert gen._classify_geographic_scope(_PRESENTATION) == 'National'
+        assert gen.stats[GEO_SCOPE_FAILURE_STAT] == 1
+
+
 def test_a_later_render_reuses_reclassified_segments_and_counts_a_failure_again(monkeypatch):
     answers = s6.RenderAnswers()
     monkeypatch.setattr(s6, 'call_llm', lambda *a, **k: {'content': f'P: {_RECLASSIFY_TEXT}'})

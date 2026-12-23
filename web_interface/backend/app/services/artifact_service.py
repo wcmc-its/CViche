@@ -94,7 +94,8 @@ def is_staff_only_artifact(name: str) -> bool:
     The review copy (``REVIEW_DOCX_SUFFIX``) is not: since #1591 the run's
     owner gets it like the finished document, once #1639's precision gate has
     kept the false-alarm findings out of it."""
-    return is_json_artifact(name) or name.lower().endswith(UNREPAIRED_DOCX_SUFFIX)
+    # `resolve_artifact` serves Path(name).name, so judge that: "x.docx/" names x.docx.
+    return is_json_artifact(name) or Path(name).name.lower().endswith(UNREPAIRED_DOCX_SUFFIX)
 
 
 def is_json_artifact(name: str) -> bool:

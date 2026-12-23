@@ -86,6 +86,7 @@ from unified_pipeline.repair.protected_data import (
     repair_flag_on,
     repairs_report_path,
 )
+from unified_pipeline.run_doctor import ReviewCaller
 from unified_pipeline.segmentation.chunked_chat_hierarchy_extractor import (
     get_cv_hierarchy_chunked,
 )
@@ -1357,6 +1358,9 @@ class PipelineOrchestrator:
         ``limit_s`` seconds. ``check`` raises once the run is cancelled or the
         time is up. TimeoutError then, after the thread had
         STAGE_WORKER_EXIT_GRACE_SECONDS to stop."""
+        # A transaction left open for these minutes would read the run's row as
+        # it was, and MariaDB refuses an update made from that.
+        self.db.commit()
         guard = _StageGuard()
 
         def check() -> None:
@@ -1413,14 +1417,17 @@ class PipelineOrchestrator:
         new_files: list[str] = []
         if self._first_render is not None:
             new_files.append(str(await asyncio.to_thread(write_changes, finished, no_changes(self.document_uid))))
-        payload = await self._review_document()
-        review = payload.get("model_review") or {}
-        if step is not None:
-            await self._track_llm_cost(step.step_number, review.get("cost", 0.0), review)
-        payload, repaired_files = await self._repair_best_effort(payload, step)
+        step_number = step.step_number if step is not None else None
+        reviewed = LlmUsage()
+        try:
+            payload = await self._review_document(reviewed)
+        finally:
+            await self._track_spent(step_number, reviewed)
+        self.check_cancelled()
+        payload, repaired_files = await self._repair_best_effort(payload, step_number)
 
         out_path = await loop.run_in_executor(None, self._write_doctor_report, payload)
-        new_files += [*repaired_files, str(out_path)]
+        new_files = list(dict.fromkeys([*new_files, *repaired_files, str(out_path)]))
         review_path = await loop.run_in_executor(None, self._review_docx, payload)
         if review_path is not None:
             new_files += [str(review_path), str(comment_map_path(review_path))]
@@ -1439,19 +1446,31 @@ class PipelineOrchestrator:
         )
         return payload
 
-    async def _review_document(self) -> dict:
+    async def _track_spent(self, step_number: int | None, usage: LlmUsage) -> None:
+        """Add what a review or a repair paid for to the run, also when it was
+        given up. Best-effort: the document and its report matter more."""
+        if step_number is None:
+            return
+        try:
+            await self._track_llm_cost(step_number, usage.cost, usage.token_totals())
+        except Exception as e:
+            logger.warning("Cost of checking run %s's document not recorded: %s", self.run_id, redacted_error_label(e))
+            logger.debug("Cost of checking run %s's document not recorded", self.run_id, exc_info=True)
+            self.db.rollback()
+
+    async def _review_document(self, usage: LlmUsage) -> dict:
         """The doctor's report on the document stage 6 built. A model review
         that outlasts its limit is given up, and the free checks run alone."""
         review_on, _ = get_config("doctor", "CVICHE_DOCTOR_MODEL_REVIEW", default="1")
         if str(review_on).strip() != "0":
             try:
                 return await self._within(
-                    self._capped(REVIEW_TIMEOUT_S), lambda _: self._doctor_report(model_review=True))
+                    self._capped(REVIEW_TIMEOUT_S), lambda check: self._doctor_report(ReviewCaller(usage, check)))
             except TimeoutError:
                 logger.warning("Model review of run %s outlasted its limit; free checks only", self.run_id)
-        return await self._within(FREE_DOCTOR_TIMEOUT_S, lambda _: self._doctor_report(model_review=False))
+        return await self._within(FREE_DOCTOR_TIMEOUT_S, lambda _: self._doctor_report())
 
-    async def _repair_best_effort(self, report: dict, step: Step | None) -> tuple[dict, list[str]]:
+    async def _repair_best_effort(self, report: dict, step_number: int | None) -> tuple[dict, list[str]]:
         """Correct the document from ``report``'s model review: the report on
         the document that stands afterwards, and the files written. On any
         failure but a cancel, ``report`` and no files: the document is still
@@ -1471,8 +1490,7 @@ class PipelineOrchestrator:
             report = {**report, AUTO_REPAIR_KEY: repair_record(REPAIR_FAILED, usage)}
         finally:
             # Also when it failed or was cancelled: the calls it made are paid.
-            if step is not None:
-                await self._track_llm_cost(step.step_number, usage.cost, usage.token_totals())
+            await self._track_spent(step_number, usage)
         return report, files
 
     async def _repair(self, first: FirstRender, report: dict, usage: LlmUsage) -> tuple[dict, list[str]]:
@@ -1483,14 +1501,14 @@ class PipelineOrchestrator:
                                          ignore_cleanup_errors=True) as work:
             outcome = await self._within(self._capped(REPAIR_TIMEOUT_S), lambda check: repair_run(
                 first, paths, self.document_uid, self._pipeline_input_path(), report, usage, Path(work), check))
-            if outcome is not None:
-                await asyncio.to_thread(write_changes, paths['6'], outcome.changes)
             if outcome is None or outcome.document is None:
+                if outcome is not None:
+                    await asyncio.to_thread(write_changes, paths['6'], outcome.changes)
                 return {**report, AUTO_REPAIR_KEY: repair_record(REPAIR_UNCHANGED, usage, outcome)}, []
             self.check_cancelled()
-            files = await asyncio.to_thread(install, outcome.document, paths['6'])
+            files = await asyncio.to_thread(install, outcome.document, paths['6'], outcome.changes)
         try:
-            rerun = await self._within(FREE_DOCTOR_TIMEOUT_S, lambda _: self._doctor_report(model_review=False))
+            rerun = await self._within(FREE_DOCTOR_TIMEOUT_S, lambda _: self._doctor_report())
         except Exception as e:
             # The corrected document stands; its report keeps the first free checks.
             logger.warning("Free checks of run %s's corrected document failed: %s",
@@ -1525,8 +1543,9 @@ class PipelineOrchestrator:
             return None
         return written[0] if written else None
 
-    def _doctor_report(self, *, model_review: bool) -> dict:
-        """The doctor's report on this run's artifacts as they stand."""
+    def _doctor_report(self, review: ReviewCaller | None = None) -> dict:
+        """The doctor's report on this run's artifacts as they stand; with the
+        paid model review when ``review`` is given."""
         from unified_pipeline.run_doctor import run_doctor
 
         source = self._pipeline_input_path()
@@ -1535,7 +1554,8 @@ class PipelineOrchestrator:
             self.document_uid,
             source=source if source.exists() else None,
             prompt_log_dir=PROMPT_LOGS_DIR / self.run_id,
-            model_review=model_review,
+            model_review=review is not None,
+            review_caller=review,
         )
 
     def _write_doctor_report(self, payload: dict) -> Path:

@@ -54,7 +54,7 @@ def _stage6(entries_json, document):
     summary = entries_json.parent.parent / "stage_4_5" / f"{UID}_summary.json"
     text = json.loads(summary.read_text())["research_summary"]["text"] if summary.exists() else ""
     _docx(document, ["HONORS", *([text] if text else [])], rows)
-    _write(sidecar_path(document, UID), {"dedup_decisions": dropped, "row_receipts": []})
+    _write(sidecar_path(document, UID), {"dedup_decisions": dropped, "row_receipts": [], "warnings": []})
 
 
 @pytest.fixture
@@ -76,6 +76,18 @@ def cv(tmp_path):
                             {"research_summary": {"text": "I study valves. I run a circus."}}))
     _stage6(inputs.entries_json, inputs.document)
     return inputs
+
+
+def _stage6_with(change):
+    """`_stage6`, whose entries or sidecar `change(entries, sidecar)` alters."""
+    def render(entries_json, document):
+        artifact = json.loads(entries_json.read_text())
+        sidecar = {"row_receipts": [], "warnings": []}
+        change(artifact["entries"], sidecar)
+        _stage6(_write(entries_json, artifact), document)
+        path = sidecar_path(document, UID)
+        _write(path, {**json.loads(path.read_text()), **sidecar})
+    return render
 
 
 def _found(quote, *entries):
@@ -210,3 +222,118 @@ def test_a_passage_is_cut_from_a_copy_of_the_summary(cv, tmp_path):
     text = "\n".join(p.text for p in Document(str(out.document)).paragraphs)
     assert "I study valves." in text and "circus" not in text and out.fixed == {0}
     assert cv.summary_json.read_bytes() == before
+
+
+# --- what a model can write, and what a render can do with it ------------------------
+
+@pytest.mark.parametrize("reply, year", [
+    ([{**FIX_YEAR, "value": 2021, "_idx": 1e999}], "2021"),          # a number; a key of this package's own
+    ([{**FIX_YEAR, "value": "2021\u0000\ud800"}], "2021"),            # nothing a Word file can hold
+    ([{**FIX_YEAR, "finding": "F1, F2"}], None),                      # another section's finding
+    ([{k: v for k, v in FIX_YEAR.items() if k != "finding"}], None),
+    ('{"findings": [{"op": ' + "[" * 200_000, None),
+    ([{**FIX_YEAR, "value": json.loads("[" * 500 + "]" * 500)}], None),
+], ids=["number", "unwritable", "foreign finding", "no finding", "very deep", "deep"])
+def test_a_reply_is_read_as_data_from_outside(cv, tmp_path, reply, year):
+    out, _ = _repair(cv, tmp_path, _Model(reply))
+    assert (out.document and _rows(out.document)[0][2]) == year
+    assert out.fixed == (frozenset({0}) if year else frozenset())
+    json.dumps(out.changes, ensure_ascii=False).encode("utf-8")
+
+
+def test_a_call_that_failed_is_billed_and_its_error_text_not_logged(cv, tmp_path, caplog):
+    empty = RuntimeError("Example Award in the message")
+    empty.cost = 0.3
+    cut = LLMTruncatedError("cut", stop_reason="max_tokens", result={"cost": 0.2, "finish_reason": "length"})
+    _, usage = _repair(cv, tmp_path, _Model(empty, cut))
+    assert usage.cost == pytest.approx(0.5)
+    assert "a call failed (RuntimeError" in caplog.text and "Example Award" not in caplog.text
+
+
+def test_a_refusal_the_model_never_answers_keeps_the_comment(cv, tmp_path):
+    out, _ = _repair(cv, tmp_path, _Model([FIX_YEAR, {**FIX_YEAR, "field": "extracted_fields.granting_body",
+                                                      "value": "Lunar Society"}]))
+    assert out.document is not None and out.fixed == frozenset()
+    assert out.changes["findings"][0]["reason"].startswith("refused: value not stated")
+
+
+CUT = {"op": "cut_summary", "text": "I run a circus.", "finding": "F2"}
+IN_SUMMARY = {**_found("x"), "evidence": ["I run a circus."]}
+
+
+def test_a_value_that_does_not_print_keeps_the_comment(cv, tmp_path):
+    def hide_the_year(entries, sidecar):
+        entries[0]["extracted_fields"]["date"] = ""
+    out, _ = _repair(cv, tmp_path, _Model([FIX_YEAR], [CUT]), findings=[WRONG_YEAR, IN_SUMMARY],
+                     render=_stage6_with(hide_the_year))
+    assert out.fixed == {1} and out.changes["findings"][0]["reason"] == "a corrected value does not print"
+
+
+def test_correcting_an_entry_that_stage_6_leaves_out_fixes_nothing(cv, tmp_path):
+    artifact = json.loads(cv.entries_json.read_text())
+    artifact["entries"].append({**artifact["entries"][0], "element_idx_start": 4})
+    _write(cv.entries_json, artifact)
+    _stage6(cv.entries_json, cv.document)
+    out, _ = _repair(cv, tmp_path, _Model([FIX_YEAR, {**FIX_YEAR, "entry": 4}]))
+    assert _rows(out.document)[0][2] == "2021" and out.fixed == frozenset()
+    assert "dropped as a duplicate" in out.changes["findings"][0]["reason"]
+
+
+def _corrected(entries):
+    return entries[0]["extracted_fields"]["date"] == "2021"
+
+
+def test_a_correction_that_stops_a_section_is_taken_back(cv, tmp_path):
+    def fail(entries, sidecar):
+        if _corrected(entries):
+            sidecar["warnings"].append({"check": "section_render_failed", "section": "Honors"})
+    out, _ = _repair(cv, tmp_path, _Model([FIX_YEAR], [CUT]), findings=[WRONG_YEAR, IN_SUMMARY],
+                     render=_stage6_with(fail))
+    assert _rows(out.document)[0][2] == "2012" and out.fixed == {1}
+
+
+def test_a_correction_that_moves_its_record_is_taken_back(cv, tmp_path, monkeypatch):
+    monkeypatch.setattr("unified_pipeline.repair.auto_repair.misplaced", lambda before, after, original, now, ops, _:
+                        {"1": "it moved"} if any(op.get("entry") == 1 for op in ops) else {})
+    out, _ = _repair(cv, tmp_path, _Model([FIX_YEAR]))
+    assert out.document is None and out.changes["findings"][0]["reason"] == "withdrawn: it moved"
+
+
+def test_a_line_that_two_corrections_cost_together_comes_back(cv, tmp_path):
+    """Either alone is enough to push the third award out, so neither is the
+    culprit by itself. The third correction has no part in it and stays."""
+    body = {"op": "set_field", "entry": 2, "field": "extracted_fields.granting_body", "value": "State", "finding": "F1"}
+
+    def push_out(entries, sidecar):
+        if _corrected(entries) or entries[1]["extracted_fields"]["granting_body"] == "State":
+            del entries[2]
+    out, _ = _repair(cv, tmp_path, _Model([FIX_YEAR, body], [CUT]), findings=[WRONG_YEAR, IN_SUMMARY],
+                     render=_stage6_with(push_out))
+    assert [row[0] for row in _rows(out.document)] == ["Example Award", "Other Prize", "Third Medal"]
+    assert out.fixed == {1} and out.changes["lines_lost"] == []
+
+
+def test_a_correction_that_needed_a_withdrawn_one_goes_with_it(cv, tmp_path):
+    """The model replaces entry 3 with a new one that gets no row: the new one
+    is withdrawn, so the deletion that named it cannot stand either."""
+    add = {"op": "add_entry", "after": 3, "clone_from": 3, "as": "new1", "text": SOURCE_LINES[3], "finding": "F2",
+           "fields": {"award_name": "Third Medal", "granting_body": "Royal Society", "date": "2005"}}
+    delete = {"op": "delete_entry", "entry": 3, "duplicate_of": "new1", "finding": "F2"}
+
+    def lose_new_rows(entries, sidecar):
+        sidecar["row_receipts"] = [{"lost": [e for e in entries if e.get("added_by_repair")]}]
+        entries[:] = [e for e in entries if not e.get("added_by_repair")]
+    out, _ = _repair(cv, tmp_path, _Model([FIX_YEAR, add, delete]), render=_stage6_with(lose_new_rows),
+                     findings=[WRONG_YEAR, WRONG_YEAR])
+    assert [row[0] for row in _rows(out.document)] == ["Example Award", "Other Prize", "Third Medal"]
+    assert out.fixed == {0}
+    assert [w["reason"] for w in out.changes["withdrawn"]] == ["no longer printed",
+                                                               "it needs a correction that was withdrawn"]
+
+
+def test_the_change_list_holds_no_ready_made_rendering(cv, tmp_path):
+    artifact = json.loads(cv.entries_json.read_text())
+    artifact["entries"][0]["extracted_fields"]["formatted_text"] = "x"
+    _write(cv.entries_json, artifact)
+    out, _ = _repair(cv, tmp_path, _Model([FIX_YEAR]))
+    assert set(out.changes["entries"][0]["extracted_fields"]) == {"award_name", "granting_body", "date"}

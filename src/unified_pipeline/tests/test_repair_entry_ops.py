@@ -61,12 +61,99 @@ def test_a_value_the_source_states_is_set_and_the_input_is_left_alone():
     ({"op": "keep_entry", "entry": 2}, "does not drop"),
     ({"op": "cut_summary", "text": "I lead C."}, "not a passage"),
     ({"op": "drop_table", "entry": 1}, "unknown op"),
-    ({"op": "set_field", "entry": 1, "field": "element_idx_start", "value": "1999"}, "cannot be set"),
+    ({"op": "set_field", "entry": 1, "field": "element_idx_start", "value": "1999"}, "set_field may write text or"),
     ({"op": ["set_field"], "entry": 1}, "malformed"),
+    (_set(1, "date", True), "must be a text or null"),
+    (_set(1, "date", ["05/2021"]), "must be a text or null"),
+    (_set(1, "stage4_records", "Example Award"), "must be a text or null"),
+    ({"op": "set_code", "entry": 1, "code": "I", "fields": {"organization": "Example Award", "end_date": ["05/2021"]}},
+     "must be a text or null"),
+    (_set(1, "date", "-"), "without a word or number"),
+    (_set(2, "date", ""), "states the value being cleared"),
+    ({"op": "set_field", "entry": 1, "field": "extracted_fields", "value": {"date": "1999"}}, "set_field may write"),
+    ({"op": "set_field", "entry": 1, "field": REPAIR_KEEP_KEY, "value": "Example", "create": True}, "set_field may"),
+    ({"op": "set_field", "entry": 1, "field": "text", "value": ["Example Award"]}, "own source text"),
+    ({"op": "cut_summary", "text": "tudy A"}, "not a passage"),
 ])
 def test_an_operation_that_may_not_run_changes_nothing(op, why):
     work, done, refused = _run(AWARDS, [op], FACTS, summary="I study A.")
     assert work.entries == AWARDS and not done and why in refused[0].reason
+
+
+def test_a_value_of_another_record_of_the_table_is_refused():
+    facts = _facts("| Red prize | 2001 |\n| Blue prize | 2002 |")
+    _, _, refused = _run([RED, BLUE], [_set(2, "date", "2002")], facts)
+    assert "does not belong to" in refused[0].reason
+
+
+def test_an_operation_that_changes_nothing_corrected_nothing():
+    assert _run(AWARDS, [_set(1, "date", "2020"), {"op": "clear_formatted", "entry": 1}],
+                _facts("Example Award 2020"))[1:] == ([], [])
+
+
+def test_an_entry_without_an_id_cannot_be_named():
+    _, _, refused = _run([_entry(None, {"date": "1999"})], [_set("None", "date", "05/2021")], FACTS)
+    assert "no entries have that idx" in refused[0].reason
+
+
+def test_dates_attended_may_be_written_in_a_cv_that_has_none():
+    dated = {"degree": "Example Award", "dates_attended": {"start_date": "05/21", "end_date": None}}
+    work, _, refused = _run([{**AWARDS[0], "extracted_fields": None}],
+                            [{"op": "set_code", "entry": 1, "code": "B1", "fields": dated}], FACTS)
+    assert not refused and work.entries[0]["extracted_fields"] == dated
+
+
+def test_an_entry_without_fields_can_change_section():
+    bare = {k: v for k, v in AWARDS[1].items() if k != "extracted_fields"}
+    work, _, refused = _run([bare], [{"op": "set_code", "entry": 2, "code": "I"}], FACTS)
+    assert not refused and work.entries[0]["taxonomy_code"] == "I"
+
+
+OVERLAID = {**_entry(1, {"award_name": "Example Award", "formatted_text": "x", "institution": "Old", "date": "2020"}),
+            "enrichment_data": {"pubmed_year": "1990"}, "institution_enrichment": {"cleaned_name": "Old"},
+            "hierarchy_mismatch_flag": True, "enrichment_status": "enriched"}
+
+
+@pytest.mark.parametrize("op, gone", [
+    ({"op": "clear_formatted", "entry": 1}, "enrichment_data"),
+    (_set(1, "institution", "Example"), "institution_enrichment"),
+    ({"op": "set_code", "entry": 1, "code": "I"}, "hierarchy_mismatch_flag"),
+])
+def test_what_printed_in_place_of_a_corrected_value_goes(op, gone):
+    work, _, refused = _run([OVERLAID], [op], FACTS)
+    assert not refused and gone in OVERLAID and gone not in work.entries[0]
+
+
+def test_an_added_record_does_not_inherit_its_siblings_pubmed_record():
+    work, _, _ = _run([OVERLAID], [_add("a")], FACTS)
+    assert not {"enrichment_data", "institution_enrichment"} & set(work.entries[1])
+    assert work.entries[1]["extracted_fields"] == {"award_name": "Example Award", "institution": None, "date": None}
+
+
+def test_a_new_employer_is_written_as_stage_6_reads_it():
+    job = [_entry(1, {"title": "Resident", "institution": "Old", "location": None}, code="C")]
+    work, _, refused = _run(job, [_set(1, "institution", "Example Hospital, Springfield, IL")],
+                            _facts("Resident, Example Hospital, Springfield, IL"))
+    assert not refused and work.entries[0]["extracted_fields"]["location"] == "Springfield, IL"
+
+
+def test_a_title_is_set_before_the_values_checked_against_it_but_not_when_replayed():
+    ops = [_set(1, "date", "05/2021"), _set(1, "award_name", "Other prize")]
+    assert [op["field"][17:] for op in _run(AWARDS, copy.deepcopy(ops), FACTS)[1]] == ["award_name", "date"]
+    assert [op["field"][17:] for op in _run(AWARDS, ops, FACTS, again=True)[1]] == ["date", "award_name"]
+
+
+def test_a_replay_does_not_read_ids_as_the_names_an_answer_gave():
+    """An answer named its new entry "2"; a later one meant the real entry 2."""
+    first, done, _ = _run(AWARDS, [_add("2")], FACTS)
+    _, later, _ = apply_guarded(first, [_set(2, "date", "05/2021")], FACTS)
+    work, _, _ = _run(AWARDS, [*done, *later], FACTS, again=True)
+    assert {e["element_idx_start"]: e["extracted_fields"].get("date") for e in work.entries} == {
+        1: "2020", 3: None, 2: "05/2021"}
+
+
+def test_entry_0_is_a_record_like_any_other():
+    assert unit(_set(0, "date", "1999")) == "0" and unit({"op": "cut_summary", "text": "x"}) == "summary"
 
 
 def test_flags_and_junk_in_an_answer_are_no_operations():

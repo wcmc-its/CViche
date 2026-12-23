@@ -233,7 +233,8 @@ class TestDataFileAuthorization:
         _auth(client, user)
         monkeypatch.setattr("app.api.steps.get_storage", lambda: _EmptyStorage())
         _seed_local_file(monkeypatch, tmp_path, run.id, "DOC_unrepaired.docx")
-        assert client.get(f"/api/run/{run.id}/data/DOC_unrepaired.docx").status_code == status
+        for name in ("DOC_unrepaired.docx", "DOC_unrepaired.docx/", "DOC_unrepaired.docx%2F", "x/DOC_unrepaired.docx/%2E"):
+            assert client.get(f"/api/run/{run.id}/data/{name}").status_code == status, name
 
     def test_non_admin_json_preview_forbidden(self, client, db, seed_simple_mode, monkeypatch, tmp_path):
         user, run = _user_and_run(db, suffix="-data-json-prev")

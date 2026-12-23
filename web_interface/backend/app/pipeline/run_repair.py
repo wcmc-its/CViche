@@ -75,13 +75,14 @@ def no_changes(uid: str) -> dict[str, Any]:
     return {"document_uid": uid, "document_changed": False, "findings": [], "operations": [], "entries": []}
 
 
-def install(repaired: Path, finished: Path) -> list[Path]:
-    """Make ``repaired`` the run's document: keep the first one for staff as
+def install(repaired: Path, finished: Path, changes: Mapping[str, Any]) -> list[Path]:
+    """Make ``repaired`` the run's document and ``changes`` its list: keep the first one for staff as
     ``<uid>_unrepaired.docx``, then move the repaired one and its sidecars into
     place, the document last. Returns every file written. Each file is replaced
     whole, so a reader never sees half of one."""
     unrepaired = finished.with_name(finished.name.removesuffix(FINISHED_DOCX_SUFFIX) + UNREPAIRED_DOCX_SUFFIX)
     shutil.copy2(finished, unrepaired)
+    write_changes(repaired, changes)
     sidecars = [path for path in sorted(repaired.parent.iterdir()) if path != repaired]
     placed = [finished.with_name(path.name) for path in [*sidecars, repaired]]
     for source, target in zip([*sidecars, repaired], placed, strict=True):

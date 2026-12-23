@@ -68,3 +68,16 @@ def test_a_value_that_spills_into_another_column_is_astray():
 def test_a_corrected_value_that_does_not_print_is_reported():
     assert not_printed("Rose Prize 1995", _set("granting_body", "Milan"))
     assert not not_printed("Rose Prize 1995 Milan", _set("granting_body", "Milan"))
+
+
+def test_a_list_item_that_only_got_another_number_is_not_lost():
+    before, after = "4. About twenty hours\n5. Eight hours weekly", "4. Eight hours weekly"
+    assert lost_lines(before, after, WorkingCopy({"entries": []}), [], ()) == ["About twenty hours"]
+
+
+def test_only_a_deletion_explains_the_loss_of_the_entry_it_names():
+    entries = [{"element_idx_start": 1, "text": "Red prize 2001"}, {"element_idx_start": 2, "text": "Blue prize 2002"}]
+    op = {"op": "set_field", "entry": 1, "field": "text", "value": "x", "duplicate_of": 2}
+    lost = lost_lines("Blue prize 2002", "", WorkingCopy({"entries": entries}), [op], ())
+    assert lost == ["Blue prize 2002"]
+    assert lost_lines("Blue prize 2002", "", WorkingCopy({"entries": entries}), [{**op, "op": "delete_entry"}], ()) == []

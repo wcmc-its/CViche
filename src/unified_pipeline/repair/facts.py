@@ -212,7 +212,7 @@ def written_pairs(op: Op, entry: Entry) -> list[tuple[object, str]]:
     path = op.get("field", "")
     if op["op"] == "set_field" and path.startswith("extracted_fields."):
         fields, value = entry.get("extracted_fields") or {}, op.get("value")
-        if isinstance(value, list):
+        if isinstance(value, list) and path.endswith(".stage4_records"):
             return [pair for record in value for pair in record_pairs(record)]
         match = _RECORD_FIELD_RE.match(path)
         name = match[2] if match else path.split(".", 1)[1]

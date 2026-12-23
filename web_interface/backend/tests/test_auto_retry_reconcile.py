@@ -181,6 +181,15 @@ def _patch_launch(monkeypatch, calls):
     )
 
 
+def test_a_run_lost_while_its_document_was_checked_can_be_retried_by_hand(db):
+    """Every step was complete; only a step in error can be retried."""
+    run = _seed_stale_running_run(db, run_id="RCHECK", failed_at=len(STEP_REGISTRY) + 1)
+    run_service.reconcile_stale_runs(db)
+    db.refresh(run)
+    steps = db.query(Step).filter(Step.run_id == run.id).order_by(Step.step_number).all()
+    assert run.status == "failed" and [s.status for s in steps][-2:] == ["complete", "error"]
+
+
 def test_resumed_run_is_not_stale_on_the_next_sweep(db, monkeypatch):
     """The resume restarts started_at, so a second sweep (another pod's startup
     reconcile, or the next periodic pass) leaves the resumed run alone instead

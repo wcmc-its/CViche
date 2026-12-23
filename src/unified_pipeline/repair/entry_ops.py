@@ -63,6 +63,8 @@ _CLONE_DROPS = (*_OVERLAY_KEYS, "enrichment_rejected", "institution_enrichment",
                 "llm_recovery_applied", "llm_recovery_attempted", "llm_recovery_matched", "t_validation_applied",
                 "stage4_records_returned", "extraction_error", "extraction_skipped", "skip_reason",
                 "pre_pin_code", "pre_pin_reasoning", "taxonomy_code_original", "table_index", "row_index")
+#: How B1 and C hold their dates, whether or not this CV has such an entry.
+_DATES_SHAPE = {"dates_attended": {"start_date": "", "end_date": ""}}
 _MISMATCH_KEYS = ("hierarchy_mismatch_flag", "hierarchy_mismatch_detail")
 #: Marks an entry this package added, on the entry itself.
 _ADDED_KEY = "added_by_repair"
@@ -126,7 +128,8 @@ class WorkingCopy:
         written: 423 and "423" name 423; "423.0", a table row, is another."""
         if isinstance(idx, bool) or not isinstance(idx, (int, float, str)):
             raise RefusedError(f"{what} {idx!r}: must be an entry's idx (number or string)")
-        hits = [i for i, entry in enumerate(self.entries) if entry_id(entry) == str(idx)]
+        hits = [i for i, entry in enumerate(self.entries)
+                if entry.get("element_idx_start") is not None and entry_id(entry) == str(idx)]
         if len(hits) != 1:
             raise RefusedError(f"{what} {idx!r}: {len(hits) or 'no'} entries have that idx")
         return hits[0]
@@ -204,8 +207,6 @@ def _a_peer_has(entries: Sequence[Entry], code: object, parts: Sequence[str | in
 
 def _set_path(entries: Sequence[Entry], entry: Entry, path: object, value: object, create: bool) -> None:
     parts = parse_path(path)
-    if parts[0] in ("element_idx_start", "taxonomy_code"):
-        raise RefusedError(f"{parts[0]} cannot be set as a field")
     node: Any = entry
     for i, part in enumerate(parts[:-1]):
         try:
@@ -268,6 +269,7 @@ def _set_code(work: WorkingCopy, op: Op) -> None:
         if not isinstance(op["fields"], dict):
             raise RefusedError("fields must be an object")
         entry["extracted_fields"] = copy.deepcopy(op["fields"])
+    entry["extracted_fields"] = entry.get("extracted_fields") or {}
     _sync_last_record(entry["extracted_fields"], STAGE4_RECORDS_KEY)
     if "fields" in op:
         seat_employers(entry, known_cities)
@@ -351,8 +353,15 @@ def _clear_formatted(work: WorkingCopy, op: Op) -> None:
         entry["enrichment_status"] = "no_identifier"
 
 
+def _passage_re(op: Op) -> re.Pattern[str]:
+    """The passage to cut, which may not begin or end inside a word."""
+    passage = op["text"].strip()
+    return re.compile((r"\b" if re.match(r"\w", passage) else "") + re.escape(passage)
+                      + (r"\b" if re.search(r"\w$", passage) else ""))
+
+
 def _cut_summary(work: WorkingCopy, op: Op) -> None:
-    work.summary = " ".join(work.summary.replace(op["text"].strip(), " ").split())
+    work.summary = " ".join(_passage_re(op).sub(" ", work.summary).split())
 
 
 _APPLY: dict[str, Callable[[WorkingCopy, Op], None]] = {
@@ -374,6 +383,48 @@ def _check_shape(op: Op) -> None:
     extra = set(op) - _REQUIRED[name] - _OPTIONAL.get(name, set()) - _ANY_OP_KEYS
     if extra:
         raise RefusedError(f"unknown key(s) {sorted(extra)}")
+
+
+def _check_target(op: Op) -> None:
+    """set_field writes the source text or one of the fields; codes, headings
+    and flags have operations, and checks, of their own."""
+    parts = parse_path(op["field"])
+    if parts == ["text"]:
+        if not isinstance(op["value"], str) or not op["value"].strip():
+            raise RefusedError("text must be the record's own source text")
+    elif parts[0] != "extracted_fields" or len(parts) < 2 or not isinstance(parts[1], str):
+        raise RefusedError(f"set_field may write text or extracted_fields.<name>, not {op['field']!r}")
+
+
+def _fits(value: object, like: Sequence[Any]) -> bool:
+    """Whether stage 6 can read `value` where it reads the values `like`: a
+    text or null anywhere, a list, an object or a true/false only where the
+    CV's own entries hold one."""
+    if value is None or isinstance(value, str):
+        return True
+    alike = [x for x in like if type(x) is type(value)]
+    if isinstance(value, dict):
+        return bool(alike) and all(_fits(v, [x[k] for x in alike if k in x]) for k, v in value.items())
+    if isinstance(value, list):
+        return bool(alike) and all(_fits(v, [y for x in alike for y in x]) for v in value)
+    return bool(alike)
+
+
+def _check_kinds(work: WorkingCopy, op: Op) -> None:
+    """Each value written is of a kind its field holds: another prints as
+    Python source, or stops its whole section."""
+    written = op.get("fields")
+    if op["op"] == "set_field":
+        written = op["value"]
+        for part in reversed(parse_path(op["field"])[1:]):
+            written = {part: written} if isinstance(part, str) else [written]
+    if written is None:
+        return
+    held = [_DATES_SHAPE, *(e["extracted_fields"] for e in work.entries if isinstance(e.get("extracted_fields"), dict))]
+    records = [record for fields in held for record in fields.get(STAGE4_RECORDS_KEY) or [] if isinstance(record, dict)]
+    if (isinstance(written, dict) and isinstance(written.get(STAGE4_RECORDS_KEY), str)
+            or not _fits(written, [*held, {STAGE4_RECORDS_KEY: [*held, *records]}])):
+        raise RefusedError("a value must be a text or null; stage4_records is a list of objects of such values")
 
 
 def _check_keep(work: WorkingCopy, op: Op) -> None:
@@ -469,6 +520,9 @@ def _check_values(entry: Entry, op: Op, source: Source) -> None:
     """Every value written is stated in the source, for this record."""
     values = (leaves(op["value"]) if op["op"] == "set_field"
               else leaves(op.get("fields")) + ([op["text"]] if op.get("text") else []))
+    blank = [value for value in values if value and not tokens(value)]
+    if blank:
+        raise RefusedError(f"value without a word or number: {blank[:3]}; write null to clear a field")
     unstated = [value for value in values if not source.states(value)]
     if unstated:
         raise RefusedError(f"value not stated in the source: {unstated[:3]}")
@@ -483,7 +537,7 @@ def check(work: WorkingCopy, op: Op, facts: CvFacts) -> None:
     _check_shape(op)
     name = op["op"]
     if name == "cut_summary":
-        if not str(op["text"] or "").strip() or op["text"].strip() not in work.summary:
+        if not str(op["text"] or "").strip() or not _passage_re(op).search(work.summary):
             raise RefusedError("text is not a passage of the generated summary")
         return
     for reference in ("after", "clone_from"):
@@ -498,8 +552,11 @@ def check(work: WorkingCopy, op: Op, facts: CvFacts) -> None:
         return
     if name == "set_code":
         _check_recode(entry, op)
+    if name == "set_field":
+        _check_target(op)
     _check_headings(op, facts)
-    if name == "set_field" and op["value"] in (None, ""):
+    _check_kinds(work, op)
+    if name == "set_field" and not any(leaves(op["value"])):
         _check_clearing(entry, op)
     _check_values(entry, op, facts.source)
 
@@ -558,8 +615,9 @@ def apply_guarded(work: WorkingCopy, ops: Sequence[object], facts: CvFacts,
                   again: bool = False) -> tuple[WorkingCopy, list[Op], list[Refused]]:
     """`ops` applied to a copy of `work`, each on what the ones before it left:
     the result, the operations that ran and the ones refused. A new title goes
-    first, since the values beside it are checked against it. `again`: these
-    operations ran before, so their order stands."""
+    first, since the values beside it are checked against it. One that changes
+    nothing is left out of both. `again`: these operations ran before, so their
+    order stands and their names are resolved."""
     done: list[Op] = []
     refused: list[Refused] = []
     names: dict[str, str] = {}
@@ -567,9 +625,10 @@ def apply_guarded(work: WorkingCopy, ops: Sequence[object], facts: CvFacts,
         if not isinstance(op, dict) or is_flag(op):
             continue
         try:
-            _use_own_names(op, names)
-            if op["op"] == "add_entry" and not again:
-                _keep_label(work, op)
+            if not again:
+                _use_own_names(op, names)
+                if op["op"] == "add_entry":
+                    _keep_label(work, op)
             check(work, op, facts)
             draft = work.draft(op.get("entry"))
             _APPLY[op["op"]](draft, op)
@@ -578,6 +637,8 @@ def apply_guarded(work: WorkingCopy, ops: Sequence[object], facts: CvFacts,
         except _MALFORMED as e:
             refused.append(Refused(op, f"malformed: {type(e).__name__} {e}"))
         else:
+            if draft.entries == work.entries and draft.summary == work.summary:
+                continue
             work = draft
             done.append(op)
             if op.get("as") and NEW_ID_KEY in op:
@@ -593,7 +654,7 @@ def public(op: Op) -> Op:
 def unit(op: Op) -> str:
     """The record an operation edits. Its operations are withdrawn together, so
     no record is left half corrected."""
-    return str(op.get(NEW_ID_KEY) or op.get("entry") or "summary")
+    return str(op.get(NEW_ID_KEY, op.get("entry", "summary")))
 
 
 def finding_ids(ops: Collection[object]) -> set[str]:

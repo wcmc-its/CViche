@@ -751,7 +751,6 @@ remaining lints still run (#748).
 """
 
 import argparse
-import functools
 import json
 import logging
 import math
@@ -761,7 +760,7 @@ import sys
 from collections.abc import Callable, Sequence
 from functools import partial
 from pathlib import Path
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 from unified_pipeline.core.template_boilerplate import is_source_boilerplate
 from unified_pipeline.doctor.lints.classification import (  # noqa: F401,E402
@@ -994,6 +993,9 @@ from unified_pipeline.stage_errors import (
     read_stage_errors,
     stage_errors_path,
 )
+
+if TYPE_CHECKING:  # the client is imported only when the model review runs
+    from unified_pipeline.llm_client import LlmUsage
 
 logger = logging.getLogger(__name__)
 
@@ -2323,8 +2325,16 @@ def _run_hand_dispatched_gates(views: dict, paths: dict, uid: str,
                bool(paths["stage_6_report"])), findings)
 
 
+class ReviewCaller(NamedTuple):
+    """What a caller that may have to give a paid review up passes in: the
+    usage, which it reads even then, and what to call before each model call
+    (it raises to stop them)."""
+    usage: LlmUsage
+    check: Callable[[], None]
+
+
 def _run_model_review(on: bool, views: dict[str, object], findings: list[dict],
-                      ready: Callable[..., bool]) -> dict | None:
+                      ready: Callable[..., bool], caller: ReviewCaller | None) -> dict | None:
     """Lint 14bi, dispatched by hand after the gates: only the caller knows
     whether this run may pay for model calls. Off, it records its skip and
     returns None; on, what its calls cost, for the run's total and the
@@ -2334,9 +2344,14 @@ def _run_model_review(on: bool, views: dict[str, object], findings: list[dict],
         return None
     from unified_pipeline.llm_client import LlmUsage, call_llm  # the client only when it is used
 
-    usage = LlmUsage()
-    # A cut-off reply is parsed as far as it goes, as before truncation raised.
-    review_call = functools.partial(call_llm, keep_truncated=True)
+    usage = caller.usage if caller else LlmUsage()
+    check = caller.check if caller else lambda: None
+
+    def review_call(stage: str, messages: list[dict]) -> dict:
+        check()
+        # A cut-off reply is parsed as far as it goes, as before truncation raised.
+        return call_llm(stage, messages, keep_truncated=True, cancel_check=check)
+
     if ready("model_review", stage_2=views["stage_2"], stage_6_docx=views["review_text"]):
         _run_lint("model_review", lint_model_review,
                   [views["stage_2"], views["review_text"], review_call, usage], findings)
@@ -2376,13 +2391,14 @@ def _as_repaired(stage4: dict | None, changes: dict | None) -> dict | None:
 
 
 def run_doctor(root: Path, uid: str, source: Path | None = None,
-               prompt_log_dir: Path | None = None, *, model_review: bool = False) -> dict:
+               prompt_log_dir: Path | None = None, *, model_review: bool = False,
+               review_caller: ReviewCaller | None = None) -> dict:
     """Run every lint whose artifacts exist under root for this document uid.
     ``prompt_log_dir`` is the run's prompt-log directory, when the caller has
     it; `llm_fallback_served` reads it for the stages no artifact covers.
     ``model_review`` runs lint 14bi, the one lint that calls a model and so
     costs money; the report's "model_review" key says what it cost (None when
-    off). The caller copies its context into the thread this runs on, so the
+    off), and ``review_caller`` lets a caller stop it. The caller copies its context into the thread this runs on, so the
     calls' prompt logs land in the run's own directory.
     Never raises on missing/unreadable artifacts, never raises out of a lint
     (`_run_lint` turns that into an ERROR finding) and never calls sys.exit
@@ -2441,7 +2457,7 @@ def run_doctor(root: Path, uid: str, source: Path | None = None,
                       [views[view] for view in spec.inputs + spec.optional], findings)
 
     _run_hand_dispatched_gates(views, paths, uid, unreadable, findings, ready)
-    review_cost = _run_model_review(model_review, views, findings, ready)
+    review_cost = _run_model_review(model_review, views, findings, ready, review_caller)
 
     try:
         metrics = _build_metrics(views)

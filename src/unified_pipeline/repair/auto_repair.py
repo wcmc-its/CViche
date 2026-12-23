@@ -21,6 +21,7 @@ the caller then keeps the document it has.
 """
 import json
 import logging
+import re
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -81,8 +82,10 @@ REPAIR_STAGE = "auto_repair"
 MAX_TOKENS = 32000
 #: Calls in flight after the first, which writes the prompt cache alone.
 CALL_WORKERS = 3
-#: Rounds of withdrawing records that print less than before.
-MAX_WITHDRAW_ROUNDS = 3
+#: How deep a reply may nest: a list of records in an operation is five deep.
+MAX_REPLY_DEPTH = 12
+#: Characters no Word file or UTF-8 text can hold.
+_UNWRITABLE_RE = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
 #: Entries shown in full beside a finding's quotes, and how much of a quote an
 #: entry must state to be one.
@@ -133,6 +136,7 @@ class Rendered(NamedTuple):
     text: str
     dropped: list[Dropped]             # entries left out as copies
     unprinted: set[str]                # entries given to a section that wrote no row for them
+    failed: list[str]                  # sections that stopped part-way, as lines
 
 
 def sidecar_path(document: Path, uid: str) -> Path:
@@ -145,7 +149,9 @@ def _read_render(document: Path, uid: str) -> Rendered:
     dropped = [Dropped(d["dropped_idx"], d["code"], d["dropped_text"], d["kept_idx"], d["kept_text"])
                for d in sidecar["dedup_decisions"]]
     unprinted = {entry_id(lost) for receipt in sidecar["row_receipts"] for lost in receipt.get("lost") or []}
-    return Rendered(document, docx_markdown(document), dropped, unprinted)
+    failed = [f"[the section {w.get('section')} did not finish printing]" for w in sidecar["warnings"]
+              if w.get("check") == "section_render_failed"]
+    return Rendered(document, docx_markdown(document), dropped, unprinted, failed)
 
 
 class _Renderer:
@@ -282,6 +288,32 @@ def _correction_message(first: str, applied: Iterable[Op], problems: Mapping[str
 
 # --- asking --------------------------------------------------------------------------------
 
+def _clean(value: object, as_text: bool = False, depth: int = 0) -> object:
+    """A reply's JSON without what no document can hold. `as_text`: numbers
+    become text, as stage 4 writes nearly every field."""
+    if depth > MAX_REPLY_DEPTH:
+        raise ValueError("nested too deeply")
+    if isinstance(value, dict):
+        return {_clean(k): _clean(v, as_text, depth + 1) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_clean(v, as_text, depth + 1) for v in value]
+    if as_text and isinstance(value, (int, float)) and not isinstance(value, bool):
+        return str(value)
+    return _UNWRITABLE_RE.sub("", value) if isinstance(value, str) else value
+
+
+def _read_reply(text: str) -> list[Op] | None:
+    """The operations of a reply, or None when it does not parse. Its keys are
+    the model's, so not NEW_ID_KEY, which this package trusts."""
+    from unified_pipeline.doctor.lints.model_review import parse_reply
+
+    try:
+        ops = parse_reply(text)
+        return ops and [public({k: _clean(v, k in ("value", "fields")) for k, v in op.items()}) for op in ops]
+    except (ValueError, RecursionError):
+        return None
+
+
 @dataclass(frozen=True)
 class _Model:
     """The model, with one CV's system message."""
@@ -294,7 +326,6 @@ class _Model:
         """The reply's operations, or None when the call failed or its reply
         does not parse: that section's findings stay open. An outage and a
         cancel raise."""
-        from unified_pipeline.doctor.lints.model_review import parse_reply
         from unified_pipeline.llm_client import LLMTruncatedError
 
         self.check()
@@ -309,12 +340,13 @@ class _Model:
             logger.warning("Automatic repair: a reply was cut off; its section stays as it is")
             return None
         except Exception as e:
+            self.usage.add({"cost": getattr(e, "cost", 0.0)})  # an empty reply is billed too
             self.check()  # a cancel or the time limit, raised between two attempts
             logger.warning("Automatic repair: a call failed (%s); its section stays as it is", redacted_error_label(e))
             logger.debug("Automatic repair: a call failed", exc_info=True)
             return None
         self.usage.add(result)
-        return parse_reply(str(result.get("content") or ""))
+        return _read_reply(str(result.get("content") or ""))
 
     def ask_each(self, users: Sequence[str]) -> list[list[object] | None]:
         """One call per message. The first runs alone, so the rest read the
@@ -361,12 +393,17 @@ class _Repair:
         ops = ops or []
         section.named |= finding_ids(ops)
         section.flags += [op for op in ops if is_flag(op)]
-        self.work, applied, refused = apply_guarded(self.work, ops, self.facts)
+        asked = {f.id for f in section.group.findings}
+        own = [op for op in ops if is_flag(op) or finding_ids([op]) and finding_ids([op]) <= asked]
+        refused = [Refused(op, f"finding must be one of {sorted(asked)}") for op in ops if op not in own]
+        self.work, applied, failed = apply_guarded(self.work, own, self.facts)
         self.ops += applied
-        return applied, refused
+        return applied, refused + failed
 
     def lost(self, now: Rendered, ops: Sequence[Op]) -> list[str]:
-        return lost_lines(self.first.text, now.text, self.original, ops, self.facts.template)
+        """What the document lost: lines, and sections that no longer finish."""
+        return [*(line for line in now.failed if line not in self.first.failed),
+                *lost_lines(self.first.text, now.text, self.original, ops, self.facts.template)]
 
     def replay(self, ops: Sequence[Op]) -> tuple[WorkingCopy, list[Op]]:
         """The original with only these operations. A keep_entry is judged by
@@ -431,7 +468,7 @@ class _Repair:
         """Take back every record that prints less than its own source text and
         the first document say, or prints somewhere no operation sent it."""
         template = self.facts.template
-        for _ in range(MAX_WITHDRAW_ROUNDS):
+        while True:  # each round takes back at least one operation
             now = self.render(self.work)
             facts = lost_facts(self.first.text, now.text, self.original, self.work, self.ops, template)
             astray = misplaced(self.first.text, now.text, self.original, self.work, self.ops, template)
@@ -450,6 +487,9 @@ class _Repair:
     def _keep_only(self, ops: Sequence[Op]) -> None:
         work, self.ops = self.replay(ops)
         self.work = replace(work, dropped=[*self.original.dropped, *self.work.dropped])
+        kept = set(map(id, self.ops))
+        self.withdrawn += [_Withdrawn((str(op.get("finding")),), unit(op), "it needs a correction that was withdrawn")
+                           for op in ops if id(op) not in kept]
 
     def withdraw_culprits(self) -> list[str]:
         """Take back as little as brings the lost lines back: one record's
@@ -470,7 +510,41 @@ class _Repair:
                     break
             if not lost:
                 break
+        while lost and self.ops:  # lines two or more records cost together
+            records = self._joint_culprits(lost)
+            named = sorted({str(op.get("finding")) for op in self.ops if unit(op) in records})
+            self.withdrawn += [_Withdrawn(tuple(named), record, "the document lost lines with it")
+                               for record in sorted(records)]
+            self._keep_only([op for op in self.ops if unit(op) not in records])
+            lost = self.lost(self.render(self.work), self.ops)
         return lost
+
+    def _joint_culprits(self, lost: Sequence[str]) -> set[str]:
+        """A smallest set of records whose operations, left out together, bring
+        a lost line back (Junker's QuickXplain)."""
+        def brings_back(records: Sequence[str]) -> bool:
+            work, applied = self.replay([op for op in self.ops if unit(op) not in records])
+            return len(self.lost(self.render(work), applied)) < len(lost)
+
+        def smallest(given: list[str], grown: bool, rest: list[str]) -> list[str]:
+            if grown and brings_back(given):
+                return []
+            if len(rest) == 1:
+                return rest
+            first, second = rest[:len(rest) // 2], rest[len(rest) // 2:]
+            needed = smallest(given + first, True, second)
+            return needed + smallest(given + needed, bool(needed), first)
+
+        return set(smallest([], False, list(dict.fromkeys(map(unit, self.ops)))))
+
+    def settle(self) -> list[str]:
+        """Withdraw until the document is no worse than the first anywhere."""
+        while True:
+            self.withdraw_faded()
+            kept = len(self.ops)
+            lost = self.withdraw_culprits()
+            if len(self.ops) == kept:
+                return lost
 
 
 def _refusal(refused: Refused) -> dict[str, Any]:
@@ -523,9 +597,7 @@ def repair_cv(inputs: RepairInputs, report_findings: Sequence[Mapping[str, Any]]
             replaced = finding_ids(corrections)
             section.refused = [r for r in section.refused if not finding_ids([r.op]) & replaced] + refused
 
-    repair.withdraw_faded()
-    lost = repair.withdraw_culprits()
-    return _outcome(repair, sections, lost)
+    return _outcome(repair, sections, repair.settle())
 
 
 def _open_findings(repair: _Repair, sections: Sequence[_Answered], final: Rendered) -> dict[str, str]:
@@ -536,7 +608,7 @@ def _open_findings(repair: _Repair, sections: Sequence[_Answered], final: Render
     corrected on some of them reads as fixed. Compare the records corrected
     with the ones it names if live runs show partial fixes hidden this way.
     """
-    dropped = {d.idx for d in final.dropped} - {d.idx for d in repair.original.dropped}
+    dropped = {d.idx for d in final.dropped}
     reasons: dict[str, str] = {}
     done = finding_ids(repair.ops)
     for section in sections:
