@@ -2112,6 +2112,24 @@ def test_a_later_render_reuses_the_first_ones_answers(monkeypatch):
     assert again.stats[GEO_SCOPE_FAILURE_STAT] == 0
 
 
+def test_run_stage6_renders_with_the_callers_answers(monkeypatch, tmp_path):
+    seen = []
+
+    class Stop(Exception):
+        pass
+
+    def generator(*args, answers=None, **kwargs):
+        seen.append(answers)
+        raise Stop
+    monkeypatch.setattr(s6, "WCMTemplateGenerator", generator)
+    source = tmp_path / "SYNTH1_citation_formatted.json"
+    source.write_text(json.dumps({"entries": []}))
+    answers = s6.RenderAnswers()
+    with pytest.raises(Stop):
+        s6.run_stage6(str(source), str(tmp_path / "SYNTH1_wcm.docx"), verbose=False, answers=answers)
+    assert seen[0] is answers
+
+
 def test_a_scope_that_could_not_be_asked_stays_national_in_a_later_render(monkeypatch):
     answers = s6.RenderAnswers()
     for llm in (_raising_llm, _ScopeLLM(reach='Regional')):

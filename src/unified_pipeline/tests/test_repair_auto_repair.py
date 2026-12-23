@@ -227,7 +227,8 @@ def test_a_passage_is_cut_from_a_copy_of_the_summary(cv, tmp_path):
 # --- what a model can write, and what a render can do with it ------------------------
 
 @pytest.mark.parametrize("reply, year", [
-    ([{**FIX_YEAR, "value": 2021, "_idx": 1e999}], "2021"),          # a number; a key of this package's own
+    ([{**FIX_YEAR, "value": 2021}, {"op": "add_entry", "_idx": 1e999, "after": 3, "clone_from": 3, "finding": "F1",
+      "text": SOURCE_LINES[0], "fields": {"award_name": "HONORS"}}], "2021"),  # a number; a key of this package's own
     ([{**FIX_YEAR, "value": "2021\u0000\ud800"}], "2021"),            # nothing a Word file can hold
     ([{**FIX_YEAR, "finding": "F1, F2"}], None),                      # another section's finding
     ([{k: v for k, v in FIX_YEAR.items() if k != "finding"}], None),
@@ -302,15 +303,15 @@ def test_a_correction_that_moves_its_record_is_taken_back(cv, tmp_path, monkeypa
 def test_a_line_that_two_corrections_cost_together_comes_back(cv, tmp_path):
     """Either alone is enough to push the third award out, so neither is the
     culprit by itself. The third correction has no part in it and stays."""
-    body = {"op": "set_field", "entry": 2, "field": "extracted_fields.granting_body", "value": "State", "finding": "F1"}
+    body = {"op": "set_field", "entry": 2, "field": "extracted_fields.granting_body", "value": "State", "finding": "F3"}
 
     def push_out(entries, sidecar):
         if _corrected(entries) or entries[1]["extracted_fields"]["granting_body"] == "State":
             del entries[2]
-    out, _ = _repair(cv, tmp_path, _Model([FIX_YEAR, body], [CUT]), findings=[WRONG_YEAR, IN_SUMMARY],
-                     render=_stage6_with(push_out))
+    out, _ = _repair(cv, tmp_path, _Model([FIX_YEAR, {**CUT, "finding": "F1"}], [], [{**body, "finding": "F2"}]),
+                     findings=[WRONG_YEAR, _found(SOURCE_LINES[2], 2)], render=_stage6_with(push_out))
     assert [row[0] for row in _rows(out.document)] == ["Example Award", "Other Prize", "Third Medal"]
-    assert out.fixed == {1} and out.changes["lines_lost"] == []
+    assert out.fixed == frozenset() and out.changes["lines_lost"] == []
 
 
 def test_a_correction_that_needed_a_withdrawn_one_goes_with_it(cv, tmp_path):

@@ -808,6 +808,22 @@ def test_a_corrected_document_that_cannot_be_put_in_place_is_not_reported(monkey
     assert json.loads(document.with_name("REP_FULL_repair_changes.json").read_text())["document_changed"] is False
 
 
+def test_the_corrected_document_is_put_in_place_last(monkeypatch, tmp_path):
+    """A crash part way leaves the first document standing, not a corrected
+    one beside the first one's sidecars."""
+    from app.pipeline import run_repair
+
+    work, finished = tmp_path / "work", tmp_path / "REP_ORDER_wcm.docx"
+    work.mkdir()
+    finished.write_bytes(b"first")
+    for name in ("REP_ORDER_wcm.docx", "REP_ORDER_render_warnings.json", "REP_ORDER_z.json"):
+        (work / name).write_text("{}")
+    placed, replace = [], os.replace
+    monkeypatch.setattr(run_repair.os, "replace", lambda a, b: (placed.append(Path(b).name), replace(a, b)))
+    run_repair.install(work / "REP_ORDER_wcm.docx", finished, _changes("REP_ORDER"))
+    assert placed[-1] == "REP_ORDER_wcm.docx" and "REP_ORDER_render_warnings.json" in placed
+
+
 def test_a_cost_that_cannot_be_recorded_does_not_cost_the_report(monkeypatch, tmp_path, db):
     o, _ = _with_repair(monkeypatch, tmp_path, db, "REP_COST", lambda *_: None)
     monkeypatch.setattr(o, "_track_llm_cost", AsyncMock(side_effect=RuntimeError("row changed")))

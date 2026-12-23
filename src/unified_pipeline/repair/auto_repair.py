@@ -9,7 +9,7 @@ compares the new document with the first (`render_checks`):
 3. Each section with something wrong (an operation refused, a value that does
    not print, a line lost) gets one correction call.
 4. Corrections that still cost the document a fact or a line are withdrawn,
-   a whole record or finding at a time.
+   a whole record at a time.
 
 The caller decides what to do with the result; nothing it passed in is changed
 and everything written goes under its work directory. The renderer, the model
@@ -371,9 +371,9 @@ class _Answered:
 
 @dataclass(frozen=True)
 class _Withdrawn:
-    """Corrections taken back because the document was worse with them."""
+    """One record's corrections, taken back because the document was worse with them."""
     findings: tuple[str, ...]
-    record: str | None                 # None: every record of the finding
+    record: str
     reason: str
 
 
@@ -492,34 +492,19 @@ class _Repair:
                            for op in ops if id(op) not in kept]
 
     def withdraw_culprits(self) -> list[str]:
-        """Take back as little as brings the lost lines back: one record's
-        operations, else one finding's. Returns the lines still lost."""
+        """Take back as few records' corrections as bring the lost lines back.
+        Returns the lines still lost."""
         lost = self.lost(self.render(self.work), self.ops)
-        for finding, back in sorted(self.culprits(lost), key=lambda c: -len(c[1])):
-            own = list(dict.fromkeys(unit(op) for op in self.ops if str(op.get("finding")) == finding))
-            for record in [*(own if len(own) > 1 else []), None]:
-                fewer = [op for op in self.ops
-                         if str(op.get("finding")) != finding or record is not None and unit(op) != record]
-                work, applied = self.replay(fewer)
-                still = self.lost(self.render(work), applied)
-                if len(still) < len(lost):
-                    self._keep_only(fewer)
-                    self.withdrawn.append(_Withdrawn((finding,), record, "the document lost lines with it"))
-                    lost = still
-                if not set(lost) & set(back):
-                    break
-            if not lost:
-                break
-        while lost and self.ops:  # lines two or more records cost together
-            records = self._joint_culprits(lost)
-            named = sorted({str(op.get("finding")) for op in self.ops if unit(op) in records})
-            self.withdrawn += [_Withdrawn(tuple(named), record, "the document lost lines with it")
-                               for record in sorted(records)]
+        while lost and self.ops:
+            records = self._smallest_culprit(lost)
+            for record in sorted(records):
+                named = sorted({str(op.get("finding")) for op in self.ops if unit(op) == record})
+                self.withdrawn.append(_Withdrawn(tuple(named), record, "the document lost lines with it"))
             self._keep_only([op for op in self.ops if unit(op) not in records])
             lost = self.lost(self.render(self.work), self.ops)
         return lost
 
-    def _joint_culprits(self, lost: Sequence[str]) -> set[str]:
+    def _smallest_culprit(self, lost: Sequence[str]) -> set[str]:
         """A smallest set of records whose operations, left out together, bring
         a lost line back (Junker's QuickXplain)."""
         def brings_back(records: Sequence[str]) -> bool:
