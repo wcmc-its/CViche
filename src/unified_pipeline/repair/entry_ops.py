@@ -12,7 +12,7 @@ changed in place (`WorkingCopy.apply`).
 """
 import copy
 import re
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, NamedTuple
 
@@ -55,6 +55,9 @@ RECODE_MAX_LOST_SHARE = 0.34
 #: What prints in place of an entry's fields: a stage 5c or 5d rendering, and
 #: the PubMed overlay. `clear_formatted` drops them.
 FORMATTED_FIELDS = ("formatted_text", "formatted_citation", "formatting_source")
+#: Bibliography sections S1 to S9, which all print a `formatted_citation`.
+PUBLICATION_CODES = "S"
+LONGEST_INITIALS = 3
 _OVERLAY_KEYS = ("enrichment_data", "enriched_fields", "enrichment_source", "reformatted_fields",
                  "in_press_note", "crossref_match")
 #: Entry keys that describe one source record's history. A record cloned from
@@ -256,8 +259,17 @@ def _set_field(work: WorkingCopy, op: Op) -> None:
         seat_employers(entry, known_cities)
 
 
+def _still_cites(citation: str, old: Mapping[str, Any], new: Mapping[str, Any]) -> bool:
+    """Whether a finished citation states every value `new` changes. Initials
+    don't count: a citation writes "J. B." as "JB"."""
+    changed = [value for key, value in new.items() if value != old.get(key)]
+    return all(changed) and not {token for token in missing(" ".join(leaves(changed)), stated(citation))
+                                 if token.isdigit() or len(token) > LONGEST_INITIALS}
+
+
 def _set_code(work: WorkingCopy, op: Op) -> None:
     entry = work.entry(op["entry"])
+    was, old = str(entry.get("taxonomy_code")), entry.get("extracted_fields") or {}
     if op["code"] not in KNOWN_CODES:
         raise RefusedError(f"unknown taxonomy code {op['code']!r}")
     known_cities = cities_of(entry)
@@ -269,6 +281,11 @@ def _set_code(work: WorkingCopy, op: Op) -> None:
         if not isinstance(op["fields"], dict):
             raise RefusedError("fields must be an object")
         entry["extracted_fields"] = copy.deepcopy(op["fields"])
+        # A publication that only changes section keeps its citation: printed
+        # from the fields it would lose its link and the authors' style.
+        if was[0] == op["code"][0] == PUBLICATION_CODES and _still_cites(
+                str(old.get("formatted_citation") or ""), old, op["fields"]):
+            entry["extracted_fields"].update({k: old[k] for k in FORMATTED_FIELDS if k in old})
     entry["extracted_fields"] = entry.get("extracted_fields") or {}
     _sync_last_record(entry["extracted_fields"], STAGE4_RECORDS_KEY)
     if "fields" in op:

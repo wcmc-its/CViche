@@ -247,3 +247,23 @@ def test_a_record_split_off_keeps_the_unit_that_stood_over_it():
 def test_operations_name_their_findings():
     assert finding_ids([{"finding": "F1"}, {"finding": "F2, F3"}, {"op": "flag", "why": "as F4 says"}]) == {
         "F1", "F2", "F3"}
+
+
+CITED = _entry(1, {"authors": "Doe, B., J", "title": "Example widgets", "year": "2024", "pages": "2024",
+                   "journal": "Widget J", "url": "https://example.org/1",
+                   "formatted_citation": "Doe JB. Example widgets. Widget J. 2024. Available from: https://example.org/1"},
+               text="Doe, J. B. (2024). Example widgets. Widget J 2023, 2024, 12. https://example.org/1", code="S5")
+
+
+@pytest.mark.parametrize("code, change, kept", [
+    ("S4", {"authors": "Doe, J. B."}, True),    # the same authors, better written
+    ("S4", {"year": "2023"}, False),            # a value the citation has wrong
+    ("S4", {"pages": "12"}, False),
+    ("S4", {"pages": None}, False),             # one the move takes out
+    ("R", {}, False),                           # not a bibliography section
+])
+def test_a_publication_that_only_moves_keeps_its_citation(code, change, kept):
+    fields = {k: v for k, v in CITED["extracted_fields"].items() if k != "formatted_citation"} | change
+    work, _, refused = _run([CITED], [{"op": "set_code", "entry": 1, "code": code, "fields": fields}],
+                            _facts(CITED["text"]))
+    assert not refused and ("formatted_citation" in work.entries[0]["extracted_fields"]) is kept
