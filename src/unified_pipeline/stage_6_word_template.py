@@ -26,6 +26,7 @@ import sys
 import traceback
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from types import MappingProxyType
@@ -103,6 +104,7 @@ from unified_pipeline.stage6.dedup import (  # noqa: F401
     _significant_words,
     deduplicate_entries,
     recovered_row_already_rendered,
+    restore_kept,
 )
 from unified_pipeline.stage6.blank_lines import even_out_blank_lines
 from unified_pipeline.stage6.empty_slots import NOT_APPLICABLE, TemplateSnapshot, fill_empty_slots, snapshot_template
@@ -414,6 +416,23 @@ class ScopeActivity(NamedTuple):
     metro_area: str
     owner_state: str
     owner_country: str
+
+
+@dataclass
+class RenderAnswers:
+    """What the model answered while one CV rendered, by what it was asked.
+    `run_stage6` takes one, so a caller that renders the same CV again (the
+    automatic repair) reuses the first render's answers: no entry changes
+    section because the model answered differently, and nothing is paid twice.
+    Belongs to one run; never shared between CVs."""
+    #: `_distance_scope`, keyed on (activity location, owner institutions).
+    geographic_scope: dict[str, str] = field(default_factory=dict)
+    #: `_named_reach`, keyed on (activity, its text, owner state, owner
+    #: institutions) (#1579).
+    named_reach: dict[tuple[str, ...], str | None] = field(default_factory=dict)
+    #: `_reclassify_entry_segments`, keyed on (text, original code); None when
+    #: the call failed or its reply was refused.
+    segments: dict[tuple[str, str], list[tuple[str, str]] | None] = field(default_factory=dict)
 
 
 # XML namespaces for Word documents
@@ -2158,7 +2177,8 @@ class WCMTemplateGenerator(AdministrativeActivitiesSection, AppendixSection,
                  strip_template_instructions: bool = True,
                  recover_unrendered_records: bool = True,
                  llm_usage: LlmUsage | None = None,
-                 supplementary_subpoints: bool = False):
+                 supplementary_subpoints: bool = False,
+                 answers: RenderAnswers | None = None):
         # Priced result of every call_llm this render makes (geographic scope,
         # appendix reclassification). The caller passes its own to read the
         # total back; run_stage6 returns a path, so there is no other channel
@@ -2259,12 +2279,8 @@ class WCMTemplateGenerator(AdministrativeActivitiesSection, AppendixSection,
         # _section_failures.
         self._failed_section_codes: set[str] = set()
 
-        # Memoizes _classify_geographic_scope's LLM calls for the life of one
-        # render, keyed on (activity location, owner institutions).
-        self._geographic_scope_cache = {}
-        # Memoizes _named_reach's LLM calls, keyed on (activity, its text,
-        # owner state, owner institutions) (#1579).
-        self._named_reach_cache: dict[tuple[str, ...], str | None] = {}
+        # The render's model answers; the caller's own when it renders again.
+        self._answers = answers if answers is not None else RenderAnswers()
 
         # Statistics
         # Tables already cleared this render, held as the `CT_Tbl` elements
@@ -2691,7 +2707,9 @@ class WCMTemplateGenerator(AdministrativeActivitiesSection, AppendixSection,
                 total_deduped += removed
         total_deduped += deduplicate_record_groups(entries_by_code, dedup_decisions,
                                                    dropped_ids)
-        self._dedup_pairs = [(decision, *decision.pop(DEDUP_PAIR_KEY)) for decision in dedup_decisions]
+        pairs = [(decision, *decision.pop(DEDUP_PAIR_KEY)) for decision in dedup_decisions]
+        self._dedup_pairs = restore_kept(pairs, entries_by_code, pre_dedup_entries_by_code)
+        dedup_decisions = [decision for decision, _dropped, _kept in self._dedup_pairs]
         if self.verbose and total_deduped > 0:
             logger.info(f"  Deduplicated: {total_deduped} near-duplicate entries removed")
 
@@ -3314,8 +3332,8 @@ class WCMTemplateGenerator(AdministrativeActivitiesSection, AppendixSection,
         text = activity.text[:NAMED_REACH_TEXT_CHARS]
         cache_key = (activity.location[:100], text, activity.owner_state, activity.owner_country,
                      *activity.owner_institutions[:2])
-        if cache_key in self._named_reach_cache:
-            return self._named_reach_cache[cache_key]
+        if cache_key in self._answers.named_reach:
+            return self._answers.named_reach[cache_key]
         owner_state = activity.owner_state or 'Unknown'
         owner_country = activity.owner_country or 'Unknown'
         prompt = NAMED_REACH_PROMPT.format(
@@ -3332,7 +3350,7 @@ class WCMTemplateGenerator(AdministrativeActivitiesSection, AppendixSection,
         self.llm_usage.add(llm_result)
         reach = json.loads(llm_result["content"]).get('reach')
         named = reach if reach in GEO_SCOPES else None
-        self._named_reach_cache[cache_key] = named
+        self._answers.named_reach[cache_key] = named
         return named
 
     def _distance_scope(self, activity: ScopeActivity) -> str:
@@ -3343,8 +3361,8 @@ class WCMTemplateGenerator(AdministrativeActivitiesSection, AppendixSection,
         metro_area = activity.metro_area
         # Create cache key to avoid repeated LLM calls for same location
         cache_key = f"{activity_location[:100]}|{','.join(owner_institutions[:2])}"
-        if cache_key in self._geographic_scope_cache:
-            return self._geographic_scope_cache[cache_key]
+        if cache_key in self._answers.geographic_scope:
+            return self._answers.geographic_scope[cache_key]
 
         prompt = f"""Classify the geographic scope of this academic activity relative to the CV owner's institution(s).
 
@@ -3380,7 +3398,7 @@ Return ONLY a JSON object: {{"scope": "Regional" | "National" | "International"}
         scope = result.get('scope', GEO_SCOPE_DEFAULT)
         if scope not in GEO_SCOPES:
             scope = GEO_SCOPE_DEFAULT
-        self._geographic_scope_cache[cache_key] = scope
+        self._answers.geographic_scope[cache_key] = scope
         return scope
 
 
@@ -4453,7 +4471,17 @@ Return ONLY a JSON object: {{"scope": "Regional" | "National" | "International"}
 
         return recovered
 
-    def _reclassify_entry_segments(self, text: str, original_code: str) -> list[tuple[str, str]]:
+    def _reclassify_entry_segments(self, text: str, original_code: str) -> list[tuple[str, str]] | None:
+        """`_ask_entry_segments`, asked once per text and code (`RenderAnswers`).
+        A failure is remembered too, and counted in every render it stands in."""
+        key = (text, original_code)
+        if key not in self._answers.segments:
+            self._answers.segments[key] = self._ask_entry_segments(text, original_code)
+        elif self._answers.segments[key] is None:
+            self.stats[RECLASSIFY_FAILURE_STAT] += 1
+        return self._answers.segments[key]
+
+    def _ask_entry_segments(self, text: str, original_code: str) -> list[tuple[str, str]] | None:
         """Use LLM to segment and reclassify content from an appendix entry.
 
         Returns list of (segment_text, taxonomy_code) tuples.
@@ -5900,7 +5928,8 @@ def run_stage6(input_path: str, output_path: str | None = None, verbose: bool = 
                discover_original_doc: bool = True,
                llm_usage: LlmUsage | None = None,
                repair_protected_data: bool = False,
-               supplementary_subpoints: bool = True) -> str:
+               supplementary_subpoints: bool = True,
+               answers: RenderAnswers | None = None) -> str:
     r"""
     Run Stage 6 on a Stage 5 (or Stage 4) output file.
 
@@ -5980,6 +6009,9 @@ def run_stage6(input_path: str, output_path: str | None = None, verbose: bool = 
             it as a tracked deletion (#1205, stage6/supplementary.py; default
             True, the owner decision of 2026-10-09). Both drivers pass it from
             CVICHE_SUPPLEMENTARY_SUBPOINTS, which "0" turns off.
+        answers: Optional RenderAnswers this render reads its model answers
+            from and adds new ones to. The web driver keeps the first render's
+            for the automatic repair, which renders the CV again.
 
     Returns:
         Path to generated document
@@ -5992,6 +6024,7 @@ def run_stage6(input_path: str, output_path: str | None = None, verbose: bool = 
         recover_unrendered_records=recover_unrendered_records,
         llm_usage=llm_usage,
         supplementary_subpoints=supplementary_subpoints,
+        answers=answers,
     )
     output = generator.generate(input_path, output_path, original_doc_path=original_doc_path,
                                 discover_original_doc=discover_original_doc)

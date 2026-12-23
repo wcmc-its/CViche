@@ -54,6 +54,9 @@ default:
 # us.anthropic.claude-haiku-5-5.
 stages:
   doctor_model_review: {model: us.anthropic.claude-opus-5-5}
+  # The automatic repair (repair/auto_repair.py), which corrects the finished CV
+  # from that review. Tested on Opus 5.5 only: $0.36 to $1.44 a CV, mean $0.78.
+  auto_repair: {model: us.anthropic.claude-opus-5-5}
 
 # Stage 3b (entry classification) inherits the default model, Sonnet 5, since
 # 2026-10-01 (docs/adr/0002-stage-3b-on-sonnet-5.md). It ran on Haiku 4.5 from

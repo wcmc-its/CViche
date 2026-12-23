@@ -144,6 +144,14 @@ def test_stage_6_receives_the_real_resolved_cv_path(monkeypatch, tmp_path, db):
 
     assert captured.get("original_doc_path") == real_cv_path
 
+    # The automatic repair renders again with the same call, the model's answers included.
+    first = dict(captured)
+    o._first_render.render(input_path="corrected.json", output_path="corrected.docx", verbose=False, llm_usage=None)
+    own = {"input_path", "output_path", "verbose", "llm_usage", "progress_callback", "cancel_check"}
+    assert {k: v for k, v in captured.items() if k not in own} == {k: v for k, v in first.items() if k not in own}
+    assert captured["answers"] is first["answers"] is not None
+    assert (captured["input_path"], str(o._first_render.entries_json)) == ("corrected.json", o.stage_outputs["5d"])
+
 
 @pytest.mark.parametrize("env, repair", [(None, False), ("0", False), ("1", True)])
 def test_stage_6_repairs_under_the_flag_and_keeps_the_repair_report(monkeypatch, tmp_path, db,

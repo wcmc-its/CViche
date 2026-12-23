@@ -596,7 +596,7 @@ def test_every_json_artifact_kind_declares_its_record_shape():
         assert spec.record_lists or spec.optional_lists, key
     assert set(mod._JSON_ARTIFACTS) == {
         "stage_1a", "stage_1b", "stage_2", "stage_3a", "stage_3b", "stage_4", "stage_4_5",
-        "stage_5_enrichment", "stage_5b", "stage_5d", "stage_6_report"}
+        "stage_5_enrichment", "stage_5b", "stage_5d", "stage_6_report", "repair_changes"}
 
 
 def test_ten_of_the_surface_is_private():

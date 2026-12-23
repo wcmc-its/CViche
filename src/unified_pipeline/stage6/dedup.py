@@ -148,6 +148,33 @@ def paired(decision: dict, dropped: dict, kept: dict) -> dict:
     decision[DEDUP_PAIR_KEY] = (dropped, kept)
     return decision
 
+
+#: On an entry: print it even where dedup finds it a copy. Only the automatic
+#: repair sets it (`repair/entry_ops.py`), for a record the CV lists beside the
+#: one dedup kept.
+REPAIR_KEEP_KEY = 'repair_keep'
+
+
+def restore_kept(pairs: list[tuple[dict, dict, dict]], entries_by_code: dict[str, list[dict]],
+                 before: dict[str, list[dict]]) -> list[tuple[dict, dict, dict]]:
+    """Put every dropped entry flagged `REPAIR_KEEP_KEY` back in its group, in
+    `before`'s order, and return the (decision, dropped, kept) triples that
+    stand. Each decision is given both entries' ids, which the sidecar carries
+    for the repair to name them by."""
+    standing = []
+    for decision, dropped, kept in pairs:
+        decision['dropped_idx'] = str(dropped.get('element_idx_start'))
+        decision['kept_idx'] = str(kept.get('element_idx_start'))
+        if not dropped.get(REPAIR_KEEP_KEY):
+            standing.append((decision, dropped, kept))
+            continue
+        code = next(c for c, group in before.items() if any(e is dropped for e in group))
+        order = {id(entry): i for i, entry in enumerate(before[code])}
+        # An entry dedup rebuilt is not in `before`; it goes last.
+        entries_by_code[code] = sorted([*entries_by_code[code], dropped],
+                                       key=lambda e, order=order: order.get(id(e), len(order)))
+    return standing
+
 # #666 (WZSMUO Q4D): `deduplicate_entries`' containment test divides by the
 # smaller entry's significant words, so a one-word entry is "contained" in
 # every longer entry that shares its word: the journal "Cell" was dropped

@@ -4,6 +4,7 @@ import { getRunStatus, getRunStep, getPromptLogs } from '../api/runs'
 import { getWebSocketUrl } from '../api/websocket'
 import { wsRoutes } from '../api/routes'
 import { clockTime, formatLogLine, mergeLogLines } from '../utils/logLines'
+import { isCheckingDocument } from '../utils/status'
 
 // Tuning Constants matching your design requirements
 // Fallback only — runs now carry a per-document estimated_duration_seconds; this
@@ -260,6 +261,7 @@ export function usePipelineRun(runId: string) {
     return () => ws.close()
   }, [runId])
 
+  const checking = !!runStatus && isCheckingDocument(runStatus)
   // Explicit elapsed timing context loop and system stall guard
   useEffect(() => {
     if (runStatus?.status === 'running') {
@@ -285,9 +287,10 @@ export function usePipelineRun(runId: string) {
         setLocalElapsedSeconds(elapsed)
 
         const noProgressMs = Date.now() - lastProgressRef.current.at
-        setMaybeStuck(
+        // The server ends the check of a finished document itself, and no step moves meanwhile.
+        setMaybeStuck(!checking && (
           noProgressMs > STALL_NO_PROGRESS_MS || elapsed > expectedSeconds * STALL_PAD_MULTIPLIER
-        )
+        ))
       }, 1000)
 
       return () => clearInterval(timer)
@@ -298,7 +301,7 @@ export function usePipelineRun(runId: string) {
       startTimeRef.current = null
       setMaybeStuck(false)
     }
-  }, [runStatus?.status, runStatus?.total_duration_seconds, runStatus?.estimated_duration_seconds])
+  }, [runStatus?.status, runStatus?.total_duration_seconds, runStatus?.estimated_duration_seconds, checking])
 
   // Monitors backend progress signature (Resets stall alert upon data advancement)
   useEffect(() => {

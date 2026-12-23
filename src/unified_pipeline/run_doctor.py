@@ -1717,6 +1717,10 @@ class ArtifactSpec(NamedTuple):
 #: of objects where present, and so are its sub-point placements (#1205,
 #: newer than the farm). Nested shapes stay the lints' business -- this
 #: is the boundary check, not a schema.
+#: The automatic repair's change list (`repair.auto_repair`), beside the document
+#: it corrected; most runs' stored outputs have none.
+REPAIR_CHANGES_SUFFIX = "_repair_changes.json"
+
 _ARTIFACTS = {
     "stage_1a": ArtifactSpec("stage_1a_segmentation", "_segmented.json",
                              record_lists=("hierarchy",)),
@@ -1743,6 +1747,8 @@ _ARTIFACTS = {
     "stage_6_report": ArtifactSpec("stage_6_wcm_documents", "_render_warnings.json",
                                    optional_lists=("warnings", "dedup_decisions", "row_receipts",
                                                    SUBPOINT_PLACEMENTS_KEY)),
+    "repair_changes": ArtifactSpec("stage_6_wcm_documents", REPAIR_CHANGES_SUFFIX,
+                                   record_lists=("operations", "entries")),
 }
 
 #: The artifacts `_load_json` reads, in load order; the docx is read by its
@@ -1976,6 +1982,7 @@ _VIEW_LABELS = {
     "stage_3a": "stage_3a",
     "stage_3b": "stage_3b",
     "stage_4": "stage_4",
+    "stage_4_as_repaired": "stage_4",
     "stage_4_5": "stage_4_5",
     "stage_errors": "stage_errors",
     "prompt_log_fallbacks": "prompt_logs",
@@ -2019,7 +2026,7 @@ LINT_REGISTRY: tuple[LintSpec, ...] = (
     LintSpec("dead_sections", lint_dead_sections, ("stage_2", "blocks")),
     LintSpec("unrendered_records", lint_unrendered_records, ("stage_4", "blocks"),
              optional=("subpoints",)),
-    LintSpec("section_lost", lint_section_lost, ("stage_4", "blocks"),
+    LintSpec("section_lost", lint_section_lost, ("stage_4_as_repaired", "blocks"),
              optional=("stage_6_report",)),
     LintSpec("enrichment_failures", lint_enrichment_failures, ("stage_5_enrichment",)),
     LintSpec("stage6_render_warnings", lint_stage6_warnings, ("stage_6_report",)),
@@ -2337,6 +2344,37 @@ def _run_model_review(on: bool, views: dict[str, object], findings: list[dict],
             "cost": round(usage.cost, 6), **usage.token_totals()}
 
 
+def findings_payload(findings: list[dict]) -> dict[str, object]:
+    """The report's keys that follow from its findings. A caller that changes
+    a report's findings rebuilds these with it."""
+    counts = {severity: 0 for severity in SEVERITY_ORDER}
+    for f in findings:
+        counts[f["severity"]] += 1
+    return {
+        "findings": findings,
+        "counts": counts,
+        "worst_severity": next((s for s in SEVERITY_ORDER if counts[s]), None),
+        # Each fired lint's hand-checked precision from doctor/PRECISION.md
+        # (#819): doctor.tsv and the Teams card print it next to the lint name.
+        "lint_precision": precision_payload(f["lint"] for f in findings),
+    }
+
+
+def _as_repaired(stage4: dict | None, changes: dict | None) -> dict | None:
+    """Stage 4 as the automatic repair left its entries: corrected ones with
+    their new code and fields, removed duplicates gone. The document was
+    rendered from those; `section_lost` read against the old ones calls a move
+    out of a wrong section, or a corrected licence, a loss. The lints that ask
+    what stage 4 extracted keep stage 4's own entries."""
+    if stage4 is None or not changes or not changes["document_changed"]:
+        return stage4
+    corrected = {str(entry.get("element_idx_start")): entry for entry in changes["entries"]}
+    removed = {str(op.get("entry")) for op in changes["operations"] if op.get("op") == "delete_entry"}
+    entries = [{**entry, **corrected.get(idx, {})} for entry in stage4["entries"]
+               if (idx := str(entry.get("element_idx_start"))) not in removed]
+    return {**stage4, "entries": entries}
+
+
 def run_doctor(root: Path, uid: str, source: Path | None = None,
                prompt_log_dir: Path | None = None, *, model_review: bool = False) -> dict:
     """Run every lint whose artifacts exist under root for this document uid.
@@ -2365,6 +2403,7 @@ def run_doctor(root: Path, uid: str, source: Path | None = None,
     views: dict[str, object] = {
         key: _load_json(paths[key], key, _note, _ARTIFACTS[key])
         for key in _JSON_ARTIFACTS}
+    views["stage_4_as_repaired"] = _as_repaired(views["stage_4"], views["repair_changes"])
     # One read of the source docx feeds both views: the flat lines are the
     # block-tagged lines with the tag dropped.
     source_block_lines = (_try(lambda: iter_source_block_lines(str(source_path)), "source", _note)
@@ -2404,11 +2443,6 @@ def run_doctor(root: Path, uid: str, source: Path | None = None,
     _run_hand_dispatched_gates(views, paths, uid, unreadable, findings, ready)
     review_cost = _run_model_review(model_review, views, findings, ready)
 
-    counts = {severity: 0 for severity in SEVERITY_ORDER}
-    for f in findings:
-        counts[f["severity"]] += 1
-    worst = next((s for s in SEVERITY_ORDER if counts[s]), None)
-
     try:
         metrics = _build_metrics(views)
     except Exception:
@@ -2422,13 +2456,8 @@ def run_doctor(root: Path, uid: str, source: Path | None = None,
             "source": str(source_path) if source_path else None,
             **{key: str(p) if p else None for key, p in paths.items()},
         },
-        "findings": findings,
-        "counts": counts,
-        "worst_severity": worst,
+        **findings_payload(findings),
         "metrics": metrics,
-        # Each fired lint's hand-checked precision from doctor/PRECISION.md
-        # (#819): doctor.tsv and the Teams card print it next to the lint name.
-        "lint_precision": precision_payload(f["lint"] for f in findings),
         "model_review": review_cost,
     }
 

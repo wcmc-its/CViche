@@ -48,6 +48,7 @@ from unified_pipeline.quality_score import (  # noqa: E402
     score_pipeline_errors,
 )
 from unified_pipeline.run_doctor import (  # noqa: E402
+    REPAIR_CHANGES_SUFFIX,
     CLASSIFIED_UNRENDERED_WARN_ENTRIES,
     DUPLICATE_PASSAGE_MIN_BLOCKS,
     MISSED_HEADERS_WARN_COUNT,
@@ -2131,6 +2132,32 @@ def test_section_lost_fires_when_records_render_only_in_the_appendix():
 def test_section_lost_quiet_when_records_render_in_their_section():
     blocks = _page(_FILLER, ("INSTITUTIONAL LEADERSHIP ACTIVITIES", list(_LEAD_ROWS)))
     assert lint_section_lost(_stage4(*[("O", t) for t in _LEAD_ROWS]), blocks) == []
+
+
+def test_section_lost_reads_the_entries_as_the_repair_left_them(tmp_path):
+    """The repair moved the records from O to P, where they print. Against
+    stage 4's own codes that is a lost O section, on every such run and again
+    whenever an admin re-runs the doctor."""
+    root = _build_clean_run(tmp_path)
+    stage4 = {"entries": [{"taxonomy_code": "O", "text": text, "element_idx_start": i, "extracted_fields": {}}
+                          for i, text in enumerate(_LEAD_ROWS)]}
+    _write_stage(root, "stage_4_field_extraction", f"{_UID}_cv_fields.json", stage4)
+    doc = Document()
+    for text in ("EDUCATION", *_FILLER[1], "INSTITUTIONAL LEADERSHIP ACTIVITIES",
+                 "INSTITUTIONAL ADMINISTRATIVE ACTIVITIES", *_LEAD_ROWS):
+        doc.add_paragraph(text)
+    doc.save(str(root / "stage_6_wcm_documents" / f"{_UID}_cv_wcm.docx"))
+
+    def lost():
+        return [f for f in run_doctor(root, _UID)["findings"] if f["lint"] == "section_lost"]
+    assert lost()
+    changes = {"document_changed": True, "operations": [], "entries": [
+        {**entry, "taxonomy_code": "P"} for entry in stage4["entries"]]}
+    changes_file = f"{_UID}_cv{REPAIR_CHANGES_SUFFIX}"
+    _write_stage(root, "stage_6_wcm_documents", changes_file, changes)
+    assert lost() == []
+    _write_stage(root, "stage_6_wcm_documents", changes_file, {**changes, "document_changed": False})
+    assert lost()
 
 
 def test_section_lost_quiet_when_half_the_role_line_renders_without_its_description():
@@ -6690,7 +6717,7 @@ def test_run_doctor_clean_run_end_to_end(tmp_path):
     assert payload["model_review"] is None  # off by default: no model call, no cost
     # #819: one lint_precision entry per lint key that fired, no more.
     assert set(payload["lint_precision"]) == {f["lint"] for f in payload["findings"]}
-    assert all(v is not None for v in payload["artifacts"].values())
+    assert [name for name, path in payload["artifacts"].items() if path is None] == ["repair_changes"]  # no repair ran
     # 14bi is off unless the caller pays for it, and says so in its one skip.
     assert [f["message"] for f in payload["findings"] if "skipped" in f["message"]] == [
         "skipped: model review off"]

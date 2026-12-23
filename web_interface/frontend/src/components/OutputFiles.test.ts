@@ -27,6 +27,13 @@ describe('isFinalDocx', () => {
     const files = ['/o/ABC_wcm_review.docx', '/o/ABC_wcm.docx']
     expect(files.find(isFinalDocx)).toBe('/o/ABC_wcm.docx')
   })
+
+  it('is never the document the automatic repair replaced, which only staff see listed', () => {
+    const step = { output_files: JSON.stringify(['/o/ABC_unrepaired.docx', '/o/ABC_wcm.docx']) }
+    expect(finalDocuments([step])).toEqual({ docx: 'ABC_wcm.docx', review: null })
+    expect(visibleOutputFiles(step, false)).toEqual(['/o/ABC_wcm.docx'])
+    expect(visibleOutputFiles(step, true)).toEqual(['/o/ABC_unrepaired.docx', '/o/ABC_wcm.docx'])
+  })
 })
 
 describe('finalDocuments', () => {

@@ -208,8 +208,9 @@ def _resume_info_for_run(run: Run, db: Session):
         is errored or still running (or None if none / unclassified). This feeds
         the retryable-vs-terminal decision in ``auto_retry``.
       * ``start_step_number`` is the first non-complete step's number -- the
-        stage the pipeline should resume from. Defaults to 1 if every step is
-        somehow complete (degenerate; resume from the top).
+        stage the pipeline should resume from. The last step's if every step is
+        complete: the run was interrupted while its document was being checked
+        and corrected, which starts from that stage's output. 1 without steps.
     """
     steps = (
         db.query(Step)
@@ -231,7 +232,7 @@ def _resume_info_for_run(run: Run, db: Session):
             start_step_number = step.step_number
             break
     if start_step_number is None:
-        start_step_number = 1
+        start_step_number = steps[-1].step_number if steps else 1
 
     return last_error_type, start_step_number
 

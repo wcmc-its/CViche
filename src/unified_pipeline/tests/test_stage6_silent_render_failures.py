@@ -2096,6 +2096,35 @@ def test_the_named_reach_is_asked_once_per_activity_and_text(monkeypatch):
     assert llm.steps() == ['reach', 'reach']
 
 
+def test_a_later_render_reuses_the_first_ones_answers(monkeypatch):
+    """`RenderAnswers`: the automatic repair renders one CV many times and must
+    neither pay again nor see an entry change section."""
+    llm = _ScopeLLM(reach='none', distance='Regional')
+    answers = s6.RenderAnswers()
+    first = _reach_generator(monkeypatch, llm)
+    first._answers = answers
+    assert first._classify_geographic_scope(_PRESENTATION) == 'Regional'
+
+    monkeypatch.setattr(s6, 'call_llm', _raising_llm)
+    again = WCMTemplateGenerator(verbose=False, answers=answers)
+    again.cv_owner_location = _STATE_OWNER_LOCATION
+    assert again._classify_geographic_scope(_PRESENTATION) == 'Regional'
+    assert again.stats[GEO_SCOPE_FAILURE_STAT] == 0
+
+
+def test_a_later_render_reuses_reclassified_segments_and_counts_a_failure_again(monkeypatch):
+    answers = s6.RenderAnswers()
+    monkeypatch.setattr(s6, 'call_llm', lambda *a, **k: {'content': f'P: {_RECLASSIFY_TEXT}'})
+    WCMTemplateGenerator(verbose=False, answers=answers)._reclassify_entry_segments(_RECLASSIFY_TEXT, 'P')
+    monkeypatch.setattr(s6, 'call_llm', _raising_llm)
+    again = WCMTemplateGenerator(verbose=False, answers=answers)
+    assert again._reclassify_entry_segments(_RECLASSIFY_TEXT, 'P') == [(_RECLASSIFY_TEXT, 'P')]
+    assert again._reclassify_entry_segments('Another line, 2011', 'P') is None
+    third = WCMTemplateGenerator(verbose=False, answers=answers)
+    assert third._reclassify_entry_segments('Another line, 2011', 'P') is None
+    assert third.stats[RECLASSIFY_FAILURE_STAT] == 1
+
+
 def test_an_owner_affiliation_listed_twice_is_named_once(monkeypatch):
     llm = _ScopeLLM(reach='none')
     gen = _reach_generator(monkeypatch, llm)

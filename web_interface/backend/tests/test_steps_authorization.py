@@ -225,6 +225,16 @@ class TestDataFileAuthorization:
         resp = client.get(f"/api/run/{run.id}/data/DOC_wcm_review.docx")
         assert resp.status_code == 200
 
+    @pytest.mark.parametrize("role, status", [("member", 403), ("staff", 200)])
+    def test_only_staff_can_download_the_document_before_its_repair(
+        self, client, db, seed_simple_mode, monkeypatch, tmp_path, role, status
+    ):
+        user, run = _user_and_run(db, role=role, suffix=f"-data-unrepaired-{role}")
+        _auth(client, user)
+        monkeypatch.setattr("app.api.steps.get_storage", lambda: _EmptyStorage())
+        _seed_local_file(monkeypatch, tmp_path, run.id, "DOC_unrepaired.docx")
+        assert client.get(f"/api/run/{run.id}/data/DOC_unrepaired.docx").status_code == status
+
     def test_non_admin_json_preview_forbidden(self, client, db, seed_simple_mode, monkeypatch, tmp_path):
         user, run = _user_and_run(db, suffix="-data-json-prev")
         _auth(client, user)

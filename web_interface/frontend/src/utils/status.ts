@@ -1,3 +1,5 @@
+import type { RunStatus } from '../types'
+
 /**
  * Human-readable status label.
  */
@@ -38,3 +40,10 @@ export function statusLabelColor(status: string): string {
       return 'text-gray-600'
   }
 }
+
+export const CHECKING_DOCUMENT_NOTE = 'Your CV is written. We are now checking it against the original and correcting what we find, which usually takes a few minutes.'
+
+/** Every step is done but the run is not: the server is checking the finished
+ *  document and correcting it, so it is not ready to download yet. */
+export const isCheckingDocument = ({ status, steps }: Pick<RunStatus, 'status' | 'steps'>): boolean =>
+  status === 'running' && steps.length > 0 && steps.every((s) => s.status === 'complete')

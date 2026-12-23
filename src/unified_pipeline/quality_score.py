@@ -145,6 +145,10 @@ DOCTOR_REPORT_SUFFIX = "_doctor.json"
 #: ``app.services.artifact_service.REVIEW_DOCX_SUFFIX``, which a backend test
 #: pins equal: that module cannot import the pipeline package.
 REVIEW_DOCX_SUFFIX = "_wcm_review.docx"
+#: The documents beside the finished one that are never scored: the review
+#: copy, and the one the automatic repair replaced. The second mirrors
+#: ``artifact_service.UNREPAIRED_DOCX_SUFFIX``, pinned by the same test.
+UNSCORED_DOCX_SUFFIXES = (REVIEW_DOCX_SUFFIX, "_unrepaired.docx")
 
 
 # ---------------------------------------------------------------------------
@@ -230,7 +234,7 @@ def _load_docx(outputs_dir: Path) -> tuple[DocumentType | None, str | None]:
     except ImportError:
         return None, "python-docx not available"
     docx_files = sorted(p for p in outputs_dir.glob("*.docx")
-                        if not p.name.endswith(REVIEW_DOCX_SUFFIX))
+                        if not p.name.endswith(UNSCORED_DOCX_SUFFIXES))
     if not docx_files:
         return None, "no docx found"
     if len(docx_files) > 1:

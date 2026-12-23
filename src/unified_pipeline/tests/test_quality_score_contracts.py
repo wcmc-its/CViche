@@ -1617,6 +1617,7 @@ def test_the_review_copy_is_never_the_scored_document(tmp_path):
     """#1595 side finding: a stored run dir holds the review copy (#1543) beside
     the document. It must not make the docx evidence ambiguous."""
     _make_docx(["clean"]).save(tmp_path / "X_wcm.docx")
-    _make_docx(["clean", "with comments"]).save(tmp_path / f"X{qs.REVIEW_DOCX_SUFFIX}")
+    for suffix in qs.UNSCORED_DOCX_SUFFIXES:
+        _make_docx(["clean", "with comments"]).save(tmp_path / f"X{suffix}")
     doc, reason = _load_docx(tmp_path)
     assert reason is None and [p.text for p in doc.paragraphs] == ["clean"]

@@ -649,6 +649,21 @@ def test_stage6_dedup_drops_a_paper_listed_in_two_article_lists() -> None:
     assert any(d["metric"] == "record=paper_identifier" for d in decisions)
 
 
+def test_an_entry_the_repair_keeps_survives_dedup() -> None:
+    """The wire: an entry flagged `repair_keep` prints although dedup finds it
+    a copy, in its own place, and its decision is gone; every decision that
+    stands names both entries."""
+    gen = WCMTemplateGenerator(verbose=False)
+    first, second, full = _grant("M2A", 10), _grant("M2A", 11), _grant("M2B", 50, total_funding="$100,000")
+    _, _, unflagged = gen._dedup_grouped_entries(gen._group_entries_by_code(copy.deepcopy([first, second, full])))
+    assert {(d["dropped_idx"], d["kept_idx"]) for d in unflagged} == {("10", "50"), ("11", "50")}
+
+    first["repair_keep"] = True
+    grouped, _, decisions = gen._dedup_grouped_entries(gen._group_entries_by_code([first, second, full]))
+    assert sorted(e["element_idx_start"] for group in grouped.values() for e in group) == [10, 50]
+    assert [d["dropped_idx"] for d in decisions] == ["11"]
+
+
 def test_a_misspelled_title_in_two_article_lists_pairs_on_its_pmcid() -> None:
     """#446 (LFFKVV, SLIMGK-04 across lists): the copies share only a PMCID,
     and one title word is one slip off its twin."""

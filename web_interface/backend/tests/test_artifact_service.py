@@ -415,5 +415,9 @@ class TestIsStaffOnlyArtifact:
         assert svc.is_staff_only_artifact(f"ABC123{svc.REVIEW_DOCX_SUFFIX}") is False
         assert svc.is_staff_only_artifact("ABC123_WCM_REVIEW.DOCX") is False
 
+    def test_the_document_before_its_repair_is_staff_only(self):
+        assert svc.is_staff_only_artifact(f"ABC123{svc.UNREPAIRED_DOCX_SUFFIX}") is True
+        assert svc.is_staff_only_artifact("ABC123_UNREPAIRED.DOCX") is True
+
     def test_the_finished_document_is_not(self):
         assert svc.is_staff_only_artifact("ABC123_wcm.docx") is False

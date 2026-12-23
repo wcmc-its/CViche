@@ -109,9 +109,14 @@ caps the run's score into the RED do-not-deliver band.
 
 ### On the server (automatic)
 
-Every run auto-runs the doctor after the pipeline completes (gated by
-`CVICHE_RUN_DOCTOR`, unset/`1` = on, `0` = off). It runs *after* the run is
-already complete, so a doctor problem can never fail the run. The report is:
+Every run auto-runs the doctor after stage 6 (gated by `CVICHE_RUN_DOCTOR`,
+unset/`1` = on, `0` = off), then corrects the document from what the doctor's
+model review found (the automatic repair, `app/pipeline/run_repair.py`). Both
+come before the run is marked complete, under time limits, and neither can fail
+it: whatever goes wrong, the run completes with the document stage 6 built. When
+the repair changed the document, staff also find `<uid>_unrepaired.docx` and
+`<uid>_repair_changes.json` beside it, and the doctor report's `auto_repair` key
+says what it did. The report describes the document as delivered, and is:
 
 - written to `stage_7_doctor/<uid>_doctor.json` (served by the admin stage-JSON
   viewer, and mirrored to S3 for the durable fallback),

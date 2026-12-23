@@ -132,6 +132,19 @@ def test_flag_on_under_cap_transitions_and_launches(db, monkeypatch):
 
 # --- flag ON + at cap: NOT retried ------------------------------------------
 
+def test_a_run_interrupted_after_its_last_step_resumes_at_that_step(db):
+    """The document's check and repair come after the last step: a pod lost
+    there must not cost a recompute of the whole CV."""
+    run = _seed_stale_running_run(
+        db, run_id="ON0009", attempt_count=1, failed_at=6, last_error_type="api_error")
+    for step in db.query(Step).filter(Step.run_id == run.id):
+        step.status = "complete"
+    db.commit()
+
+    assert run_service._resume_info_for_run(run, db)[1] == max(
+        step.step_number for step in db.query(Step).filter(Step.run_id == run.id))
+
+
 def test_flag_on_at_cap_is_failed_not_retried(db, monkeypatch):
     """Flag on but attempt_count already at the cap: the budget is exhausted,
     so the run is marked failed and the resume launch is NEVER called."""
