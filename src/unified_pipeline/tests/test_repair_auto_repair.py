@@ -338,3 +338,40 @@ def test_the_change_list_holds_no_ready_made_rendering(cv, tmp_path):
     _write(cv.entries_json, artifact)
     out, _ = _repair(cv, tmp_path, _Model([FIX_YEAR]))
     assert set(out.changes["entries"][0]["extracted_fields"]) == {"award_name", "granting_body", "date"}
+
+
+def test_a_correction_that_changes_nothing_goes_back_and_keeps_the_comment(cv, tmp_path):
+    """Stage 6 prints a value of its own where the entry's is cleared."""
+    def always_a_society(entries, sidecar):
+        entries[1]["extracted_fields"]["granting_body"] = "State Society"
+    clear = {"op": "set_field", "entry": 2, "field": "extracted_fields.granting_body", "value": "Society",
+             "finding": "F2"}
+    model = _Model([FIX_YEAR, clear])
+    out, _ = _repair(cv, tmp_path, model, findings=[WRONG_YEAR, _found(SOURCE_LINES[2], 2)],
+                     render=_stage6_with(always_a_society))
+    told = model.asked[1].split('"changed_nothing": [')[1]
+    assert "extracted_fields.granting_body" in told and "extracted_fields.date" not in told
+    assert out.fixed == {0} and out.changes["findings"][1]["reason"] == "a correction changed nothing that prints"
+
+
+def test_a_cleared_value_that_another_column_holds_is_a_real_correction(cv, tmp_path):
+    """The row still says "Medal", in the award's name."""
+    artifact = json.loads(cv.entries_json.read_text())
+    artifact["entries"][2]["extracted_fields"]["granting_body"] = "Medal"
+    _write(cv.entries_json, artifact)
+    _stage6(cv.entries_json, cv.document)
+    clear = {"op": "set_field", "entry": 3, "field": "extracted_fields.granting_body", "value": None, "finding": "F1"}
+    out, _ = _repair(cv, tmp_path, _Model([clear]), findings=[_found(SOURCE_LINES[3], 3)])
+    assert _rows(out.document)[2] == ("Third Medal", "", "2005") and out.fixed == {0}
+
+
+def test_a_split_that_costs_a_record_its_place_is_taken_back_whole(cv, tmp_path, monkeypatch):
+    monkeypatch.setattr("unified_pipeline.repair.auto_repair.split_losses", lambda original, now, ops, quotes:
+                        {"1": {"city"}} if any(op.get("entry") == 1 for op in ops) else {})
+    beside = {"op": "add_entry", "after": 3, "clone_from": 3, "text": SOURCE_LINES[1], "finding": "F1",
+              "fields": {"award_name": "Example Award, City Society", "date": "2021"}}
+    model = _Model([FIX_YEAR, beside])
+    out, _ = _repair(cv, tmp_path, model)
+    assert '"place_taken_from_a_record": {' in model.asked[1]
+    assert out.document is None and out.changes["operations"] == []
+    assert "lost its place" in out.changes["findings"][0]["reason"]

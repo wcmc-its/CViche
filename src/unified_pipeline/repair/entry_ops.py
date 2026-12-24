@@ -244,6 +244,10 @@ def _sync_last_record(fields: dict[str, Any], path: str) -> None:
         fields.pop(STAGE4_RECORDS_KEY)
 
 
+#: The fields that say where an institution is; stage 5b looks them up.
+_LOOKED_UP_PLACE = ("city", "state", "country", "country_code", "location")
+
+
 def _set_field(work: WorkingCopy, op: Op) -> None:
     entry, path = work.entry(op["entry"]), op["field"]
     in_fields = isinstance(path, str) and path.startswith("extracted_fields.")
@@ -253,6 +257,10 @@ def _set_field(work: WorkingCopy, op: Op) -> None:
     _set_path(work.entries, entry, path, op["value"], bool(op.get("create")) or in_fields and printed)
     if path == "extracted_fields.institution":
         entry.pop("institution_enrichment", None)
+    elif name in _LOOKED_UP_PLACE and not op["value"] and entry.get("institution_enrichment"):
+        # Stage 5b's lookup prints where the record's own field is blank.
+        gone = _LOOKED_UP_PLACE if name == "location" else (name,)
+        entry["institution_enrichment"] = {k: v for k, v in entry["institution_enrichment"].items() if k not in gone}
     if in_fields:
         _sync_last_record(entry["extracted_fields"], path)
     if name.endswith(("institution", "organization", "location", STAGE4_RECORDS_KEY)):
