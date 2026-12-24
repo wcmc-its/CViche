@@ -132,6 +132,19 @@ def test_flag_on_under_cap_transitions_and_launches(db, monkeypatch):
 
 # --- flag ON + at cap: NOT retried ------------------------------------------
 
+def test_a_run_interrupted_after_its_last_step_resumes_at_that_step(db):
+    """The document's check and repair come after the last step: a pod lost
+    there must not cost a recompute of the whole CV."""
+    run = _seed_stale_running_run(
+        db, run_id="ON0009", attempt_count=1, failed_at=6, last_error_type="api_error")
+    for step in db.query(Step).filter(Step.run_id == run.id):
+        step.status = "complete"
+    db.commit()
+
+    assert run_service._resume_info_for_run(run, db)[1] == max(
+        step.step_number for step in db.query(Step).filter(Step.run_id == run.id))
+
+
 def test_flag_on_at_cap_is_failed_not_retried(db, monkeypatch):
     """Flag on but attempt_count already at the cap: the budget is exhausted,
     so the run is marked failed and the resume launch is NEVER called."""
@@ -166,6 +179,15 @@ def _patch_launch(monkeypatch, calls):
         run_service, "_launch_resume",
         lambda run_id, file_path, start_step_number: calls.append(run_id) or True,
     )
+
+
+def test_a_run_lost_while_its_document_was_checked_can_be_retried_by_hand(db):
+    """Every step was complete; only a step in error can be retried."""
+    run = _seed_stale_running_run(db, run_id="RCHECK", failed_at=len(STEP_REGISTRY) + 1)
+    run_service.reconcile_stale_runs(db)
+    db.refresh(run)
+    steps = db.query(Step).filter(Step.run_id == run.id).order_by(Step.step_number).all()
+    assert run.status == "failed" and [s.status for s in steps][-2:] == ["complete", "error"]
 
 
 def test_resumed_run_is_not_stale_on_the_next_sweep(db, monkeypatch):

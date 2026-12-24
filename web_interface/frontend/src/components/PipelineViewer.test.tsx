@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import PipelineViewer from './PipelineViewer'
 import { REVIEW_COPY_NOTE } from './OutputFiles'
 import { getInputFileUrl } from '../api/runs'
+import { CHECKING_DOCUMENT_NOTE } from '../utils'
 import type { ApiError } from '../api/client'
 import type { RunStatus } from '../types'
 
@@ -77,6 +78,27 @@ describe('PipelineViewer image tags (#1239)', () => {
       expect(screen.queryAllByText('Image dev-235.1.f5e15871')).toHaveLength(count)
     },
   )
+})
+
+describe('PipelineViewer while the finished document is being checked', () => {
+  const step = (status: string) => ({
+    step_number: 1, step_name: 'Word document', stage_id: '6', status,
+    output_files: JSON.stringify(['/o/DEMO01_wcm.docx']),
+  } as RunStatus['steps'][number])
+
+  it('says so, and offers no download of the document that may still be corrected', () => {
+    view.runStatus = { ...RUN_STATUS, steps: [step('complete')] }
+    render(<PipelineViewer runId={RUN_ID} onBack={() => {}} />)
+    expect(screen.getByText(CHECKING_DOCUMENT_NOTE)).toBeTruthy()
+    expect(document.querySelector('a[href$="DEMO01_wcm.docx"]')).toBeNull()
+  })
+
+  it.each([['a step still runs', 'running', 'running'], ['the run is complete', 'complete', 'complete'],
+    ['the run was cancelled', 'cancelled', 'complete']] as const)('says nothing once %s', (_when, run, last) => {
+    view.runStatus = { ...RUN_STATUS, status: run, steps: [step(last)] }
+    render(<PipelineViewer runId={RUN_ID} onBack={() => {}} />)
+    expect(screen.queryByText(CHECKING_DOCUMENT_NOTE)).toBeNull()
+  })
 })
 
 describe('PipelineViewer on a finished run (#1589)', () => {

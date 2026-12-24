@@ -1,0 +1,83 @@
+"""What a corrected render lost or moved (`repair/render_checks.py`)."""
+from unified_pipeline.repair.entry_ops import WorkingCopy
+from unified_pipeline.repair.render_checks import (
+    lost_facts,
+    lost_lines,
+    misplaced,
+    not_printed,
+)
+
+NO_LABELS = frozenset()
+SUMMARY_CUT = [{"op": "cut_summary", "text": "I lead a big team."}]
+
+
+def _cv(*entries, summary=""):
+    return WorkingCopy({"entries": [{"element_idx_start": idx, "taxonomy_code": "H", "text": text,
+                                     "extracted_fields": fields} for idx, text, fields in entries]}, summary)
+
+
+def test_a_line_is_lost_unless_a_correction_took_it_out():
+    before = "I study heart valves. I lead a big team."
+    assert not lost_lines(before, "I study heart valves.", _cv(), SUMMARY_CUT, NO_LABELS)
+    assert lost_lines(before, "Nothing", _cv(), SUMMARY_CUT, NO_LABELS)
+
+
+TALK = _cv((1, "Talk alpha beta gamma, 3 May 2019. Audience: surgery faculty",
+            {"award_name": "Talk alpha beta", "date": "2019"}))
+PRINTED = "2019 - Talk alpha beta gamma, 3 May (surgery faculty)"
+RECODED = [{"op": "set_code", "entry": 1}]
+
+
+def _lost(before, after, cv=TALK, ops=RECODED):
+    return lost_facts(before, after, cv, cv, ops, NO_LABELS)
+
+
+def test_a_record_that_prints_less_than_its_source_is_reported():
+    assert _lost(PRINTED, "Talk alpha beta gamma")["1"].serious
+    assert _lost(PRINTED, f"~~{PRINTED}~~")["1"].serious  # struck through is not printed
+    assert not _lost(PRINTED, PRINTED + " moved")
+
+
+def test_another_records_year_does_not_stand_in_for_a_lost_one():
+    two = _cv((1, "Talk alpha beta 2019", {"award_name": "Talk alpha beta", "date": "2019"}),
+              (2, "Talk delta epsilon 2019", {"award_name": "Talk delta epsilon", "date": "2019"}))
+    assert _lost("2019 - Talk alpha beta", "Talk alpha beta\n2019 - Talk delta epsilon", two)["1"].serious
+
+
+HEADINGS = frozenset({"honorsandawards", "teachingawards", "HONORS AND AWARDS", "TEACHING AWARDS"})
+
+
+def _prize(name, body=None):
+    return _cv((1, "1995 Rose Prize, Milan, Italy", {"award_name": name, "granting_body": body, "date": "1995"}))
+
+
+def _set(field, value):
+    return [{"op": "set_field", "entry": 1, "field": f"extracted_fields.{field}", "value": value}]
+
+
+def test_a_value_that_spills_into_another_column_is_astray():
+    before = "## HONORS AND AWARDS\n| Rose Prize |  | 1995 |"
+    name = "Rose Prize, Milan, Italy"
+    astray = misplaced(before, "## HONORS AND AWARDS\n| Rose Prize, Milan | Italy | 1995 |", _prize("Rose Prize"),
+                       _prize(name), _set("award_name", name), HEADINGS)
+    assert "column" in astray["1"]
+    assert not misplaced(before, "## HONORS AND AWARDS\n| Rose Prize | Italy | 1995 |", _prize("Rose Prize"),
+                         _prize("Rose Prize", "Italy"), _set("granting_body", "Italy"), HEADINGS)
+
+
+def test_a_corrected_value_that_does_not_print_is_reported():
+    assert not_printed("Rose Prize 1995", _set("granting_body", "Milan"))
+    assert not not_printed("Rose Prize 1995 Milan", _set("granting_body", "Milan"))
+
+
+def test_a_list_item_that_only_got_another_number_is_not_lost():
+    before, after = "4. About twenty hours\n5. Eight hours weekly", "4. Eight hours weekly"
+    assert lost_lines(before, after, WorkingCopy({"entries": []}), [], ()) == ["About twenty hours"]
+
+
+def test_only_a_deletion_explains_the_loss_of_the_entry_it_names():
+    entries = [{"element_idx_start": 1, "text": "Red prize 2001"}, {"element_idx_start": 2, "text": "Blue prize 2002"}]
+    op = {"op": "set_field", "entry": 1, "field": "text", "value": "x", "duplicate_of": 2}
+    lost = lost_lines("Blue prize 2002", "", WorkingCopy({"entries": entries}), [op], ())
+    assert lost == ["Blue prize 2002"]
+    assert lost_lines("Blue prize 2002", "", WorkingCopy({"entries": entries}), [{**op, "op": "delete_entry"}], ()) == []

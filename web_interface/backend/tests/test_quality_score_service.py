@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from app.services import quality_score_service as svc
+from app.services.artifact_service import REVIEW_DOCX_SUFFIX, UNREPAIRED_DOCX_SUFFIX
 
 
 class _Storage:
@@ -44,12 +45,13 @@ def test_stage_error_record_reaches_the_scorer(monkeypatch):
     assert seen["names"] == ["R1_fields.json", "R1_stage_errors.json"]
 
 
-def test_the_review_copy_never_reaches_the_scorer(monkeypatch):
+@pytest.mark.parametrize("suffix", [REVIEW_DOCX_SUFFIX, UNREPAIRED_DOCX_SUFFIX])
+def test_only_the_finished_document_reaches_the_scorer(monkeypatch, suffix):
     """#1388: a second .docx makes the scorer's docx lookup ambiguous, which
     skips every dimension that reads the document."""
     storage = _Storage({
         "outputs/R1_wcm.docx": b"d",
-        f"outputs/R1{svc.REVIEW_DOCX_SUFFIX}": b"r",
+        f"outputs/R1{suffix}": b"r",
     })
     seen = {}
 
@@ -186,13 +188,11 @@ def test_the_doctor_report_reaches_the_scorer_and_the_original_upload_does_not(m
     assert _scored_dir_listing(monkeypatch, storage) == ["R1_doctor.json", "R1_fields.json"]
 
 
-def test_the_review_copy_suffix_matches_the_scorers():
-    """The scorer skips the review copy by this suffix (#1595); the pipeline
-    package cannot be imported where artifact_service defines it, so the two
-    definitions are pinned equal here."""
-    from unified_pipeline.quality_score import REVIEW_DOCX_SUFFIX
-
-    assert svc.REVIEW_DOCX_SUFFIX == REVIEW_DOCX_SUFFIX
+def test_the_unscored_suffixes_match_artifact_services():
+    """The scorer skips the documents beside the finished one by these suffixes
+    (#1595); the pipeline package cannot be imported where artifact_service
+    defines them, so the two definitions are pinned equal here."""
+    assert svc.UNSCORED_DOCX_SUFFIXES == (REVIEW_DOCX_SUFFIX, UNREPAIRED_DOCX_SUFFIX)
 
 
 # --- parsed snapshot and the runs.quality_* columns --------------------------

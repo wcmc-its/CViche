@@ -22,7 +22,6 @@ from sqlalchemy.orm import Session
 
 from app.config_loader import current_image_tag
 from app.models import Run
-from app.services.artifact_service import REVIEW_DOCX_SUFFIX
 from app.storage import get_storage
 
 logger = logging.getLogger(__name__)
@@ -35,7 +34,10 @@ if _SRC.is_dir() and str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
 from unified_pipeline.log_redaction import redacted_error_label
-from unified_pipeline.quality_score import DOCTOR_REPORT_SUFFIX  # noqa: E402
+from unified_pipeline.quality_score import (  # noqa: E402
+    DOCTOR_REPORT_SUFFIX,
+    UNSCORED_DOCX_SUFFIXES,
+)
 from unified_pipeline.stage_errors import STAGE_ERRORS_SUFFIX  # noqa: E402
 
 # The run doctor report's file suffix (orchestrator._doctor_report). The score
@@ -146,10 +148,11 @@ def compute_and_cache_score(run_id: str, doctor_outcome: str | None = None) -> d
 
         storage = get_storage()
         keys = storage.list_files(run_id, "outputs/")
-        # The annotated copy (#1388) is a second .docx; the scorer would call the
-        # pair ambiguous and skip every docx-reading dimension.
+        # The annotated copy (#1388) and the document before its repair are more
+        # .docx files; the scorer would call them ambiguous and skip every
+        # docx-reading dimension.
         wanted = [k for k in keys
-                  if k.endswith(_NEEDED_SUFFIXES) and not k.endswith(REVIEW_DOCX_SUFFIX)]
+                  if k.endswith(_NEEDED_SUFFIXES) and not k.endswith(UNSCORED_DOCX_SUFFIXES)]
         if not wanted:
             logger.info("No scorable outputs in storage for run %s", run_id)
             return None

@@ -8,7 +8,7 @@ answer different questions.
 | Output | findings + `worst_severity` (ERROR/WARN/INFO) | integer 0-100 + band |
 | Input | stage 1a/2/3b/4/5/6 JSON + source docx + output docx | the doctor's report + `*_entries/_classified/_fields.json` + output docx |
 | Number? | **no number at all** | yes |
-| Where it runs | orchestrator post-run, `stage_7_doctor/<uid>_doctor.json` | `quality_score_service`, cached at `runs/{id}/quality_score.json` |
+| Where it runs | orchestrator, after stage 6 and before the run is complete, `stage_7_doctor/<uid>_doctor.json` | `quality_score_service`, cached at `runs/{id}/quality_score.json` |
 
 The doctor does not compute a 0-100 score, but since #1595 the score is built
 from the doctor's report: its WARN and ERROR findings, weighted by each lint's
@@ -43,7 +43,7 @@ What the doctor is not:
 
 - **It is deterministic.** No LLM calls and no network. A sampled LLM audit that estimates the doctor's miss rate is a separate tool (#1592).
 - **It never fails a run.** A doctor problem is logged and the run stands (see "Running them"). Goal 3 asks only that a run without a doctor report be marked "not checked".
-- **It is not the fix.** When a lint is near 100% precise and fires on a large share of runs, the bug belongs upstream. `role_consistency` `owner_pi_role_empty` is an example (#1403). Fix the pipeline, then retire the lint from the user view (#1586, #1589).
+- **It is not the fix.** In a web run the automatic repair (`src/unified_pipeline/repair/`) corrects what the model review found, before anyone sees the CV. The stored report describes the corrected CV: the lints as rerun on it, and the review findings still open. When a lint is near 100% precise and fires on a large share of runs, the bug belongs upstream. `role_consistency` `owner_pi_role_empty` is an example (#1403). Fix the pipeline, then retire the lint from the user view (#1586, #1589).
 
 ## Part 1: the doctor's verdict
 

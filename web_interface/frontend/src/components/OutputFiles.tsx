@@ -57,14 +57,16 @@ export function DocxDownloadCard({ runId, filename, reviewFilename = null }: { r
   )
 }
 
-// Stage JSON files are internal pipeline artifacts -- admin and staff only (the
+// Stage JSON files and the unrepaired document are internal -- admin and staff only (the
 // backend enforces this too). Hide them entirely from everyone else; the final
 // .docx, its review copy (#1591) and other outputs stay visible to the run owner.
 const isJsonName = (f: string) => (f.split('/').pop() || f).endsWith('.json')
 /** artifact_service.REVIEW_DOCX_SUFFIX */
 export const isReviewDocx = (f: string) => f.endsWith('_wcm_review.docx')
-/** The finished document, never its review copy. */
-export const isFinalDocx = (f: string) => f.endsWith('.docx') && !isReviewDocx(f)
+/** artifact_service.UNREPAIRED_DOCX_SUFFIX: the document before its automatic repair, for staff */
+const isUnrepairedDocx = (f: string) => f.endsWith('_unrepaired.docx')
+/** The finished document, never its review copy or the one it replaced. */
+export const isFinalDocx = (f: string) => f.endsWith('.docx') && !isReviewDocx(f) && !isUnrepairedDocx(f)
 
 const baseName = (f: string) => f.split('/').pop() || f
 
@@ -89,7 +91,7 @@ export function visibleOutputFiles(step: Pick<OutputFilesProps['step'], 'output_
   } catch {
     files = []
   }
-  return files.filter(f => canSeeStageJson || !isJsonName(f))
+  return files.filter(f => canSeeStageJson || !(isJsonName(f) || isUnrepairedDocx(f)))
 }
 
 export default function OutputFiles({ runId, step, onOpenJson, showFinalOutput = true }: OutputFilesProps) {

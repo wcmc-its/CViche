@@ -2,7 +2,7 @@ import { useState, useEffect, useRef, useCallback } from 'react'
 import { MapPin, XCircle, AlertCircle, LifeBuoy } from 'lucide-react'
 import { getRunDataJson, cancelRun, restartRun, retryStep, startRun } from '../api/runs'
 import { runRoutes } from '../api/routes'
-import { SUPPORT_EMAIL, formatCost, formatScannedPages, runningStepCost } from '../utils'
+import { CHECKING_DOCUMENT_NOTE, SUPPORT_EMAIL, formatCost, formatScannedPages, isCheckingDocument, runningStepCost } from '../utils'
 import { usePipelineRun } from '../hooks/usePipelineRun'
 
 import PipelineHeader from './PipelineHeader'
@@ -275,6 +275,7 @@ export default function PipelineViewer({ runId, onBack, onNavigateToRun }: Pipel
 }
 
   const isComplete = runStatus.status === 'complete'
+  const isChecking = isCheckingDocument(runStatus)
   // Run write controls (start/cancel/restart/retry, feedback) only for the
   // owner or an admin: staff read any run, and the API 403s their writes.
   const canAct = canActOnRun(user, runStatus.run_by?.id)
@@ -447,6 +448,9 @@ export default function PipelineViewer({ runId, onBack, onNavigateToRun }: Pipel
           <p role="status" aria-live="polite" className="sr-only">
             {isComplete ? 'Your CV is ready to download.' : ''}
           </p>
+          <p role="status" aria-live="polite" className="m-0 text-sm text-gray-700 empty:hidden">
+            {isChecking ? CHECKING_DOCUMENT_NOTE : ''}
+          </p>
           {isComplete && finalDocs && <DocxDownloadCard runId={runId} filename={finalDocs.docx} reviewFilename={finalDocs.review} />}
           {/* Owner, admin and staff alike: staff may send a corrected copy of any run. */}
           {isComplete && finalDocs && <CorrectedUpload runId={runId} />}
@@ -539,7 +543,7 @@ export default function PipelineViewer({ runId, onBack, onNavigateToRun }: Pipel
                           </div>
                         </section>
                       )}
-                      <OutputFiles runId={runId} step={currentStepData} onOpenJson={openJsonViewer} showFinalOutput={!isComplete} />
+                      <OutputFiles runId={runId} step={currentStepData} onOpenJson={openJsonViewer} showFinalOutput={!isComplete && !isChecking} />
                     </div>
                   )}
                   {activeTab === 'logs' && <div id="log-panel"><LogViewer logs={logs[currentStep] || []} logsEndRef={logsEndRef} /></div>}

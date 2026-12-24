@@ -6,16 +6,18 @@ Stages: 1a, 1b, 2, 3a, 3b, 4, 4.5, 5, 5b, 5c, 5d, 6
 """
 import asyncio
 import contextvars
+import functools
 import io
 import json
 import logging
 import os
 import re
 import shutil
+import tempfile
 import threading
 import time
 import traceback
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -35,6 +37,20 @@ sys.path.insert(0, str(PARENT_DIR / 'src'))
 from app.config_loader import current_image_tag, get_config
 from app.models import Log, Run, RunState, Step
 from app.pipeline.event_emitter import event_emitter
+from app.pipeline.run_queue import RUN_TIMEOUT_S
+from app.pipeline.run_repair import (
+    AUTO_REPAIR_KEY,
+    REPAIR_APPLIED,
+    REPAIR_FAILED,
+    REPAIR_UNCHANGED,
+    FirstRender,
+    install,
+    no_changes,
+    repair_record,
+    repair_run,
+    repaired_report,
+    write_changes,
+)
 from app.pipeline.step_registry import STEP_REGISTRY, get_step_by_stage_id
 from app.services.cv_owner_service import CV_OWNER_STAGE_ID, read_cv_owner_name
 from app.services.review_comments import REVIEW_DOCX_ERRORS, comment_map_path, write_review_docx
@@ -70,6 +86,7 @@ from unified_pipeline.repair.protected_data import (
     repair_flag_on,
     repairs_report_path,
 )
+from unified_pipeline.run_doctor import ReviewCaller
 from unified_pipeline.segmentation.chunked_chat_hierarchy_extractor import (
     get_cv_hierarchy_chunked,
 )
@@ -88,7 +105,11 @@ from unified_pipeline.stage_5_pubmed_enrichment import run_stage5
 from unified_pipeline.stage_5b_institution_enrichment import run_stage5b
 from unified_pipeline.stage_5c_teaching_formatter import run_stage_5c
 from unified_pipeline.stage_5d_citation_formatter import run_stage_5d
-from unified_pipeline.stage_6_word_template import run_stage6
+from unified_pipeline.stage_6_word_template import (
+    TEMPLATE_PATH,
+    RenderAnswers,
+    run_stage6,
+)
 from unified_pipeline.stage_errors import (
     StageError,
     record_stage_outcome,
@@ -290,6 +311,18 @@ class CancelledException(Exception):
 # in-flight LLM call's log/progress round trip; a thread still alive after this
 # is logged loudly, and every later callback it makes still raises.
 STAGE_WORKER_EXIT_GRACE_SECONDS = 30
+
+
+# Limits for what follows the last stage, before the run is complete. A review
+# takes one to three minutes and a repair one to six; one past its limit is
+# given up and the run completes with the document stage 6 built.
+REVIEW_TIMEOUT_S = 600
+REPAIR_TIMEOUT_S = 900
+# The free checks alone: file reads, seconds even on the largest CV.
+FREE_DOCTOR_TIMEOUT_S = 300
+# Kept free of paid work at the end of RUN_TIMEOUT_S, at which the worker fails
+# the run: time for the free checks, the uploads and the "complete" commit.
+RUN_END_RESERVE_S = 600
 
 
 class StageAbandoned(BaseException):
@@ -630,6 +663,13 @@ class PipelineOrchestrator:
         # Stop flag + live-thread count for the stage being executed (#590);
         # replaced at the start of every execute_step.
         self._stage_guard = _StageGuard()
+
+        # When this execute() must have finished checking and correcting the
+        # document (`_now()` clock); None until it starts.
+        self._finish_by: float | None = None
+
+        # How stage 6 built the document, for the repair to build it again.
+        self._first_render: FirstRender | None = None
 
         # Set by _copy_to_pipeline_input when the upload is a PDF (#806).
         self.pdf_conversion: ConversionResult | None = None
@@ -1042,6 +1082,7 @@ class PipelineOrchestrator:
 
             await event_emitter.emit_run_start(self.run_id)
             start_time = _now()
+            self._finish_by = start_time + RUN_TIMEOUT_S - RUN_END_RESERVE_S
 
             # Notify Teams that a fresh run started processing (issue #154).
             # Only on a true start, not a per-step retry/resume (which passes a
@@ -1071,11 +1112,17 @@ class PipelineOrchestrator:
                 self.check_cancelled()
                 await self.execute_step(step_def.number, step_def.stage_id, cv_path)
 
-            # Final cancellation check after the last stage. A cancel signalled
-            # while the final stage was running (the intra-stage checks may have
-            # already passed) must not be lost: re-checking here routes it into
-            # the CancelledException handler instead of falling through to the
-            # "complete" commit below.
+            # Check the finished document against the source CV and correct what
+            # the check finds, before anyone reads it. Gated by CVICHE_RUN_DOCTOR
+            # and best-effort: whatever goes wrong here, the run completes with
+            # the document stage 6 built.
+            self.check_cancelled()
+            doctor, doctor_outcome = await self._run_doctor_best_effort()
+
+            # Final cancellation check. A cancel signalled during the last stage
+            # or the check above must not be lost: re-checking here routes it
+            # into the CancelledException handler instead of falling through to
+            # the "complete" commit below.
             self.check_cancelled()
 
             # "cancelled" is terminal. The cancel endpoint sets run.status on a
@@ -1099,12 +1146,6 @@ class PipelineOrchestrator:
             self.db.commit()
 
             await event_emitter.emit_run_complete(self.run_id, run.total_cost, run.total_tokens, duration)
-
-            # Post-run artifact doctor: cross-stage lints over the stage
-            # outputs just written (pure local file reads, no LLM). Gated by
-            # CVICHE_RUN_DOCTOR and best-effort: the run is already committed
-            # complete above, so a doctor problem can never fail the run.
-            doctor, doctor_outcome = await self._run_doctor_best_effort()
 
             # Compute & cache the advisory quality score for the admin view.
             # Best-effort, run off the event loop; never affects run status.
@@ -1285,13 +1326,16 @@ class PipelineOrchestrator:
         await asyncio.get_running_loop().run_in_executor(None, notify_if_batch_complete, run.batch_id)
 
     async def _run_doctor_best_effort(self) -> tuple[dict | None, str]:
-        """Run the doctor without letting it fail the run; returns its report
-        (None when it did not produce one) and its outcome for the score:
-        DOCTOR_RAN, DOCTOR_SKIPPED (CVICHE_RUN_DOCTOR=0) or DOCTOR_FAILED."""
+        """Run the doctor and the repair without letting them fail the run;
+        returns the report (None when there is none) and its outcome for the
+        score: DOCTOR_RAN, DOCTOR_SKIPPED (CVICHE_RUN_DOCTOR=0) or DOCTOR_FAILED.
+        Only a cancel gets out."""
         from app.services.quality_score_service import DOCTOR_FAILED, DOCTOR_RAN, DOCTOR_SKIPPED
 
         try:
             doctor = await self._run_doctor()
+        except CancelledException:
+            raise
         except Exception as e:
             logger.warning("Run doctor failed for run %s: %s", self.run_id, redacted_error_label(e))
             logger.debug("Run doctor failed for run %s: %s", self.run_id, e)
@@ -1305,19 +1349,55 @@ class PipelineOrchestrator:
             return None, DOCTOR_FAILED
         return doctor, (DOCTOR_SKIPPED if doctor is None else DOCTOR_RAN)
 
-    async def _run_doctor(self):
-        """Run cross-stage lints over this run's artifacts and publish the report.
+    def _capped(self, limit_s: float) -> float:
+        """``limit_s``, or what is left until ``_finish_by`` when that is less."""
+        return limit_s if self._finish_by is None else min(limit_s, self._finish_by - _now())
+
+    async def _within[T](self, limit_s: float, func: Callable[[Callable[[], None]], T]) -> T:
+        """``func(check)`` on a worker thread in this run's context, for at most
+        ``limit_s`` seconds. ``check`` raises once the run is cancelled or the
+        time is up. TimeoutError then, after the thread had
+        STAGE_WORKER_EXIT_GRACE_SECONDS to stop."""
+        # A transaction left open for these minutes would read the run's row as
+        # it was, and MariaDB refuses an update made from that.
+        self.db.commit()
+        guard = _StageGuard()
+
+        def check() -> None:
+            guard.raise_if_stopped()
+            self.check_cancelled()
+
+        def work() -> T:
+            try:
+                return func(check)
+            finally:
+                guard.exit()
+
+        if limit_s <= 0:
+            raise TimeoutError("no time left in this run")
+        guard.enter()
+        try:
+            return await asyncio.wait_for(asyncio.to_thread(work), limit_s)
+        except TimeoutError:
+            guard.stop.set()
+            await asyncio.to_thread(guard.wait_idle, STAGE_WORKER_EXIT_GRACE_SECONDS)
+            raise
+
+    async def _run_doctor(self) -> dict | None:
+        """Run cross-stage lints over this run's artifacts, correct the
+        document from what the model review found, and publish the report.
 
         Gated by CVICHE_RUN_DOCTOR (unset or "1" = on, "0" = off). The lints
         are local file reads, run off the event loop, except the model review
         (lint 14bi), which calls Bedrock: on unless CVICHE_DOCTOR_MODEL_REVIEW
         is "0", and its cost is added to the run's. The run's context goes
-        with it onto the executor thread, so those calls' prompt logs stay in
-        the run's own directory. The report lands in the pipeline outputs dir at
-        stage_7_doctor/<uid>_doctor.json -- a location the stage-JSON viewer
-        already serves -- then is attached to the final step's output_files so
-        the UI lists it, and mirrored to durable storage for the S3 fallback.
-        Returns the report dict, or None when disabled.
+        with it onto the worker thread, so those calls' prompt logs stay in
+        the run's own directory. The report, on the document as corrected,
+        lands in the pipeline outputs dir at stage_7_doctor/<uid>_doctor.json
+        -- a location the stage-JSON viewer already serves -- then is attached
+        to the final step's output_files so the UI lists it, and mirrored to
+        durable storage for the S3 fallback. Returns the report dict, or None
+        when disabled.
         """
         enabled, _ = get_config("doctor", "CVICHE_RUN_DOCTOR", default="1")
         if str(enabled).strip() == "0":
@@ -1325,30 +1405,39 @@ class PipelineOrchestrator:
 
         loop = asyncio.get_running_loop()
         started = utc_now()
-        payload, out_path = await loop.run_in_executor(
-            None, contextvars.copy_context().run, self._doctor_report)
-        new_files = [str(out_path)]
-        review_path = await loop.run_in_executor(None, self._review_docx, payload)
-        if review_path is not None:
-            new_files += [str(review_path), str(comment_map_path(review_path))]
-
-        # Attach the report to the last step's output_files here, on the
-        # orchestrator's thread (like _submitter_label: the session must not
-        # be touched from an executor thread).
+        # Read here, on the orchestrator's thread (like _submitter_label: the
+        # session must not be touched from an executor thread).
         step = (
             self.db.query(Step)
             .filter(Step.run_id == self.run_id)
             .order_by(Step.step_number.desc())
             .first()
         )
+        finished = self._get_output_paths()['6']
+        new_files: list[str] = []
+        if self._first_render is not None:
+            new_files.append(str(await asyncio.to_thread(write_changes, finished, no_changes(self.document_uid))))
+        step_number = step.step_number if step is not None else None
+        reviewed = LlmUsage()
+        try:
+            payload = await self._review_document(reviewed)
+        finally:
+            await self._track_spent(step_number, reviewed)
+        self.check_cancelled()
+        payload, repaired_files = await self._repair_best_effort(payload, step_number)
+
+        out_path = await loop.run_in_executor(None, self._write_doctor_report, payload)
+        new_files = list(dict.fromkeys([*new_files, *repaired_files, str(out_path)]))
+        review_path = await loop.run_in_executor(None, self._review_docx, payload)
+        if review_path is not None:
+            new_files += [str(review_path), str(comment_map_path(review_path))]
+
         if step is not None:
             files = json.loads(step.output_files) if step.output_files else []
             added = [f for f in new_files if f not in files]
             if added:
                 step.output_files = json.dumps(files + added)
                 self.db.commit()
-            review = payload.get("model_review") or {}
-            await self._track_llm_cost(step.step_number, review.get("cost", 0.0), review)
             # The review's prompt logs come after the last step's sync (#2180).
             await asyncio.to_thread(self._sync_prompt_logs_to_storage, started, step.step_number)
 
@@ -1356,6 +1445,78 @@ class PipelineOrchestrator:
             None, self._persist_outputs_to_storage, new_files
         )
         return payload
+
+    async def _track_spent(self, step_number: int | None, usage: LlmUsage) -> None:
+        """Add what a review or a repair paid for to the run, also when it was
+        given up. Best-effort: the document and its report matter more."""
+        if step_number is None:
+            return
+        try:
+            await self._track_llm_cost(step_number, usage.cost, usage.token_totals())
+        except Exception as e:
+            logger.warning("Cost of checking run %s's document not recorded: %s", self.run_id, redacted_error_label(e))
+            logger.debug("Cost of checking run %s's document not recorded", self.run_id, exc_info=True)
+            self.db.rollback()
+
+    async def _review_document(self, usage: LlmUsage) -> dict:
+        """The doctor's report on the document stage 6 built. A model review
+        that outlasts its limit is given up, and the free checks run alone."""
+        review_on, _ = get_config("doctor", "CVICHE_DOCTOR_MODEL_REVIEW", default="1")
+        if str(review_on).strip() != "0":
+            try:
+                return await self._within(
+                    self._capped(REVIEW_TIMEOUT_S), lambda check: self._doctor_report(ReviewCaller(usage, check)))
+            except TimeoutError:
+                logger.warning("Model review of run %s outlasted its limit; free checks only", self.run_id)
+        return await self._within(FREE_DOCTOR_TIMEOUT_S, lambda _: self._doctor_report())
+
+    async def _repair_best_effort(self, report: dict, step_number: int | None) -> tuple[dict, list[str]]:
+        """Correct the document from ``report``'s model review: the report on
+        the document that stands afterwards, and the files written. On any
+        failure but a cancel, ``report`` and no files: the document is still
+        the one stage 6 built."""
+        if self._first_render is None or not report.get("model_review"):
+            return report, []
+        usage = LlmUsage()
+        files: list[str] = []
+        try:
+            report, files = await self._repair(self._first_render, report, usage)
+        except CancelledException:
+            raise
+        except Exception as e:
+            logger.warning("Automatic repair failed for run %s; its document stays as stage 6 built it: %s",
+                           self.run_id, redacted_error_label(e))
+            logger.debug("Automatic repair failed for run %s", self.run_id, exc_info=True)
+            report = {**report, AUTO_REPAIR_KEY: repair_record(REPAIR_FAILED, usage)}
+        finally:
+            # Also when it failed or was cancelled: the calls it made are paid.
+            await self._track_spent(step_number, usage)
+        return report, files
+
+    async def _repair(self, first: FirstRender, report: dict, usage: LlmUsage) -> tuple[dict, list[str]]:
+        """Repair the document, put the corrected one in its place and check it."""
+        paths = self._get_output_paths()
+        # Inside the outputs dir, so `install` can move files instead of copying.
+        with tempfile.TemporaryDirectory(prefix=".repair_", dir=self.pipeline_output_dir,
+                                         ignore_cleanup_errors=True) as work:
+            outcome = await self._within(self._capped(REPAIR_TIMEOUT_S), lambda check: repair_run(
+                first, paths, self.document_uid, self._pipeline_input_path(), report, usage, Path(work), check))
+            if outcome is None or outcome.document is None:
+                if outcome is not None:
+                    await asyncio.to_thread(write_changes, paths['6'], outcome.changes)
+                return {**report, AUTO_REPAIR_KEY: repair_record(REPAIR_UNCHANGED, usage, outcome)}, []
+            self.check_cancelled()
+            files = await asyncio.to_thread(install, outcome.document, paths['6'], outcome.changes)
+        try:
+            rerun = await self._within(FREE_DOCTOR_TIMEOUT_S, lambda _: self._doctor_report())
+        except Exception as e:
+            # The corrected document stands; its report keeps the first free checks.
+            logger.warning("Free checks of run %s's corrected document failed: %s",
+                           self.run_id, redacted_error_label(e))
+            logger.debug("Free checks of run %s's corrected document failed", self.run_id, exc_info=True)
+            rerun = report
+        return ({**repaired_report(report, rerun, outcome.fixed),
+                 AUTO_REPAIR_KEY: repair_record(REPAIR_APPLIED, usage, outcome)}, [str(path) for path in files])
 
     def _review_docx(self, payload: dict) -> Path | None:
         """Write the finished document with the doctor's findings as Word
@@ -1382,19 +1543,23 @@ class PipelineOrchestrator:
             return None
         return written[0] if written else None
 
-    def _doctor_report(self):
-        """Run the doctor lints and write the JSON report; returns (payload, path)."""
+    def _doctor_report(self, review: ReviewCaller | None = None) -> dict:
+        """The doctor's report on this run's artifacts as they stand; with the
+        paid model review when ``review`` is given."""
         from unified_pipeline.run_doctor import run_doctor
 
         source = self._pipeline_input_path()
-        review_on, _ = get_config("doctor", "CVICHE_DOCTOR_MODEL_REVIEW", default="1")
-        payload = run_doctor(
+        return run_doctor(
             self.pipeline_output_dir,
             self.document_uid,
             source=source if source.exists() else None,
             prompt_log_dir=PROMPT_LOGS_DIR / self.run_id,
-            model_review=str(review_on).strip() != "0",
+            model_review=review is not None,
+            review_caller=review,
         )
+
+    def _write_doctor_report(self, payload: dict) -> Path:
+        """Write the report where the stage-JSON viewer serves it from."""
         out_path = (
             self.pipeline_output_dir / 'stage_7_doctor'
             / f'{self.document_uid}_doctor.json'
@@ -1402,7 +1567,7 @@ class PipelineOrchestrator:
         payload[DOCTOR_IMAGE_TAG_KEY] = current_image_tag()
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(json.dumps(payload, indent=2))
-        return payload, out_path
+        return out_path
 
     async def execute_step(self, step_number: int, stage_id: str, cv_path: str):
         """Execute a single stage."""
@@ -1995,12 +2160,8 @@ class PipelineOrchestrator:
                 emit_track_changes, emit_comments, strip_template_instructions = self._render_options()
 
                 stage6_usage = LlmUsage()
-                stage6_output_path = await self._run_with_stdout_capture(
+                render = functools.partial(
                     run_stage6,
-                    step_number,
-                    input_path=input_path,
-                    verbose=True,
-                    llm_usage=stage6_usage,
                     emit_track_changes=emit_track_changes,
                     emit_comments=emit_comments,
                     strip_template_instructions=strip_template_instructions,
@@ -2008,8 +2169,12 @@ class PipelineOrchestrator:
                     # SAMPLE_CV_DIR auto-discovery that happened to find
                     # _copy_to_pipeline_input's copy by uid and CWD.
                     original_doc_path=cv_path,
+                    answers=RenderAnswers(),
                     **self._stage6_switches(),
                 )
+                stage6_output_path = await self._run_with_stdout_capture(
+                    render, step_number, input_path=input_path, verbose=True, llm_usage=stage6_usage)
+                self._first_render = FirstRender(render, Path(input_path), TEMPLATE_PATH)
 
                 self.stage_outputs['6'] = stage6_output_path
                 output_files.append(stage6_output_path)

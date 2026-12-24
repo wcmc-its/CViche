@@ -82,14 +82,20 @@ def validate_run_id(run_id: str) -> None:
 #: so nothing that looks for the clean document by suffix picks it up.
 REVIEW_DOCX_SUFFIX = "_wcm_review.docx"
 
+#: The document as stage 6 first built it, kept when the automatic repair
+#: replaced it with a corrected one. For staff, to see what the repair did.
+UNREPAIRED_DOCX_SUFFIX = "_unrepaired.docx"
+
 
 def is_staff_only_artifact(name: str) -> bool:
-    """Stage JSON, which the run page shows to admins and staff only.
+    """Stage JSON and the document before its automatic repair, which the run
+    page shows to admins and staff only.
 
     The review copy (``REVIEW_DOCX_SUFFIX``) is not: since #1591 the run's
     owner gets it like the finished document, once #1639's precision gate has
     kept the false-alarm findings out of it."""
-    return is_json_artifact(name)
+    # `resolve_artifact` serves Path(name).name, so judge that: "x.docx/" names x.docx.
+    return is_json_artifact(name) or Path(name).name.lower().endswith(UNREPAIRED_DOCX_SUFFIX)
 
 
 def is_json_artifact(name: str) -> bool:

@@ -121,6 +121,8 @@ The pipeline viewer shows:
 11. **Citation Formatter** -- Reformats publication citations that were not found in PubMed into standard Vancouver format.
 12. **WCM Word Template** -- Produces the final formatted Word document in the official WCM CV layout.
 
+After the last stage, CViche checks the finished CV against your original and corrects what it finds. This adds a few minutes; the CV can be downloaded once it is done.
+
 You can watch each stage complete in real time. If a stage encounters an error, it will be flagged and you can view the error details in the logs.
 
 ---

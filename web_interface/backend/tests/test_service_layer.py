@@ -158,6 +158,19 @@ class TestQueueRunTransitions:
         db.expire_all()
         return db.query(Run).filter(Run.id == run_id).one()
 
+    def test_mark_failed_puts_the_step_a_dead_run_was_on_in_error(self, db):
+        """The running one; the last when all were complete (its document was being checked)."""
+        for run_id, statuses, want in (("QRT010", ["complete", "running", "pending"], ["complete", "error", "pending"]),
+                                       ("QRT011", ["complete", "complete"], ["complete", "error"])):
+            self._seed_run(db, id=run_id, status="running")
+            db.add_all([Step(run_id=run_id, step_number=n, step_name=str(n), status=status)
+                        for n, status in enumerate(statuses, 1)])
+            db.commit()
+            assert mark_failed(run_id, "gone", from_statuses=("running",)) == 1
+            db.expire_all()
+            rows = db.query(Step).filter(Step.run_id == run_id).order_by(Step.step_number)
+            assert [step.status for step in rows] == want
+
     # --- claim_queued ---
 
     def test_claim_queued_wins_and_returns_resume_from_step(self, db):
