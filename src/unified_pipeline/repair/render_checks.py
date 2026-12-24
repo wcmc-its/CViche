@@ -13,6 +13,7 @@ from typing import Any, NamedTuple
 
 from unified_pipeline.repair.entry_ops import (
     NEW_ID_KEY,
+    PUBLICATION_CODES,
     WorkingCopy,
     as_list,
     public,
@@ -29,6 +30,7 @@ from unified_pipeline.repair.facts import (
     letters_only,
     missing,
     stated,
+    title_field,
     tokens,
 )
 
@@ -52,6 +54,12 @@ _FURNITURE = frozenset({"audience", "dates", "attended", "awarded", "paper", "pr
 _FILED_BY_DATE_OR_STATUS = frozenset({"start_date", "end_date", "status", "stage4_records"})
 #: Codes stage 6 files by date and status: a new date may move the record.
 _REFILED_CODES = frozenset({"M2A", "M2B", "M2C", "N2", "N3A", "N3B"})
+
+#: Operations that may leave the document as it was: the fields they write
+#: need not be the ones that print.
+_MAY_BE_IDLE = frozenset({"set_field", "clear_formatted", "set_hierarchy"})
+#: Where a record's place stands. Records stacked in one entry often share it.
+_PLACE_FIELDS = ("institution", "organization", "department", "location")
 
 _STRUCK_RE = re.compile(r"~~.*?~~")
 _STRUCK_TEXT_RE = re.compile(r"~~(.*?)~~")
@@ -132,8 +140,8 @@ class LostFacts:
     """What one edited record printed before and does not now."""
     was: str                           # a line it printed them on
     facts: set[str] = field(default_factory=set)
-    #: A year or two words went that no operation replaced; days, months and
-    #: links alone are not worth undoing a correction for.
+    #: A year, two words or an author's name went that no operation replaced;
+    #: days, months and links alone are not worth undoing a correction for.
     serious: bool = False
 
 
@@ -172,6 +180,15 @@ def _replaced(entry: Entry, ops: Iterable[Op]) -> set[str]:
     return out
 
 
+def _authors(entry: Entry) -> set[str]:
+    """The words of the author list a publication's finished citation opens
+    with. One lost surname makes it another person."""
+    if not str(entry.get("taxonomy_code")).startswith(PUBLICATION_CODES):
+        return set()
+    citation = str((entry.get("extracted_fields") or {}).get("formatted_citation") or "")
+    return stated(citation.split(". ")[0])
+
+
 def lost_facts(before: str, after: str, original: WorkingCopy, corrected: WorkingCopy, ops: Sequence[Op],
                template: Collection[str]) -> dict[str, LostFacts]:
     """Per edited record, the facts its own source text states that `before`
@@ -206,8 +223,38 @@ def lost_facts(before: str, after: str, original: WorkingCopy, corrected: Workin
             record = out.setdefault(idx, LostFacts(line.text[:MAX_QUOTED_LINE_CHARS]))
             record.facts |= lost
             weighty = {word for word in lost - excused if not word.isdigit() or len(word) == 4}
-            record.serious = record.serious or len(weighty) > 1 or any(word.isdigit() for word in weighty)
+            record.serious = (record.serious or len(weighty) > 1 or any(word.isdigit() for word in weighty)
+                              or bool(weighty & _authors(old[idx])))
     return out
+
+
+def split_losses(original: WorkingCopy, corrected: WorkingCopy, ops: Sequence[Op],
+                 quotes: Mapping[str, str]) -> dict[str, set[str]]:
+    """Per entry that held several records, the words of a place they share
+    that a correction took from a record its finding does not quote. Moving
+    one of two stacked jobs must leave the other its employer."""
+    old, new = _by_id(original.entries), _by_id(corrected.entries)
+    out: dict[str, set[str]] = {}
+    for idx in dict.fromkeys(str(op["entry"]) for op in ops if op["op"] == "set_field"):
+        records = _records(old[idx]) if idx in old and idx in new else []
+        quoted = tokens(" ".join(quotes.get(str(op.get("finding")), "") for op in ops if str(op.get("entry")) == idx))
+        for record in records if len(records) > 1 else []:
+            title = title_field(record)
+            if title is None or tokens(record[title]) <= quoted:
+                continue
+            now = next((r for r in _records(new[idx]) if tokens(r.get(title)) == tokens(record[title])), None)
+            for name in _PLACE_FIELDS if now is not None else ():
+                was, left = tokens(record.get(name) or ""), tokens(now.get(name) or "")
+                lost = (was - tokens(" ".join(leaves(now)))) & stated(old[idx].get("text"))
+                if left < was and len(lost) > 1:
+                    out.setdefault(idx, set()).update(lost)
+    return out
+
+
+def _records(entry: Entry) -> list[dict[str, Any]]:
+    """The records an entry prints: its stage-4 list, or its own fields."""
+    fields = entry.get("extracted_fields") or {}
+    return [r for r in fields.get("stage4_records") or [fields] if isinstance(r, dict)]
 
 
 # --- edited records that print somewhere else ------------------------------------------
@@ -291,6 +338,33 @@ def misplaced(before: str, after: str, original: WorkingCopy, corrected: Working
         if spilled is not None:
             out[idx] = f"part of a value you wrote, {spilled[:60]!r}, printed in another column that was blank"
     return out
+
+
+# --- corrections that change nothing --------------------------------------------------
+
+def perhaps_idle(before: str, after: str, original: WorkingCopy, corrected: WorkingCopy, ops: Sequence[Op],
+                 template: Collection[str]) -> list[tuple[str, str]]:
+    """(finding, record) whose corrections may not show: no line of the record
+    changed or moved, or a value they cleared still stands on one. Only a
+    render without them tells for certain."""
+    had, has = (set(_placed_lines(document, template)) for document in (before, after))
+    old, new = _by_id(original.entries), _by_id(corrected.entries)
+    facts = {idx: stated(_all_facts(e)) | (stated(_all_facts(old[idx])) if idx in old else set())
+             for idx, e in new.items()}
+    changed = _share_out([_line(text, template) for text in {x.text for x in had} ^ {x.text for x in has}], facts)
+    moved = _share_out([_line(line.text, template) for line in had ^ has], facts)
+    printed = _share_out([_line(line.text, template) for line in has], facts)
+    out: dict[tuple[str, str], None] = {}
+    for op in ops:
+        idx = str(op.get("entry"))
+        if op["op"] not in _MAY_BE_IDLE or idx not in old or idx not in new:
+            continue
+        gone = tokens(" ".join(leaves(value_at(old[idx], op["field"])))) if (
+            op["op"] == "set_field" and not leaves(op.get("value"))) else set()
+        shows = moved if op["op"] == "set_hierarchy" else changed
+        if idx not in shows or gone and any(gone <= line.live for line in printed.get(idx, [])):
+            out[str(op.get("finding")), idx] = None
+    return list(out)
 
 
 def edited_ids(ops: Iterable[Op]) -> set[str]:

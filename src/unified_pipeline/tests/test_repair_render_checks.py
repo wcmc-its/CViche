@@ -5,6 +5,8 @@ from unified_pipeline.repair.render_checks import (
     lost_lines,
     misplaced,
     not_printed,
+    perhaps_idle,
+    split_losses,
 )
 
 NO_LABELS = frozenset()
@@ -81,3 +83,64 @@ def test_only_a_deletion_explains_the_loss_of_the_entry_it_names():
     lost = lost_lines("Blue prize 2002", "", WorkingCopy({"entries": entries}), [op], ())
     assert lost == ["Blue prize 2002"]
     assert lost_lines("Blue prize 2002", "", WorkingCopy({"entries": entries}), [{**op, "op": "delete_entry"}], ()) == []
+
+
+# --- a surname, a shared employer, a correction nobody sees -------------------------------
+
+def _paper(citation, code="S7"):
+    cv = _cv((1, "Roe, J., Example Marsh, F. (in preparation). A study of valves.", {"formatted_citation": citation}))
+    cv.entries[0]["taxonomy_code"] = code
+    return cv
+
+
+def test_a_lost_surname_is_serious_and_another_lost_word_is_not():
+    printed = "Roe J, Example Marsh F. A study of valves."
+    garbled = "Roe J, Marsh E F. A study of valves."
+    clear = [{"op": "clear_formatted", "entry": 1}]
+    assert _lost(printed, garbled, _paper(printed), clear)["1"].serious
+    assert not _lost(printed, garbled, _paper(printed, code="H"), clear)["1"].serious
+    assert not _lost(printed, "Roe J, Example Marsh F. A study of.", _paper(printed), clear)["1"].serious
+
+
+EMPLOYER = "Example University, Sample College of Medicine"
+
+
+def _jobs(*jobs):
+    records = [{"title": title, "institution": place} for title, place in jobs]
+    fields = {**records[-1], "stage4_records": records} if len(records) > 1 else records[0]
+    return _cv((1, "Assistant Professor, Department of Hearts\tStaff Physician\t" + EMPLOYER, fields))
+
+
+STACKED = _jobs(("Assistant Professor", f"Department of Hearts, {EMPLOYER}"), ("Staff Physician", EMPLOYER))
+TAKEN_APART = [{"op": "set_field", "entry": 1, "field": "extracted_fields.stage4_records", "finding": "F1"}]
+
+
+def test_moving_one_of_two_stacked_jobs_leaves_the_other_its_employer():
+    alone = _jobs(("Assistant Professor", "Department of Hearts"))
+    about_the_other = {"F1": f"Staff Physician {EMPLOYER}"}
+    assert {"example", "university"} <= split_losses(STACKED, alone, TAKEN_APART, about_the_other)["1"]
+    kept = _jobs(("Assistant Professor", f"Department of Hearts, {EMPLOYER}"))
+    assert not split_losses(STACKED, kept, TAKEN_APART, about_the_other)
+    # A finding about this very row may shorten it, and one record shares nothing.
+    assert not split_losses(STACKED, alone, TAKEN_APART, {"F1": "Assistant Professor, Department of Hearts"})
+    assert not split_losses(kept, alone, TAKEN_APART, about_the_other)
+
+
+def _idle(before, after, cv, ops):
+    return perhaps_idle(before, after, cv, cv, [{**op, "finding": "F1"} for op in ops], HEADINGS)
+
+
+def test_a_correction_that_leaves_its_record_as_it_was_may_be_idle():
+    row, clear = "| Rose Prize | Member | 1995 |", _set("granting_body", None)
+    prize = _prize("Rose Prize", "Member")
+    assert _idle(row, row, prize, _set("date", "1995")) == [("F1", "1")]
+    assert not _idle(row, "| Rose Prize | Milan | 1995 |", prize, _set("date", "1995"))
+    assert _idle(row, "| Rose Prize | Member | 1995, Milan |", prize, clear) == [("F1", "1")]  # still says Member
+    assert not _idle(row, "| Rose Prize |  | 1995 |", prize, clear)
+
+
+def test_a_record_under_another_heading_has_moved():
+    before, after = (f"## {heading}\n| Rose Prize | Milan | 1995 |" for heading in ("HONORS AND AWARDS", "TEACHING AWARDS"))
+    move = [{"op": "set_hierarchy", "entry": 1}]
+    assert not _idle(before, after, _prize("Rose Prize", "Milan"), move)
+    assert _idle(before, before, _prize("Rose Prize", "Milan"), move)

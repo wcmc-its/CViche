@@ -277,3 +277,18 @@ def test_a_cut_leaves_no_space_before_the_punctuation(cut, left):
     work = WorkingCopy({"entries": []}, "I study valves in J Widgets, which was famous. I run a lab.")
     work, _, refused = apply_guarded(work, [{"op": "cut_summary", "text": cut, "finding": "F1"}], FACTS)
     assert not refused and work.summary == left
+
+
+@pytest.mark.parametrize("field, left", [
+    ("city", {"cleaned_name": "Example School", "state": "DC", "country": "United States"}),
+    ("location", {"cleaned_name": "Example School"}),
+])
+def test_a_place_the_source_does_not_state_goes_from_the_lookup_too(field, left):
+    """Stage 5b's lookup prints where the record's own field is blank."""
+    entry = {**_entry(1, {"program_name": "Course", "institution": "Example School", field: "Washington"}, "Course",
+                      code="B2"),
+             "institution_enrichment": {"cleaned_name": "Example School", "city": "Washington", "state": "DC",
+                                        "country": "United States"}}
+    work, done, _ = _run([entry], [_set(1, field, None)], _facts("Course"))
+    assert done and work.entries[0]["institution_enrichment"] == left
+    assert entry["institution_enrichment"]["city"] == "Washington"

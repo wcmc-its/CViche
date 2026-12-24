@@ -56,6 +56,8 @@ CORRECTION_PROMPT = """\
 - no_longer_printed: the renderer has no place for these records after your change, so they left the document. Undo it (set_code back, with the old fields) or move them where they print.
 - astray: your change to this entry made it print somewhere else, for the reason given. Write the value so that only its own column changes, move the entry on purpose with set_code, or undo the change and flag.
 - facts_no_longer_printed: the document printed these words for the entry before your operations and does not now. Put back every one the source states for this record, in a field that prints; ignore those you corrected on purpose. If no field can hold them, undo your change to that entry and flag: a record that loses facts is left as it was.
+- place_taken_from_a_record: the entry held several records with one place between them, and your split left these words with one record only. Write the place, as printed before, on every record that had it.
+- changed_nothing: the document reads the same with and without these operations. Set the field that does print, or flag.
 Write only the additional operations, by the same rules. The entries now hold your applied operations; do not repeat them. An empty list is a valid answer when nothing is unanswered. JSON only."""
 
 #: The prompts' fingerprint, before any CV text goes in (CODING_STANDARDS §5.12).

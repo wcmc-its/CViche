@@ -69,6 +69,8 @@ from unified_pipeline.repair.render_checks import (
     lost_lines,
     misplaced,
     not_printed,
+    perhaps_idle,
+    split_losses,
 )
 
 if TYPE_CHECKING:  # the model call and its usage come in from the caller, which imports the client
@@ -385,6 +387,7 @@ class _Repair:
     facts: CvFacts
     render: _Renderer
     work: WorkingCopy
+    quotes: Mapping[str, str]          # what each finding quotes, by its id
     ops: list[Op] = field(default_factory=list)
     withdrawn: list[_Withdrawn] = field(default_factory=list)
 
@@ -432,6 +435,19 @@ class _Repair:
 
         return list(halves(sorted({str(op.get("finding")) for op in self.ops}))) if lost else []
 
+    def idle(self, now: Rendered) -> list[tuple[str, str]]:
+        """(finding, record) whose corrections change nothing that prints.
+        Left out all together first: most often none of them shows."""
+        def search(pairs: Sequence[tuple[str, str]]) -> list[tuple[str, str]]:
+            work, _ = self.replay([op for op in self.ops if (str(op.get("finding")), unit(op)) not in pairs])
+            if self.render(work).text == now.text:
+                return list(pairs)
+            middle = len(pairs) // 2
+            return [*search(pairs[:middle]), *search(pairs[middle:])] if middle else []
+
+        suspects = perhaps_idle(self.first.text, now.text, self.original, self.work, self.ops, self.facts.template)
+        return search(suspects) if suspects else []
+
     def problems(self, sections: Sequence[_Answered], now: Rendered) -> list[dict[str, Any]]:
         """Per section, what its first answer left wrong, under the names
         CORRECTION_PROMPT explains. Empty when nothing did."""
@@ -441,6 +457,8 @@ class _Repair:
         unprinted = now.unprinted - self.first.unprinted
         dropped_before = {d.idx for d in self.original.dropped}
         culprits = self.culprits(self.lost(now, self.ops))
+        split = split_losses(self.original, self.work, self.ops, self.quotes)
+        idle = self.idle(now)
         out = []
         for section in sections:
             edited = edited_ids(section.applied)
@@ -460,6 +478,9 @@ class _Repair:
                 "facts_no_longer_printed": [
                     {"entry": idx, "facts": sorted(gone.facts), "printed_before": gone.was}
                     for idx, gone in facts.items() if idx in edited][:MAX_QUOTED_RECORDS],
+                "place_taken_from_a_record": {idx: sorted(words) for idx, words in split.items() if idx in edited},
+                "changed_nothing": [public(op) for op in section.applied
+                                    if (str(op.get("finding")), unit(op)) in idle],
             }
             out.append({name: value for name, value in found.items() if value})
         return out
@@ -473,16 +494,26 @@ class _Repair:
             facts = lost_facts(self.first.text, now.text, self.original, self.work, self.ops, template)
             astray = misplaced(self.first.text, now.text, self.original, self.work, self.ops, template)
             unprinted = now.unprinted - self.first.unprinted
+            split = self._split_apart()
             worse = {u for u in map(unit, self.ops)
-                     if u in unprinted or u in astray or u in facts and facts[u].serious}
+                     if u in unprinted or u in astray or u in split or u in facts and facts[u].serious}
             if not worse:
                 return
             for record in sorted(worse):
-                why = astray.get(record) or (f"no longer printed: {sorted(facts[record].facts)}" if record in facts
-                                             else "no longer printed")
+                why = astray.get(record) or split.get(record) or "no longer printed" + (
+                    f": {sorted(facts[record].facts)}" if record in facts else "")
                 named = sorted({str(op.get("finding")) for op in self.ops if unit(op) == record})
                 self.withdrawn.append(_Withdrawn(tuple(named), record, why))
             self._keep_only([op for op in self.ops if unit(op) not in worse])
+
+    def _split_apart(self) -> dict[str, str]:
+        """Why, per record a correction took a shared place from, and per
+        entry added beside it: without the split it would print twice."""
+        lost = split_losses(self.original, self.work, self.ops, self.quotes)
+        why = {idx: f"a record it does not name lost its place: {sorted(words)}" for idx, words in lost.items()}
+        because = {str(op.get("finding")): why[unit(op)] for op in self.ops if unit(op) in lost}
+        return why | {unit(op): because[str(op.get("finding"))] for op in self.ops
+                      if op["op"] == "add_entry" and str(op.get("finding")) in because}
 
     def _keep_only(self, ops: Sequence[Op]) -> None:
         work, self.ops = self.replay(ops)
@@ -563,8 +594,9 @@ def repair_cv(inputs: RepairInputs, report_findings: Sequence[Mapping[str, Any]]
         return None
 
     headings = frozenset(h for entry in original.entries for h in entry.get("hierarchy") or [])
+    quotes = {f.id: f"{f.source_quote} {f.output_quote}" for group in groups for f in group.findings}
     repair = _Repair(first, original, CvFacts(Source(source), headings, template_labels(inputs.template)),
-                     _Renderer(render, inputs, work_dir, check), original)
+                     _Renderer(render, inputs, work_dir, check), original, quotes)
     model = _Model(call, _system_message(original, summary_replaces_m1), usage, check)
     sections = [_Answered(group, _user_message(group, original.entries)) for group in groups]
     for section, reply in zip(sections, model.ask_each([s.user for s in sections]), strict=True):
@@ -587,7 +619,8 @@ def repair_cv(inputs: RepairInputs, report_findings: Sequence[Mapping[str, Any]]
 
 def _open_findings(repair: _Repair, sections: Sequence[_Answered], final: Rendered) -> dict[str, str]:
     """Why each finding still needs a person, by id. One is fixed only when
-    every correction written for it was applied, kept and printed.
+    every correction written for it was applied, kept and printed, and each
+    record it corrected reads differently for it.
 
     ponytail: the model decides which records a finding covers, so a finding
     corrected on some of them reads as fixed. Compare the records corrected
@@ -606,6 +639,8 @@ def _open_findings(repair: _Repair, sections: Sequence[_Answered], final: Render
             reasons |= dict.fromkeys(finding_ids([op]), f"left for a person: {op.get('why')}")
     for silent in not_printed(final.text, repair.ops):
         reasons |= dict.fromkeys(finding_ids([silent["operation"]]), "a corrected value does not print")
+    for finding, _ in repair.idle(final):
+        reasons.setdefault(finding, "a correction changed nothing that prints")
     for op in repair.ops:
         if unit(op) in dropped:
             reasons |= dict.fromkeys(finding_ids([op]), "a corrected entry was dropped as a duplicate")
