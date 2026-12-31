@@ -3,7 +3,7 @@ export type {
   StepSummary, RunState, RunStatus, RunSummary, FeedbackStatus, PaginatedRuns,
   RunBy, RunListScope, RunListParams, FilterCount, RunByOption, RunFilterOptions,
   QualityBand, DoctorStatus, DoctorSeverity, QualityDimension, QualityGate, ScoreRowWording, DoctorFindingGroup, DoctorFindingInstance, RunDoctorReport, FixConfidence, FixEffort, FixListProblem, FixListItem, FixListGroup, RunFixList,
-  RunQualityReport, RunReviewNote, RunFeedbackSummary, FeedbackReviewer, RunFeedbackFilter,
+  RepairedFinding, RunRepairReport, RunQualityReport, RunReviewNote, RunFeedbackSummary, FeedbackReviewer, RunFeedbackFilter,
   RunInputFormatFilter, RunStatusFilter, StatusFilterCounts,
   CorrectedCopySummary, CorrectedCopyDetail, CorrectedCopyDownload,
 } from './runs'

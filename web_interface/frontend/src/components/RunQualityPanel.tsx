@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import { AlertCircle, EyeOff, Info, Lock, XCircle } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { getRunFixList, getRunQuality, getRunReviewNote } from '../api/runs'
-import type { DoctorFindingGroup, DoctorFindingInstance, DoctorSeverity, DoctorStatus, FixConfidence, FixEffort, FixListGroup, FixListItem, FixListProblem, QualityDimension, QualityGate, RunDoctorReport, RunFixList, RunQualityReport, ScoreRowWording } from '../types'
+import type { DoctorFindingGroup, DoctorFindingInstance, DoctorSeverity, DoctorStatus, FixConfidence, FixEffort, FixListGroup, FixListItem, FixListProblem, QualityDimension, QualityGate, RepairedFinding, RunDoctorReport, RunFixList, RunQualityReport, RunRepairReport, ScoreRowWording } from '../types'
 import { BAND_STYLE } from './runs/runQuality'
 
 const CARD = 'flex flex-col bg-white border border-sand-300 rounded-xl shadow-[0_1px_2px_rgba(60,40,10,0.05)] px-4 py-5 sm:px-6'
@@ -613,11 +613,88 @@ function RunDoctorSection({ doctor, capValue }: { doctor: RunDoctorReport | null
   )
 }
 
+const REPAIR_STATUS: Record<RunRepairReport['status'], { label: string; pill: string }> = {
+  applied: { label: 'Document corrected', pill: 'bg-success-100 text-success-700' },
+  unchanged: { label: 'No changes made', pill: 'bg-gray-100 text-gray-500' },
+  failed: { label: 'Repair failed', pill: 'bg-warning-100 text-amber-700' },
+}
+
+function repairSummary({ status, found, fixed }: RunRepairReport): string {
+  if (status === 'failed') return 'The repair did not finish, so the document is the one first built.'
+  if (found === 0) return 'The model review found nothing to correct.'
+  return `Fixed ${fixed} of the ${plural(found, 'problem', 'problems')} the model review found.`
+}
+
+function RepairQuote({ label, text }: { label: string; text: string }) {
+  return (
+    <div>
+      <span className="text-xs text-gray-500">{label}</span>
+      <q className={QUOTE}>{text}</q>
+    </div>
+  )
+}
+
+function RepairItem({ finding }: { finding: RepairedFinding }) {
+  return (
+    <li className="flex min-w-0 flex-col gap-1.5 border-t border-sand-200 px-3.5 py-3 text-[13px] text-gray-700 wrap-anywhere first:border-t-0">
+      <span className="text-sm font-semibold text-gray-900">{finding.title}</span>
+      {finding.why && <span>{finding.why}</span>}
+      {finding.source_quote && <RepairQuote label="Source CV" text={finding.source_quote} />}
+      {finding.output_quote && <RepairQuote label="Document before repair" text={finding.output_quote} />}
+      {finding.changes.length > 0 && (
+        <div>
+          <strong className="font-semibold">Changes:</strong>
+          <ul className="mt-1 mb-0 list-disc pl-5">
+            {finding.changes.map((change, i) => <li key={i}>{change}</li>)}
+          </ul>
+        </div>
+      )}
+      {finding.reason && <span><strong className="font-semibold">Why it is still open:</strong> {finding.reason}</span>}
+    </li>
+  )
+}
+
+function RepairDetails({ title, count, children }: { title: string; count: number; children: ReactNode }) {
+  if (count === 0) return null
+  return (
+    <details>
+      <summary className="cursor-pointer select-none text-[13px] font-semibold text-primary-700 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary-500">
+        {title} ({count})
+      </summary>
+      <ul className="mt-2 mb-0 flex list-none flex-col overflow-hidden rounded-[10px] border border-sand-200 pl-0">{children}</ul>
+    </details>
+  )
+}
+
+function RepairSection({ repair }: { repair: RunRepairReport }) {
+  const { label, pill } = REPAIR_STATUS[repair.status]
+  const fixed = repair.findings.filter((f) => f.fixed)
+  const open = repair.findings.filter((f) => !f.fixed)
+  return (
+    <section aria-label="Automatic repair" className={`${CARD} gap-3.5`}>
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <SectionHeading title="Automatic repair" blurb="What CViche corrected in the document before delivering it. Only admins and staff see this card." />
+        <span className={`rounded-full px-2.5 py-[3px] text-xs font-semibold ${pill}`}>{label}</span>
+      </div>
+      <p className="m-0 text-sm text-gray-700">{repairSummary(repair)}</p>
+      <RepairDetails title="Fixed" count={fixed.length}>
+        {fixed.map((finding, i) => <RepairItem key={i} finding={finding} />)}
+      </RepairDetails>
+      <RepairDetails title="Still open" count={open.length}>
+        {open.map((finding, i) => <RepairItem key={i} finding={finding} />)}
+      </RepairDetails>
+      <RepairDetails title="Lines no longer in the document" count={repair.lines_lost.length}>
+        {repair.lines_lost.map((line, i) => <li key={i} className="px-3.5 py-2 text-[13px]"><q className={QUOTE}>{line}</q></li>)}
+      </RepairDetails>
+    </section>
+  )
+}
+
 const QUALITY_FAILURE = 'Could not load the quality score and Run Doctor findings.'
 
 const reportIsEmpty = (report: RunQualityReport) => report.score == null && report.doctor == null
 
-/** Admins and staff: the Quality score and Run Doctor cards of a finished run. */
+/** Admins and staff: the Quality score, Run Doctor and Automatic repair cards of a finished run. */
 export function RunQualitySections({ runId }: { runId: string }) {
   const result = useLoad(() => getRunQuality(runId), runId, QUALITY_FAILURE, reportIsEmpty)
   if (result.state === 'loading') {
@@ -635,6 +712,7 @@ export function RunQualitySections({ runId }: { runId: string }) {
     <>
       <QualityScoreSection report={report} />
       <RunDoctorSection key={runId} doctor={report.doctor} capValue={report.cap} />
+      {report.repair && <RepairSection repair={report.repair} />}
     </>
   )
 }

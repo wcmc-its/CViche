@@ -38,6 +38,7 @@ from unified_pipeline.quality_score import (  # noqa: E402
     DOCTOR_REPORT_SUFFIX,
     UNSCORED_DOCX_SUFFIXES,
 )
+from unified_pipeline.run_doctor import REPAIR_CHANGES_SUFFIX  # noqa: E402
 from unified_pipeline.stage_errors import STAGE_ERRORS_SUFFIX  # noqa: E402
 
 # The run doctor report's file suffix (orchestrator._doctor_report). The score
@@ -315,18 +316,28 @@ def persist_score_columns(db: Session, run_id: str, raw: object) -> None:
         db.rollback()
 
 
-def get_doctor_report(run_id: str) -> object | None:
-    """The run doctor's ``<uid>_doctor.json`` as mirrored to durable storage
-    under ``outputs/``, parsed; None when absent or unreadable.
+def _stored_output(run_id: str, suffix: str) -> object | None:
+    """The run's ``<uid><suffix>`` JSON as mirrored to durable storage under
+    ``outputs/``, parsed; None when absent or unreadable.
 
     Like the score, it is only mirrored when the storage backend is S3.
     """
     try:
         storage = get_storage()
-        keys = [k for k in storage.list_files(run_id, "outputs/") if k.endswith(DOCTOR_SUFFIX)]
+        keys = [k for k in storage.list_files(run_id, "outputs/") if k.endswith(suffix)]
         if not keys:
             return None
         return json.loads(storage.get_file(run_id, sorted(keys)[0]))
     except Exception:
-        logger.warning("Could not read the doctor report for run %s", run_id, exc_info=True)
+        logger.warning("Could not read %s for run %s", suffix, run_id, exc_info=True)
         return None
+
+
+def get_doctor_report(run_id: str) -> object | None:
+    """The run doctor's report."""
+    return _stored_output(run_id, DOCTOR_SUFFIX)
+
+
+def get_repair_changes(run_id: str) -> object | None:
+    """The automatic repair's change list."""
+    return _stored_output(run_id, REPAIR_CHANGES_SUFFIX)

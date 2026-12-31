@@ -315,6 +315,11 @@ def test_get_doctor_report_reads_the_mirrored_report(monkeypatch):
                         "outputs/R1_fields.json": b"{}"})
     monkeypatch.setattr(svc, "get_storage", lambda: storage)
     assert svc.get_doctor_report("R1") == {"findings": []}
+    assert svc.get_repair_changes("R1") is None
+    storage.files["outputs/R1_repair_changes.json"] = b'{"operations": []}'
+    assert svc.get_repair_changes("R1") == {"operations": []}
+    storage.files["outputs/R1_repair_changes.json"] = b"{not json"
+    assert svc.get_repair_changes("R1") is None
 
     monkeypatch.setattr(svc, "get_storage", lambda: _Storage({"outputs/R1_fields.json": b"{}"}))
     assert svc.get_doctor_report("R1") is None

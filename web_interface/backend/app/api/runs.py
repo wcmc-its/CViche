@@ -857,9 +857,10 @@ def get_run_quality(
     db: Session = Depends(get_db),
     viewer: User = Depends(require_view_all_runs),
 ) -> RunQualityReport:
-    """Quality score breakdown and run-doctor findings for one run (admin or staff).
+    """Quality score breakdown, run-doctor findings and what the automatic repair
+    did, for one run (admin or staff).
 
-    Either part is null when its artifact was never stored. Sync def so the
+    Each part is null when its artifact was never stored. Sync def so the
     blocking storage reads run off the event loop.
     """
     check_run_access(run_id, viewer, db, read_only=True)
@@ -867,6 +868,7 @@ def get_run_quality(
         run_id,
         quality_score_service.get_cached_score(run_id),
         quality_score_service.get_doctor_report(run_id),
+        quality_score_service.get_repair_changes(run_id),
     )
 
 

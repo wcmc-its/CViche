@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { EMPTY_REPORT_RETRIES, EMPTY_REPORT_RETRY_MS, NOT_CHECKED_REASON, OwnerFixList, ReviewNote, RunQualitySections, seenOn } from './RunQualityPanel'
 import { getRunFixList, getRunQuality, getRunReviewNote } from '../api/runs'
-import type { RunDoctorReport, RunFixList, RunQualityReport, RunReviewNote } from '../types'
+import type { RunDoctorReport, RunFixList, RunQualityReport, RunRepairReport, RunReviewNote } from '../types'
 
 vi.mock('../api/runs', () => ({
   getRunFixList: vi.fn(),
@@ -14,7 +14,7 @@ vi.mock('../api/runs', () => ({
 const EMPTY: RunQualityReport = {
   run_id: 'ABCDEF', score: null, band: null, band_meaning: null, provisional: true,
   cap: null, cap_reason: null, cap_lint: null, earned: null, total_weight: null,
-  data_complete: null, doctor_status: null, dimensions: [], gates_fired: [], doctor: null,
+  data_complete: null, doctor_status: null, dimensions: [], gates_fired: [], doctor: null, repair: null,
 }
 const SCORED: RunQualityReport = { ...EMPTY, score: 87, band: 'GREEN', band_meaning: 'Ship', earned: 87, total_weight: 95 }
 
@@ -185,6 +185,58 @@ describe('RunQualitySections', () => {
     const card = screen.getByRole('tooltip').textContent
     expect(card).toContain('If it fires:')
     expect(card).toContain('caps only, no points')
+  })
+})
+
+describe('Automatic repair card', () => {
+  afterEach(() => { cleanup(); vi.mocked(getRunQuality).mockReset() })
+
+  const REPAIR: RunRepairReport = {
+    status: 'applied', found: 2, fixed: 1, lines_lost: [],
+    findings: [
+      { title: 'Wrong value', why: 'The end year differs.', fixed: true, reason: null,
+        source_quote: '2001-2004', output_quote: '2001-2003', changes: ['Set the end date to “2004”'] },
+      { title: 'Wrong section', why: 'It is a talk.', fixed: false, reason: 'left for a person: unclear',
+        source_quote: null, output_quote: 'Example Talk', changes: [] },
+    ],
+  }
+  const renderRepair = async (repair: RunRepairReport | null) => {
+    vi.mocked(getRunQuality).mockResolvedValue({ ...SCORED, repair })
+    render(<RunQualitySections runId="ABCDEF" />)
+    await flush()
+  }
+
+  it('lists what was fixed with its changes, and what is still open with the reason', async () => {
+    await renderRepair(REPAIR)
+    const card = within(screen.getByRole('region', { name: 'Automatic repair' }))
+    expect(card.getByText('Document corrected')).toBeTruthy()
+    expect(card.getByText('Fixed 1 of the 2 problems the model review found.')).toBeTruthy()
+    const fixed = within(card.getByText('Fixed (1)').closest('details')!)
+    expect(fixed.getByText('Set the end date to “2004”')).toBeTruthy()
+    expect(fixed.queryByText('Wrong section')).toBeNull()
+    const open = within(card.getByText('Still open (1)').closest('details')!)
+    expect(open.getByText('left for a person: unclear')).toBeTruthy()
+    expect(card.queryByText(/Lines no longer/)).toBeNull()
+  })
+
+  it.each([
+    [{ status: 'failed', found: 0, fixed: 0 }, 'Repair failed', /document is the one first built/],
+    [{ status: 'unchanged', found: 0, fixed: 0 }, 'No changes made', /found nothing to correct/],
+    [{ status: 'unchanged', found: 1, fixed: 0 }, 'No changes made', /Fixed 0 of the 1 problem the/],
+  ] as const)('says how a repair that changed nothing ended (%o)', async (part, label, summary) => {
+    await renderRepair({ ...part, findings: [], lines_lost: [] })
+    expect(screen.getByText(label)).toBeTruthy()
+    expect(screen.getByText(summary)).toBeTruthy()
+  })
+
+  it('shows lines the corrected document lost', async () => {
+    await renderRepair({ ...REPAIR, lines_lost: ['Example line'] })
+    expect(screen.getByText('Lines no longer in the document (1)')).toBeTruthy()
+  })
+
+  it('is absent when no repair ran', async () => {
+    await renderRepair(null)
+    expect(screen.queryByRole('region', { name: 'Automatic repair' })).toBeNull()
   })
 })
 
