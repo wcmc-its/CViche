@@ -20,13 +20,20 @@ column for them.
 import logging
 import re
 
+from docx.oxml.xmlchemy import BaseOxmlElement
+
 from unified_pipeline.core.render_check import (
     CELL_SEPARATOR,
     entry_lines,
     wrapped_row_text,
 )
 
-from ..fan_out import has_built_text
+from ..fan_out import (
+    LAST_STAGE4_RECORD,
+    has_built_text,
+    is_split_record,
+    own_record_text,
+)
 from ..formatting import (
     _set_font,
     format_date_range,
@@ -35,7 +42,12 @@ from ..formatting import (
 from ..normalization import _committee_cell_text
 from ..parsing import _parse_flattened_committee_lines
 from ..sorting import sort_entries_reverse_chronological
-from ..supplementary import LEADERSHIP_INSTITUTION_FIELDS, LEADERSHIP_ROLE_FIELDS
+from ..supplementary import (
+    LEADERSHIP_INSTITUTION_FIELDS,
+    LEADERSHIP_ROLE_FIELDS,
+    printed_words,
+    unprinted_lines,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -175,6 +187,7 @@ class LeadershipSection:
         self.stats['tables_populated'] += 1
 
         sorted_entries = sort_entries_reverse_chronological(entries)
+        reparsed: list[tuple[dict, BaseOxmlElement]] = []  # split entries whose whole text was re-parsed
 
         for entry in sorted_entries:
             self._row_receipts.begin_entry(entry)  # every row below is its receipt (#534, #1205)
@@ -223,7 +236,18 @@ class LeadershipSection:
             row_text = _wrapped_leadership_row(entry)
             would_split = (len(lines) >= 3 or (len(lines) > 1 and not role)
                            or has_unresolved_pipe)
-            if row_text is not None and would_split:
+            if is_split_record(entry):
+                # A record fanned out of a multi-record entry is ONE role, read
+                # from its own fields and never re-parsed: the last of stage
+                # 4's records keeps the parent's whole text, and re-parsing
+                # that printed every sibling again, cut at its line breaks
+                # (BKPIOV; sibling P's #2040). What its text says beyond the
+                # rows is kept under them, once all are written.
+                row = self._add_leadership_row(
+                    table, role or ('' if institution else own_record_text(entry)), institution, dates)
+                if LAST_STAGE4_RECORD in entry and would_split:
+                    reparsed.append((entry, row))
+            elif row_text is not None and would_split:
                 self._add_leadership_row(table, row_text, '', '')
             elif len(lines) >= 3:
                 # Multiple items merged - split them into separate rows
@@ -238,13 +262,17 @@ class LeadershipSection:
                     role = original_text
 
                 self._add_leadership_row(table, role, institution, dates)
+        printed = printed_words(' '.join(cell.text for row in table.rows for cell in row.cells))
+        for entry, row in reparsed:
+            if lines := unprinted_lines(entry['text'], printed):
+                self._keep_lines_under_row(row, entry, lines, lambda line: self._add_leadership_row(table, line, '', ''))
         self._row_receipts.end_entry()  # a later leadership row is not the last entry's (#534)
 
-    def _add_leadership_row(self, table, role: str, institution: str, dates: str) -> None:
+    def _add_leadership_row(self, table, role: str, institution: str, dates: str) -> BaseOxmlElement:
         """Add a single row to leadership table, recorded against the entry
         `_fill_leadership` is on (`begin_entry`): the row-receipt ledger, by
         which the #1205 sub-point pass anchors a role's prose only under its
-        own row."""
+        own row. Returns the row."""
         # Defensive: never write a non-str (dict/list) into a Word cell -- it
         # raises deep in python-docx and aborts the whole document (#256).
         # Sibling P's _add_committee_row already does this (#625 review).
@@ -271,7 +299,7 @@ class LeadershipSection:
         else:
             # num_cols == 0: no cell exists to write into; nothing to do,
             # and nothing was inserted -- don't count it (#664 item 6).
-            return
+            return row._tr
 
         for cell in row.cells:
             for para in cell.paragraphs:
@@ -279,6 +307,7 @@ class LeadershipSection:
                     _set_font(run)
         self.stats['entries_inserted'] += 1
         self._row_receipts.wrote(row._tr)
+        return row._tr
 
     def _add_multiline_leadership_rows(self, table, lines: list[str]):
         """Parse multiple leadership/committee lines and add separate rows.
