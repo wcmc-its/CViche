@@ -905,9 +905,30 @@ class RunFixList(BaseModel):
     not_checked: list[str] = []  # what the doctor cannot see, on every run
 
 
+class RepairedFinding(BaseModel):
+    """One problem the model review found and the automatic repair took up."""
+    title: str
+    why: str | None = None  # the review's sentence; null for protected data, like the quotes
+    fixed: bool
+    reason: str | None = None  # why it is still open; null when fixed
+    source_quote: str | None = None  # null when no source record supports the output
+    output_quote: str | None = None  # null when the record was not in the document
+    changes: list[str] = []  # each applied correction, in plain words
+
+
+class RunRepairReport(BaseModel):
+    """What the automatic repair did to the document (admin or staff only)."""
+    status: Literal["applied", "unchanged", "failed"]  # run_repair.REPAIR_*
+    found: int
+    fixed: int
+    findings: list[RepairedFinding] = []  # empty when the change list was not stored
+    lines_lost: list[str] = []  # lines of the first document the corrected one lacks
+
+
 class RunQualityReport(BaseModel):
     """GET /run/{run_id}/run-quality (admin). Score fields are null together
-    when no score is cached; ``doctor`` is null when no report was stored."""
+    when no score is cached; ``doctor`` is null when no report was stored, and
+    ``repair`` when no automatic repair ran."""
     run_id: str
     score: int | None = None
     band: QualityBand | None = None
@@ -925,6 +946,7 @@ class RunQualityReport(BaseModel):
     dimensions: list[QualityDimension] = []
     gates_fired: list[QualityGate] = []  # weight-0 rows whose cap fired
     doctor: RunDoctorReport | None = None
+    repair: RunRepairReport | None = None
 
 
 class DoctorRerunResult(BaseModel):

@@ -236,6 +236,31 @@ export interface RunDoctorReport {
  *  No lint key, score or Diagnostics finding; null when no report was stored. */
 export type RunFixList = Pick<RunDoctorReport, 'fix_list' | 'not_checked'>
 
+/** One problem the model review found and the automatic repair took up. */
+export interface RepairedFinding {
+  title: string
+  /** Null for protected data, like the quotes. */
+  why: string | null
+  fixed: boolean
+  /** Why it is still open; null when fixed. */
+  reason: string | null
+  source_quote: string | null
+  output_quote: string | null
+  /** Each applied correction, in plain words. */
+  changes: string[]
+}
+
+/** What the automatic repair did to the document (admin or staff only). */
+export interface RunRepairReport {
+  status: 'applied' | 'unchanged' | 'failed'
+  found: number
+  fixed: number
+  /** Empty when the change list was not stored. */
+  findings: RepairedFinding[]
+  /** Lines of the first document the corrected one lacks. */
+  lines_lost: string[]
+}
+
 /** GET /api/run/:id/run-quality (admin). Score fields are null together when no
  *  score is cached; `doctor` is null when no report was stored. */
 export interface RunQualityReport {
@@ -259,6 +284,8 @@ export interface RunQualityReport {
   /** Weight-0 rows whose cap fired. */
   gates_fired: QualityGate[]
   doctor: RunDoctorReport | null
+  /** Null when no automatic repair ran. */
+  repair: RunRepairReport | null
 }
 
 /** GET /api/run/:id/review-note. Never carries the score. */

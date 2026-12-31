@@ -641,10 +641,11 @@ _DOCTOR = {"findings": [
 ]}
 
 
-def _patch_quality(monkeypatch, score, doctor):
+def _patch_quality(monkeypatch, score, doctor, repair=None):
     from app.services import quality_score_service as svc
     monkeypatch.setattr(svc, "get_cached_score", lambda _rid: score)
     monkeypatch.setattr(svc, "get_doctor_report", lambda _rid: doctor)
+    monkeypatch.setattr(svc, "get_repair_changes", lambda _rid: repair)
 
 
 def test_run_quality_is_admin_only(client, db, seed_simple_mode, monkeypatch):
@@ -681,6 +682,22 @@ def test_run_quality_report_shape(client, db, seed_simple_mode, monkeypatch):
     assert body["doctor"]["counts"] == {"error": 1, "warn": 0, "info": 1}
 
 
+@pytest.mark.parametrize("score", [None, _CACHED_SCORE])
+def test_run_quality_carries_the_repair_and_the_owners_fix_list_does_not(
+        client, db, seed_simple_mode, monkeypatch, score):
+    users = _seed_admin_view(db)
+    doctor = {**_DOCTOR, "auto_repair": {"status": "applied", "findings": 1, "fixed": 1}}
+    changes = {"document_changed": True, "operations": [], "findings": [
+        {"id": "F1", "kind": "split", "why": "w", "status": "fixed"}]}
+    _patch_quality(monkeypatch, score, doctor, changes)
+    _auth(client, users["admin"])
+    repair = client.get("/api/run/ADM001/run-quality").json()["repair"]
+    assert (repair["status"], repair["fixed"], repair["findings"][0]["title"]) == ("applied", 1, "Entry cut in two")
+
+    _auth(client, users["alice"])  # alice owns ADM001
+    assert set(client.get("/api/run/ADM001/fix-list").json()) == {"fix_list", "not_checked"}
+
+
 def test_run_quality_parts_are_null_when_missing_not_an_error(client, db, seed_simple_mode, monkeypatch):
     users = _seed_admin_view(db)
     _patch_quality(monkeypatch, None, None)
@@ -690,7 +707,8 @@ def test_run_quality_parts_are_null_when_missing_not_an_error(client, db, seed_s
 
     assert resp.status_code == 200
     body = resp.json()
-    assert (body["score"], body["band"], body["doctor"], body["dimensions"]) == (None, None, None, [])
+    assert (body["score"], body["band"], body["doctor"], body["repair"], body["dimensions"]) == (
+        None, None, None, None, [])
     assert client.get("/api/run/NOSUCH/run-quality").status_code == 404
 
 

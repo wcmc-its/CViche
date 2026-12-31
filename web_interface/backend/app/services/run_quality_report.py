@@ -30,6 +30,7 @@ from app.services.quality_score_service import (
     ScoreColumns,
     ScoreSnapshot,
 )
+from app.services.repair_report import build_repair_report
 from unified_pipeline import (
     quality_score as scorer,  # noqa: E402  (path set by quality_score_service)
 )
@@ -1129,12 +1130,14 @@ def doctor_lint_for_cap(lint: str | None, doctor_raw: object) -> str | None:
     return lint
 
 
-def build_run_quality_report(run_id: str, score_raw: object, doctor_raw: object) -> RunQualityReport:
-    """Assemble the admin report; the score and doctor parts degrade to null
-    independently."""
+def build_run_quality_report(run_id: str, score_raw: object, doctor_raw: object,
+                             repair_raw: object = None) -> RunQualityReport:
+    """Assemble the admin report; the score, doctor and repair parts degrade to
+    null independently."""
+    repair = build_repair_report(doctor_raw, repair_raw)
     snapshot = qss.parse_score(score_raw)
     if snapshot is None:
-        return RunQualityReport(run_id=run_id, doctor=summarize_doctor(doctor_raw))
+        return RunQualityReport(run_id=run_id, doctor=summarize_doctor(doctor_raw), repair=repair)
     cap = qss.binding_cap(snapshot)
     source = cap_source(snapshot)
     cap_lint = doctor_lint_for_cap(source.lint, doctor_raw) if source else None
@@ -1154,4 +1157,5 @@ def build_run_quality_report(run_id: str, score_raw: object, doctor_raw: object)
         dimensions=[_dimension(d) for d in snapshot.dimensions],
         gates_fired=fired_zero_weight_gates(snapshot),
         doctor=summarize_doctor(doctor_raw, cap_lint),
+        repair=repair,
     )
