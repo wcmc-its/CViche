@@ -262,11 +262,11 @@ class LeadershipSection:
                     role = original_text
 
                 self._add_leadership_row(table, role, institution, dates)
+        self._row_receipts.end_entry()  # a later leadership row is not the last entry's (#534)
         printed = printed_words(' '.join(cell.text for row in table.rows for cell in row.cells))
         for entry, row in reparsed:
             if lines := unprinted_lines(entry['text'], printed):
                 self._keep_lines_under_row(row, entry, lines, lambda line: self._add_leadership_row(table, line, '', ''))
-        self._row_receipts.end_entry()  # a later leadership row is not the last entry's (#534)
 
     def _add_leadership_row(self, table, role: str, institution: str, dates: str) -> BaseOxmlElement:
         """Add a single row to leadership table, recorded against the entry

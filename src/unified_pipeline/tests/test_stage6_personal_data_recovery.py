@@ -1137,6 +1137,30 @@ def test_labelled_home_phone_never_fills_the_office_row(tmp_path):
     assert "555-0199" not in text
 
 
+def test_1222_the_form_label_and_number_in_two_table_cells_fill_their_own_rows(tmp_path):
+    """The WCM form writes the label in one table cell and the number in the
+    next, both rows in one entry whose `phone` is the office number: the
+    label did not reach across the bar, and the Cell phone row took the
+    office number (BKPIOV)."""
+    rows = _contact_rows(tmp_path, [
+        _a("Office telephone: | 555-555-0101\nCell phone: | 555-555-0102",
+           {"phone": "555-555-0101", "cell_phone": "555-555-0102"}),
+    ])
+    assert rows["Office telephone:"] == "555-555-0101"
+    assert rows["Cell phone:"] == "555-555-0102"
+
+
+def test_1222_a_home_number_in_its_own_table_cell_stays_withheld(tmp_path):
+    rows = _contact_rows(tmp_path, [
+        _a("Office telephone: | 555-555-0101", {"phone": "555-555-0101"}, idx=0),
+        _a("Home telephone: | 555-555-0199", {"phone": "555-555-0199"}, idx=1),
+        _a("Cell phone: | 555-555-0102", {"phone": "555-555-0102"}, idx=2),
+    ])
+    assert rows["Office telephone:"] == "555-555-0101"
+    assert rows["Cell phone:"] == "555-555-0102"
+    assert "555-555-0199" not in _all_text(tmp_path / "out.docx")
+
+
 def test_cell_as_the_first_word_of_a_program_name_is_not_a_label(tmp_path):
     rows = _contact_rows(tmp_path, [
         _a("Cell Biology Program, Tel. 555-0100", {"phone": "555-0100"}),

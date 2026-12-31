@@ -126,6 +126,27 @@ def test_moving_one_of_two_stacked_jobs_leaves_the_other_its_employer():
     assert not split_losses(kept, alone, TAKEN_APART, about_the_other)
 
 
+def test_a_committee_name_moved_to_the_blank_record_it_belongs_to_is_not_lost():
+    def cv(lead_place, next_place):
+        records = [{"leadership_role": "Member", "institution": "Example Lantern Committee"},
+                   {"leadership_role": "Lead", "institution": lead_place}]
+        text = "Member, Example Lantern Committee\nSample Bunting Committee\nMarsh Hearts Circle\nLead"
+        return _cv((1, text, {**records[-1], "stage4_records": records}),
+                   (2, "Circle Member", {"leadership_role": "Circle Member", "institution": next_place}))
+    was = cv("Sample Bunting Committee Marsh Hearts Circle", None)
+    now = cv("Sample Bunting Committee", "Marsh Hearts Circle")
+    split = {"op": "set_field", "entry": 1, "field": "extracted_fields.stage4_records", "finding": "F1"}
+    given = {"op": "set_field", "entry": 2, "field": "extracted_fields.institution",
+             "value": "Marsh Hearts Circle", "finding": "F1"}
+    assert not split_losses(was, now, [split, given], {})
+    lost = {"1": {"marsh", "hearts", "circle"}}
+    assert split_losses(was, now, [split], {}) == lost
+    assert split_losses(was, now, [split, {**given, "finding": "F2"}], {}) == lost
+    # The other record had a place already: it is written over, not filled.
+    assert split_losses(cv("Sample Bunting Committee Marsh Hearts Circle", "Example Board"), now,
+                        [split, given], {}) == lost
+
+
 def _idle(before, after, cv, ops):
     return perhaps_idle(before, after, cv, cv, [{**op, "finding": "F1"} for op in ops], HEADINGS)
 
