@@ -121,6 +121,7 @@ from docx.oxml.xmlchemy import BaseOxmlElement
 from docx.table import Table
 from docx.text.paragraph import Paragraph
 
+from unified_pipeline.core.render_check import entry_lines
 from unified_pipeline.core.template_boilerplate import (
     holds_words,
     is_source_boilerplate,
@@ -2835,6 +2836,24 @@ def write_row_subpoint(row: BaseOxmlElement, texts: tuple[str, ...],
     _insert_row_after(row, texts, revision)
     cells = (''.join(t.text or '' for t in tc.iter(qn('w:t'))) for tc in row.iter(qn('w:tc')))
     return ' '.join((*(' '.join(cell.split()) for cell in cells if cell.strip()), *texts))
+
+
+_PRINTED_WORD_RE = re.compile(r'[^\W_]+')
+# The month of "07/2018": a Dates cell shows years alone, so a line that
+# only adds the month says nothing its row does not.
+_NUMERIC_MONTH_RE = re.compile(r'\b\d{1,2}/(?=\d{4}\b)')
+
+
+def printed_words(text: str) -> set[str]:
+    """`text`'s letter and digit runs, case-folded."""
+    return set(_PRINTED_WORD_RE.findall(text.casefold()))
+
+
+def unprinted_lines(text: str, printed: set[str]) -> tuple[str, ...]:
+    """The lines of `text` that hold a word or a number not in `printed`, the
+    words a section's rows show (`printed_words`)."""
+    return tuple(line for line in entry_lines(text)
+                 if printed_words(_NUMERIC_MONTH_RE.sub('', line)) - printed)
 
 
 def write_after(element: BaseOxmlElement, texts: tuple[str, ...], revision: Revision,

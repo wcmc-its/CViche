@@ -321,9 +321,13 @@ _CELL_WORD_LABEL = (rf'\b(?:{_CELL_WORDS}|mob)\b{_COMBINED_WITH_ANOTHER_KIND}'
 _HOME_WORD_LABEL = rf'\bhome\b{_HOME_NOUN}{_LABEL_PUNCTUATION}'
 _CELL_LABEL_BEFORE_NUMBER = rf'(?:{_CELL_LETTER_LABEL}|{_CELL_WORD_LABEL})'
 _HOME_LABEL_BEFORE_NUMBER = rf'(?:{_HOME_LETTER_LABEL}|{_HOME_WORD_LABEL})'
+# The WCM form writes the label in one table cell and the number in the next,
+# "Cell phone: | 212-555-0100" (BKPIOV): the bar between them is no more than
+# a blank. Without it the form's Office number took the Cell phone row.
+_LABEL_TO_NUMBER_GAP = r'\s*(?:\|[ \t]*)?'
 _LABELLED_NUMBER_RE = re.compile(
     rf'(?:(?P<cell>{_CELL_LABEL_BEFORE_NUMBER})|(?P<home>{_HOME_LABEL_BEFORE_NUMBER}))'
-    rf'\s*(?P<number>{_PHONE_NUMBER_PATTERN})',
+    rf'{_LABEL_TO_NUMBER_GAP}(?P<number>{_PHONE_NUMBER_PATTERN})',
     re.IGNORECASE,
 )
 # A cell label written AFTER the number, "212-555-0100 (cell)". It outranks a

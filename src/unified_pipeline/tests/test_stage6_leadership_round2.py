@@ -48,6 +48,7 @@ from pathlib import Path
 
 import pytest
 from docx import Document
+from docx.oxml.ns import qn
 
 _SRC = Path(__file__).resolve().parents[2]
 if str(_SRC) not in sys.path:
@@ -682,3 +683,55 @@ class TestTheSchemaFieldWinsOverItsFallbacks:
                                                                                  institution):
         rows = _o_rows(_o_entry(leadership_role="Program Director", **fields))
         assert rows == [("Program Director", institution, _O_DATES)]
+
+
+def _stacked_roles(second_line="Lead | 2015 - present"):
+    """One table row stacking two roles, as stage 4 splits it into records.
+    The second committee's name wraps onto a line of its own."""
+    records = [{"leadership_role": "Member", "institution": "Zorblax Lantern Committee",
+                "start_date": "2012-07", "end_date": "2014"},
+               {"leadership_role": "Lead", "institution": "Quuxville Bunting Committee",
+                "start_date": "2015", "end_date": "present"}]
+    parent = {**_table_row_entry("Member, Zorblax Lantern Committee | Member | 07/2012 - 2014\n"
+                                 f"Quuxville Bunting Committee\n| {second_line}"),
+              "extracted_fields": {**records[-1], STAGE4_RECORDS_KEY: records}}
+    return fan_out_multi_record_entries([parent], FIELD_SCHEMAS, records_key=STAGE4_RECORDS_KEY)
+
+
+_STACKED_ROWS = [
+    ("Lead", "Quuxville Bunting Committee", format_date_range("2015", "present", "O")),
+    ("Member", "Zorblax Lantern Committee", format_date_range("2012-07", "2014", "O")),
+]
+
+
+class TestStackedRolesRenderOnceFromTheirFields:
+    """The last of stage 4's records keeps the parent's whole text;
+    re-parsing it printed every sibling again, cut at its line breaks
+    (BKPIOV). Sibling of section P's #2040."""
+
+    def _filled(self, entries, subpoints=False):
+        """The table's rows as cell texts, and each struck row's text."""
+        gen = _real_template_generator()
+        gen.supplementary_subpoints = subpoints
+        gen._fill_leadership(entries)
+        table = gen._find_table_after_paragraph(gen._find_paragraph_exact(CANONICAL_HEADER))
+        struck = ["".join(node.text or "" for node in row._tr.iter(qn("w:delText")))
+                  for row in table.rows]
+        rows = [tuple(cell.text for cell in row.cells) for row in table.rows[1:]]
+        return [row for row in rows if any(row)], [text for text in struck if text]
+
+    def test_each_role_is_one_row_and_a_numeric_month_is_not_kept(self):
+        # "07/2012" says only a month more than the row's 2012: nothing is kept.
+        assert self._filled(_stacked_roles()) == (_STACKED_ROWS, [])
+        assert self._filled(_stacked_roles(), subpoints=True) == (_STACKED_ROWS, [])
+
+    def test_a_line_no_row_prints_is_kept_struck_through(self):
+        rows, struck = self._filled(_stacked_roles("Lead, zqword | 2015 - present"), subpoints=True)
+        assert rows == _STACKED_ROWS
+        assert len(struck) == 1 and "zqword" in struck[0]
+
+    def test_with_subpoints_off_that_line_is_a_plain_row_under_its_role(self):
+        rows, struck = self._filled(_stacked_roles("Lead, zqword | 2015 - present"))
+        assert [row for row in rows if "zqword" not in " ".join(row)] == _STACKED_ROWS
+        assert "zqword" in rows[1][0] and len(rows) == 3
+        assert struck == []

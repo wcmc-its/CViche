@@ -60,7 +60,6 @@ import logging
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
 from typing import TypedDict
 
 from docx.oxml.xmlchemy import BaseOxmlElement
@@ -71,10 +70,8 @@ from unified_pipeline.core.render_check import entry_lines
 from ..dedup import _is_sibling_of
 from ..fan_out import (
     LAST_STAGE4_RECORD,
-    OWN_TEXT_KEY,
-    fallback_text,
     is_split_record,
-    record_text,
+    own_record_text,
 )
 from ..formatting import (
     _set_font,
@@ -95,9 +92,8 @@ from ..parsing import (
 from ..sorting import sort_entries_reverse_chronological
 from ..supplementary import (
     ADMINISTRATIVE_ACTIVITY_FIELDS,
-    Revision,
-    SubpointPlacement,
-    write_row_subpoint,
+    printed_words,
+    unprinted_lines,
 )
 
 logger = logging.getLogger(__name__)
@@ -288,18 +284,6 @@ def _names_nothing(fields: Mapping) -> bool:
                    if key not in _DATE_FIELDS)
 
 
-def _own_record_text(entry: _AdminActivityEntry) -> str:
-    """The line of the one record a fanned-out `entry` stands for: its own
-    text (`fallback_text`), except for the last of stage 4's records when it
-    has no line of its own (`OWN_TEXT_KEY` None): then the line built from
-    its fields (`record_text`), never the parent's whole text, which is every
-    sibling's line too."""
-    marker = entry.get(LAST_STAGE4_RECORD)
-    if isinstance(marker, Mapping) and marker.get(OWN_TEXT_KEY) is None:
-        return record_text(entry)
-    return fallback_text(entry)
-
-
 def _row_role(entry: _AdminActivityEntry, role: str) -> str:
     """The Role cell of a P row: stage 4's `role`, except on a row that is
     not a seat on a committee (`names_non_seat_activity`, #1580), which shows
@@ -357,14 +341,6 @@ def _routes_to_line_parser(text: str, activity: str, dates: str) -> bool:
             or (not structured_complete and '|' in text))
 
 
-_TOKEN_RE = re.compile(r'[^\W_]+')
-
-
-def _tokens(text: str) -> set[str]:
-    """`text`'s letter and digit runs, case-folded."""
-    return set(_TOKEN_RE.findall(text.casefold()))
-
-
 def _is_family(entry: Mapping, other: Mapping) -> bool:
     """Whether `other` is `entry` or, for the last of stage 4's records, one
     of its earlier records (`_is_sibling_of`)."""
@@ -397,20 +373,20 @@ def _unrendered_source_lines(
       a neighbouring row) is kept here instead. Any other text is left to
       the sub-point pass's own rules, as before.
     """
-    printed = set().union(*(_tokens(' '.join(cells)) for _entry, cells in rows))
+    printed = printed_words(' '.join(' '.join(cells) for _entry, cells in rows))
     unrendered = []
     for entry in entries:
         raw_fields = entry.get('extracted_fields')
         fields = raw_fields if isinstance(raw_fields, Mapping) else {}
         text = str(entry.get('text') or '')
         if not is_split_record(entry) and _is_source_header_row(fields, text):
-            lines = [text.strip()]
+            lines = (text.strip(),)
         elif LAST_STAGE4_RECORD in entry and _parent_text_was_reparsed(entry, fields, text):
-            lines = [line for line in entry_lines(text) if _tokens(line) - printed]
+            lines = unprinted_lines(text, printed)
         else:
             continue
         if lines:
-            unrendered.append((entry, tuple(lines)))
+            unrendered.append((entry, lines))
     return unrendered
 
 
@@ -460,28 +436,8 @@ class AdministrativeActivitiesSection:
             # row when it wrote none (a source header row).
             anchor = next((tr for other, tr in reversed(written) if _is_family(entry, other)),
                           table.rows[0]._tr)
-            self._add_unrendered_lines(table, anchor, entry, lines)
-
-    def _add_unrendered_lines(self, table: Table, anchor: BaseOxmlElement,
-                              entry: _AdminActivityEntry, lines: tuple[str, ...]) -> None:
-        """Source lines no P row prints (`_unrendered_source_lines`), under
-        `anchor`. With sub-points on (`supplementary_subpoints` and track
-        changes) they are the entry's tracked-deleted sub-point, recorded as
-        the positions writer records its duties (`_add_title_duties`), so the
-        sub-point pass, the overflow routing and the #221 recovery read them
-        as already offered. Otherwise they are plain rows, a line each."""
-        if not (self.supplementary_subpoints and self.emit_track_changes):
-            for line in reversed(lines):
-                anchor.addnext(self._add_committee_row(table, line, '', ''))
-            return
-        revision = Revision(self._revision_id, datetime.now().strftime('%Y-%m-%dT%H:%M:%SZ'))
-        texts = tuple(self._sanitize_run_text(line) for line in lines)
-        self._subpoint_lines.append(write_row_subpoint(anchor, texts, revision))
-        self._subpoint_entry_ids.add(id(entry))
-        self._subpoint_placements.append(SubpointPlacement(
-            entry.get('element_idx_start'), entry.get('taxonomy_code'), texts))
-        self._revision_id = revision.next_id
-        self.stats['track_changes_added'] += 1
+            self._keep_lines_under_row(
+                anchor, entry, lines, lambda line: self._add_committee_row(table, line, '', ''))
 
     def _parse_administrative_activity_rows(
         self, sorted_entries: list[_AdminActivityEntry]
@@ -504,7 +460,7 @@ class AdministrativeActivitiesSection:
             fields = raw_fields if isinstance(raw_fields, Mapping) else {}
             taxonomy_code = entry.get('taxonomy_code', 'P')
             # A record fanned out of a multi-record entry is ONE record, read
-            # from its own line (`_own_record_text`) and never re-parsed: the
+            # from its own line (`own_record_text`) and never re-parsed: the
             # last of stage 4's records keeps the parent's whole text, every
             # sibling's line, and reading that rendered each sibling a second
             # time, its names and dates paired by position (#2040). A record
@@ -512,7 +468,7 @@ class AdministrativeActivitiesSection:
             # source header row is no committee; the lines either leaves
             # unprinted are kept by `_unrendered_source_lines`.
             split = is_split_record(entry)
-            original_text = _own_record_text(entry) if split else entry.get('text', '')
+            original_text = own_record_text(entry) if split else entry.get('text', '')
             if (split and _names_nothing(fields)) or _is_source_header_row(fields, original_text):
                 continue
 

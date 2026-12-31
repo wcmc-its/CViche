@@ -1791,6 +1791,18 @@ def record_text(entry: Mapping[str, Any]) -> str:
     return str(entry.get('text') or '')
 
 
+def own_record_text(entry: Mapping[str, Any]) -> str:
+    """The line of the one record a fanned-out `entry` stands for: its own
+    text (`fallback_text`), except for the last of stage 4's records when it
+    has no line of its own (`OWN_TEXT_KEY` None): then the line built from
+    its fields (`record_text`), never the parent's whole text, which is every
+    sibling's line too."""
+    marker = entry.get(LAST_STAGE4_RECORD)
+    if isinstance(marker, Mapping) and marker.get(OWN_TEXT_KEY) is None:
+        return record_text(entry)
+    return fallback_text(entry)
+
+
 def fan_out_multi_record_entries(
         entries: Sequence[Mapping[str, Any]],
         schema_fields: Mapping[str, Mapping[str, Any]],

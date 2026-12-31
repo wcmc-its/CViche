@@ -3928,6 +3928,28 @@ Return ONLY a JSON object: {{"scope": "Regional" | "National" | "International"}
             except ValueError:
                 pass  # Already removed or not in body
 
+    def _keep_lines_under_row(self, row: BaseOxmlElement, entry: Mapping[str, Any], lines: tuple[str, ...],
+                              add_row: Callable[[str], BaseOxmlElement]) -> None:
+        """Source lines no row of `entry`'s section prints, under its `row`
+        (#2040). With sub-points on (`supplementary_subpoints` and track
+        changes) they are the entry's tracked-deleted sub-point, recorded as
+        the positions writer records its duties (`_add_title_duties`), so the
+        sub-point pass, the overflow routing and the #221 recovery read them
+        as already offered. Otherwise they are plain rows, a line each,
+        written by the section's own `add_row`."""
+        if not (self.supplementary_subpoints and self.emit_track_changes):
+            for line in reversed(lines):
+                row.addnext(add_row(line))
+            return
+        revision = supplementary.Revision(self._revision_id, datetime.now().strftime('%Y-%m-%dT%H:%M:%SZ'))
+        texts = tuple(self._sanitize_run_text(line) for line in lines)
+        self._subpoint_lines.append(supplementary.write_row_subpoint(row, texts, revision))
+        self._subpoint_entry_ids.add(id(entry))
+        self._subpoint_placements.append(supplementary.SubpointPlacement(
+            entry.get('element_idx_start'), entry.get('taxonomy_code'), texts))
+        self._revision_id = revision.next_id
+        self.stats['track_changes_added'] += 1
+
     def _clear_table_data(self, table: Table, keep_header: bool = True):
         """Record, then clear all data rows from `table`.
 

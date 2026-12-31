@@ -232,12 +232,19 @@ def split_losses(original: WorkingCopy, corrected: WorkingCopy, ops: Sequence[Op
                  quotes: Mapping[str, str]) -> dict[str, set[str]]:
     """Per entry that held several records, the words of a place they share
     that a correction took from a record its finding does not quote. Moving
-    one of two stacked jobs must leave the other its employer."""
+    one of two stacked jobs must leave the other its employer. A name the same
+    finding wrote in another entry's blank place was in the wrong record, and
+    is not lost."""
     old, new = _by_id(original.entries), _by_id(corrected.entries)
     out: dict[str, set[str]] = {}
     for idx in dict.fromkeys(str(op["entry"]) for op in ops if op["op"] == "set_field"):
         records = _records(old[idx]) if idx in old and idx in new else []
         quoted = tokens(" ".join(quotes.get(str(op.get("finding")), "") for op in ops if str(op.get("entry")) == idx))
+        findings = {op.get("finding") for op in ops if str(op.get("entry")) == idx}
+        moved = [tokens(op.get("value") or "") for op in ops
+                 if op["op"] == "set_field" and str(op["entry"]) != idx and op.get("finding") in findings
+                 and str(op["entry"]) in old and op["field"].split(".")[-1] in _PLACE_FIELDS
+                 and not leaves(value_at(old[str(op["entry"])], op["field"]))]
         for record in records if len(records) > 1 else []:
             title = title_field(record)
             if title is None or tokens(record[title]) <= quoted:
@@ -246,7 +253,7 @@ def split_losses(original: WorkingCopy, corrected: WorkingCopy, ops: Sequence[Op
             for name in _PLACE_FIELDS if now is not None else ():
                 was, left = tokens(record.get(name) or ""), tokens(now.get(name) or "")
                 lost = (was - tokens(" ".join(leaves(now)))) & stated(old[idx].get("text"))
-                if left < was and len(lost) > 1:
+                if left < was and len(lost) > 1 and not any(lost <= words for words in moved):
                     out.setdefault(idx, set()).update(lost)
     return out
 
