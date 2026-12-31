@@ -71,6 +71,7 @@ STAGE_TO_PURPOSES: dict[str, dict[str, list[str]]] = {
     '5d': {'exact': ['stage_5d', 'stage_5d_citation_formatting'],
            'prefix': ['citation_formatter']},
     '6':  {'exact': ['stage_6'], 'prefix': []},
+    '7':  {'exact': ['doctor_model_review', 'auto_repair'], 'prefix': []},
 }
 
 # Filename: {YYYY-MM-DD}_{HH-MM-SS}_{purpose}_{12 hex chars}[_READABLE|_RESPONSE].{ext}

@@ -29,7 +29,8 @@ from app.pipeline.step_registry import STEP_REGISTRY
 RUN_ID = "RESUMET"
 # stage_id of each step number, in execution order.
 STAGE_BY_STEP = {sd.number: sd.stage_id for sd in STEP_REGISTRY}
-LAST_STEP = max(STAGE_BY_STEP)  # Stage 6 == step 12
+# The last pipeline stage; the check step after it always resumes from here.
+LAST_STEP = next(sd.number for sd in STEP_REGISTRY if sd.stage_id == "6")
 
 
 class _FakeStorage:
@@ -69,7 +70,7 @@ def _output_paths(tmp_path):
 
 
 def _seed_steps(db, complete_through, cost_each=1.0):
-    """Seed a Run plus 12 Step rows; steps 1..complete_through are complete
+    """Seed a Run plus one Step row per registry step; steps 1..complete_through are complete
     (with a cost), the rest pending (cost NULL). The run's total_cost mirrors
     the sum of the completed steps, as it would in production."""
     db.add(Run(id=RUN_ID, filename="cv.docx", file_type="docx", status="failed",
@@ -120,6 +121,20 @@ def test_all_prior_present_locally_resumes_at_requested_step(db, tmp_path):
         s for n, s in STAGE_BY_STEP.items() if n < LAST_STEP
     }
     assert orch.total_cost == pytest.approx(LAST_STEP - 1)  # run.total_cost, no back-up
+
+
+def test_a_retry_of_the_check_step_builds_the_document_again(db, tmp_path):
+    """The repair needs stage 6's render call from this process, so stage 6 runs
+    again even with its document on disk, and its first cost is not counted twice."""
+    _seed_steps(db, complete_through=LAST_STEP)
+    for path in _output_paths(tmp_path).values():
+        _write(path)
+
+    orch, _, effective = _run_prepare(db, tmp_path, LAST_STEP + 1, _FakeStorage())
+
+    assert effective == LAST_STEP
+    assert "6" not in orch.stage_outputs and "5d" in orch.stage_outputs
+    assert orch.total_cost == pytest.approx(LAST_STEP - 1)
 
 
 def test_missing_local_output_rehydrated_from_storage(db, tmp_path):

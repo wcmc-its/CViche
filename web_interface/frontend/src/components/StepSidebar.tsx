@@ -16,7 +16,7 @@ interface StepSidebarProps {
   stepStartTimes: Record<number, number>
 }
 
-// The pipeline's stages grouped into the six phases shown to the user.
+// The pipeline's stages grouped into the seven phases shown to the user.
 const PHASE_DEFS: { name: string; stages: string[] }[] = [
   { name: 'Read structure', stages: ['1a', '1b'] },
   { name: 'Split entries', stages: ['2'] },
@@ -24,6 +24,7 @@ const PHASE_DEFS: { name: string; stages: string[] }[] = [
   { name: 'Extract fields', stages: ['4', '4.5'] },
   { name: 'Enrich', stages: ['5', '5b', '5c', '5d'] },
   { name: 'Assemble', stages: ['6'] },
+  { name: 'Check', stages: ['7'] },
 ]
 
 export interface Phase<T> {

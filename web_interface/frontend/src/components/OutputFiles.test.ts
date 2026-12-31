@@ -41,6 +41,13 @@ describe('finalDocuments', () => {
     expect(finalDocuments([{ output_files: undefined }, STEP])).toEqual({ docx: 'ABC_wcm.docx', review: 'ABC_wcm_review.docx' })
   })
 
+  it('finds the review copy the check step lists, whether or not that step corrected the document', () => {
+    const written = { output_files: JSON.stringify(['/o/ABC_wcm.docx']) }
+    const expected = { docx: 'ABC_wcm.docx', review: 'ABC_wcm_review.docx' }
+    expect(finalDocuments([written, { output_files: JSON.stringify(['/o/ABC_wcm_review.docx']) }])).toEqual(expected)
+    expect(finalDocuments([written, STEP])).toEqual(expected)
+  })
+
   it('gives no review copy when none was written, and nothing before the document exists', () => {
     expect(finalDocuments([{ output_files: JSON.stringify(['/o/ABC_wcm.docx']) }])).toEqual({ docx: 'ABC_wcm.docx', review: null })
     expect(finalDocuments([{ output_files: 'not json' }])).toBeNull()

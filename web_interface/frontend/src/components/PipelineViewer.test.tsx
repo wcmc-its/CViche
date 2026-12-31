@@ -93,6 +93,17 @@ describe('PipelineViewer while the finished document is being checked', () => {
     expect(document.querySelector('a[href$="DEMO01_wcm.docx"]')).toBeNull()
   })
 
+  it('says so while the check step runs, and that step never lists the document', () => {
+    const check = { ...step('running'), step_number: 2, step_name: 'Check and Repair', stage_id: '7' }
+    view.runStatus = { ...RUN_STATUS, steps: [step('complete'), check] }
+    const { unmount } = render(<PipelineViewer runId={RUN_ID} onBack={() => {}} />)
+    expect(screen.getByText(CHECKING_DOCUMENT_NOTE)).toBeTruthy()
+    unmount()
+    view.runStatus = { ...RUN_STATUS, steps: [{ ...check, step_number: 1, status: 'complete' }, step('complete')] }
+    render(<PipelineViewer runId={RUN_ID} onBack={() => {}} />)
+    expect(document.querySelector('a[href$="DEMO01_wcm.docx"]')).toBeNull()
+  })
+
   it.each([['a step still runs', 'running', 'running'], ['the run is complete', 'complete', 'complete'],
     ['the run was cancelled', 'cancelled', 'complete']] as const)('says nothing once %s', (_when, run, last) => {
     view.runStatus = { ...RUN_STATUS, status: run, steps: [step(last)] }

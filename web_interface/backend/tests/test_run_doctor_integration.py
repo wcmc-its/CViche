@@ -6,7 +6,7 @@ marked complete:
 
   * CVICHE_RUN_DOCTOR=0 disables it (no doctor call, no report file);
   * default-on: the report JSON is written under the pipeline outputs dir
-    (stage_7_doctor/<uid>_doctor.json), registered on the final step's
+    (stage_7_doctor/<uid>_doctor.json), registered on the check step's
     output_files, and summarized as a "Doctor" fact on the terminal Teams card;
   * a doctor crash is logged and swallowed -- the run still completes and the
     terminal notification still goes out (without the Doctor line).
@@ -58,14 +58,15 @@ def _orchestrator(monkeypatch, tmp_path, db, run_id):
     tmp_path so the doctor report never lands in the repo's outputs dir."""
     from app.models import Run, Step
     from app.pipeline import orchestrator as orch
+    from app.pipeline.step_registry import CHECK_STAGE_ID, get_step_by_stage_id
 
     db.add(Run(
         id=run_id, filename="cv.docx", file_type="docx", status="running",
         started_at=datetime(2026, 7, 1, 12, 0, 0),
     ))
-    # The final (stage 6) step row the doctor report gets attached to.
+    # Stage 6's step row; the check step adds its own.
     db.add(Step(
-        run_id=run_id, step_number=12, step_name="WCM Template Population",
+        run_id=run_id, step_number=12, stage_id="6", step_name="WCM Template Population",
         status="complete", output_files=json.dumps(["/x/cv_wcm.docx"]),
     ))
     db.commit()
@@ -73,14 +74,35 @@ def _orchestrator(monkeypatch, tmp_path, db, run_id):
     monkeypatch.setattr(orch, "event_emitter", AsyncMock())
     monkeypatch.setattr(
         orch, "STEP_REGISTRY",
-        [SimpleNamespace(number=1, stage_id="1a", name="Hierarchy Extraction")],
+        [SimpleNamespace(number=1, stage_id="1a", name="Hierarchy Extraction"),
+         get_step_by_stage_id(CHECK_STAGE_ID)],
     )
 
     o = orch.PipelineOrchestrator(run_id, tmp_path / f"{run_id}.docx", db)
     monkeypatch.setattr(o, "_copy_to_pipeline_input", lambda: str(tmp_path / "cv.docx"))
-    monkeypatch.setattr(o, "execute_step", AsyncMock())
+    execute_step = o.execute_step
+
+    async def only_the_check_step(number, stage_id, cv_path):
+        if stage_id == CHECK_STAGE_ID:
+            await execute_step(number, stage_id, cv_path)
+
+    monkeypatch.setattr(o, "execute_step", only_the_check_step)
     monkeypatch.setattr(o, "pipeline_output_dir", tmp_path / "outputs")
     return o
+
+
+def _check(o):
+    """Run the check step alone."""
+    from app.pipeline.step_registry import CHECK_STAGE_ID, get_step_by_stage_id
+
+    asyncio.run(o.execute_step(get_step_by_stage_id(CHECK_STAGE_ID).number, CHECK_STAGE_ID, ""))
+
+
+def _check_row(db, run_id):
+    from app.models import Step
+
+    db.expire_all()
+    return db.query(Step).filter(Step.run_id == run_id, Step.stage_id == "7").one()
 
 
 def _capture_posts(monkeypatch):
@@ -128,7 +150,7 @@ def test_doctor_runs_by_default_and_publishes(monkeypatch, tmp_path, db):
     """Knob unset: the report is written where the stage-JSON viewer serves
     pipeline outputs, attached to the final step's output_files, and the
     terminal Teams card carries the Doctor summary line."""
-    from app.models import Run, Step
+    from app.models import Run
 
     monkeypatch.delenv("CVICHE_RUN_DOCTOR", raising=False)
     monkeypatch.setenv("CVICHE_TEAMS_WEBHOOK_URL", "https://webhook.example/teams")
@@ -153,11 +175,10 @@ def test_doctor_runs_by_default_and_publishes(monkeypatch, tmp_path, db):
     report = tmp_path / "outputs" / "stage_7_doctor" / "DOC_ON_doctor.json"
     assert json.loads(report.read_text()) == payload
 
-    # Registered on the final step's output_files (what the viewer lists),
-    # without clobbering the existing stage-6 output.
-    step = db.query(Step).filter(Step.run_id == "DOC_ON").first()
+    # Registered on the check step's output_files (what the viewer lists).
+    step = _check_row(db, "DOC_ON")
     files = json.loads(step.output_files)
-    assert files == ["/x/cv_wcm.docx", str(report)]
+    assert files == [str(report)]
 
     # Two cards posted (started + terminal); the terminal one has the line.
     notifications.flush()
@@ -184,7 +205,6 @@ def test_doctor_publishes_the_review_copy_beside_its_report(monkeypatch, tmp_pat
     report and mirrored to storage with it; the clean document is untouched."""
     from docx import Document
 
-    from app.models import Step
 
     monkeypatch.delenv("CVICHE_RUN_DOCTOR", raising=False)
     payload = _doctor_payload()
@@ -196,13 +216,13 @@ def test_doctor_publishes_the_review_copy_beside_its_report(monkeypatch, tmp_pat
     persisted = []
     monkeypatch.setattr(o, "_persist_outputs_to_storage", persisted.extend)
 
-    asyncio.run(o._run_doctor())
+    _check(o)
 
     report = tmp_path / "outputs" / "stage_7_doctor" / "DOC_RV_doctor.json"
     review = clean.with_name("DOC_RV_wcm_review.docx")
     comment_map = clean.with_name("DOC_RV_wcm_review_comments.json")  # #1654
-    files = json.loads(db.query(Step).filter(Step.run_id == "DOC_RV").first().output_files)
-    assert files == ["/x/cv_wcm.docx", str(report), str(review), str(comment_map)]
+    files = json.loads(_check_row(db, "DOC_RV").output_files)
+    assert files == [str(report), str(review), str(comment_map)]
     assert persisted == [str(report), str(review), str(comment_map)]
     assert json.loads(comment_map.read_text()) == []  # the one finding is a review note, not a comment
     # The quoted text is not in the document, so it is a review note: the
@@ -242,7 +262,7 @@ def test_the_review_copy_reads_the_runs_stage4_artifact_for_the_owner_role_fix(m
     o = _orchestrator(monkeypatch, tmp_path, db, "DOC_PI")
     monkeypatch.setattr(o, "_persist_outputs_to_storage", lambda files: None)
 
-    asyncio.run(o._run_doctor())
+    _check(o)
 
     review = Document(str(clean.with_name("DOC_PI_wcm_review.docx")))
     role_cell = review.tables[0].rows[2].cells[1]._tc
@@ -273,7 +293,7 @@ def test_a_corrupt_stage4_artifact_leaves_the_review_copy_comments_only(monkeypa
     monkeypatch.setattr(o, "_persist_outputs_to_storage", lambda files: None)
 
     with caplog.at_level(logging.WARNING):
-        asyncio.run(o._run_doctor())
+        _check(o)
 
     review = Document(str(clean.with_name("DOC_BAD4_wcm_review.docx")))
     assert [c.author for c in review.comments] == [COMMENT_AUTHOR, REVIEW_NOTES_AUTHOR]
@@ -286,7 +306,6 @@ def test_a_run_with_nothing_to_flag_still_publishes_its_review_copy(monkeypatch,
     and mirrored anyway, closing with what CViche does not check."""
     from docx import Document
 
-    from app.models import Step
     from app.services.review_comments import NOT_CHECKED_TITLE, REVIEW_NOTES_AUTHOR
 
     monkeypatch.delenv("CVICHE_RUN_DOCTOR", raising=False)
@@ -297,17 +316,16 @@ def test_a_run_with_nothing_to_flag_still_publishes_its_review_copy(monkeypatch,
     persisted = []
     monkeypatch.setattr(o, "_persist_outputs_to_storage", persisted.extend)
 
-    asyncio.run(o._run_doctor())
+    _check(o)
 
     review = clean.with_name("DOC_QT_wcm_review.docx")
-    files = json.loads(db.query(Step).filter(Step.run_id == "DOC_QT").first().output_files)
+    files = json.loads(_check_row(db, "DOC_QT").output_files)
     assert str(review) in files and str(review) in persisted
     (notes,) = [c for c in Document(str(review)).comments if c.author == REVIEW_NOTES_AUTHOR]
     assert [p.text for p in notes.paragraphs][1] == NOT_CHECKED_TITLE
 
 
 def test_an_unreadable_document_still_publishes_the_report(monkeypatch, tmp_path, db, caplog):
-    from app.models import Step
 
     monkeypatch.delenv("CVICHE_RUN_DOCTOR", raising=False)
     monkeypatch.setattr(run_doctor_mod, "run_doctor", lambda *a, **k: _doctor_payload())
@@ -316,11 +334,11 @@ def test_an_unreadable_document_still_publishes_the_report(monkeypatch, tmp_path
     monkeypatch.setattr(o, "_persist_outputs_to_storage", lambda files: None)
 
     with caplog.at_level(logging.WARNING):
-        asyncio.run(o._run_doctor())
+        _check(o)
 
     report = tmp_path / "outputs" / "stage_7_doctor" / "DOC_BAD_doctor.json"
-    files = json.loads(db.query(Step).filter(Step.run_id == "DOC_BAD").first().output_files)
-    assert files == ["/x/cv_wcm.docx", str(report)]
+    files = json.loads(_check_row(db, "DOC_BAD").output_files)
+    assert files == [str(report)]
     assert any("Review-comment docx failed" in r.message for r in caplog.records)
 
 
@@ -481,7 +499,7 @@ def test_the_score_sees_the_report_the_doctor_just_stored(monkeypatch, tmp_path,
     storage = _ScoreStorage()
     _score_against(monkeypatch, storage)
 
-    async def _doctor_stores_its_report():
+    async def _doctor_stores_its_report(step_number, files):
         storage.files[f"outputs/DOC{svc.DOCTOR_SUFFIX}"] = b"{}"
         return _doctor_payload()
 
@@ -557,7 +575,7 @@ def test_the_review_prompt_logs_reach_run_storage(monkeypatch, tmp_path, db):
     o = _orchestrator(monkeypatch, tmp_path, db, "DOC_PL")
     monkeypatch.setattr(o, "_persist_outputs_to_storage", lambda files: None)
 
-    asyncio.run(o._run_doctor())
+    _check(o)
 
     assert uploaded == [("DOC_PL", "prompt_logs/doctor_model_review_ab12.json")]
 
@@ -643,7 +661,6 @@ def test_the_corrected_document_becomes_the_runs(monkeypatch, tmp_path, db):
     """The finished document, its report and its review copy are the corrected
     one's; staff keep the first document and the list of changes; all of it is
     in place, and paid for, before the run says complete."""
-    from app.models import Step
     from unified_pipeline.repair.auto_repair import RepairOutcome
 
     status_during = []
@@ -674,12 +691,15 @@ def test_the_corrected_document_becomes_the_runs(monkeypatch, tmp_path, db):
     assert (report["auto_repair"]["status"], report["auto_repair"]["fixed"], report["auto_repair"]["cost"]) == (
         "applied", 1, 0.25)
 
-    listed = {Path(f).name for f in json.loads(db.query(Step).filter(Step.run_id == "REP_OK").first().output_files)}
+    listed = {Path(f).name for f in json.loads(_check_row(db, "REP_OK").output_files)}
     assert {"REP_OK_unrepaired.docx", "REP_OK_repair_changes.json", "REP_OK_doctor.json",
             "REP_OK_wcm_review.docx"} <= listed
     assert {str(document.with_name(f"REP_OK_{name}")) for name in (
         "wcm.docx", "unrepaired.docx", "render_warnings.json", "repair_changes.json")} <= set(o.persisted)
     assert not list((tmp_path / "outputs").glob(".repair_*"))
+    row = _check_row(db, "REP_OK")
+    assert (row.step_name, row.status, row.cost) == ("Check and Repair", "complete", 0.75)
+    assert row.started_at and row.completed_at and row.duration_seconds is not None
 
 
 def _raises(error):
@@ -719,6 +739,8 @@ def test_a_repair_that_fails_delivers_the_first_document(monkeypatch, tmp_path, 
     report = json.loads((tmp_path / "outputs" / "stage_7_doctor" / "REP_BAD_doctor.json").read_text())
     assert [f["message"] for f in report["findings"]] == REVIEWED and report["auto_repair"]["status"] == "failed"
     assert document.with_name("REP_BAD_wcm_review.docx").exists()
+    row = _check_row(db, "REP_BAD")
+    assert (row.status, row.cost, row.error_message) == ("complete", 0.75, None)
     assert not list((tmp_path / "outputs").glob(".repair_*"))
 
 
@@ -806,6 +828,33 @@ def test_a_corrected_document_that_cannot_be_put_in_place_is_not_reported(monkey
 
     assert _run_row(db, "REP_FULL").status == "complete" and document.read_bytes() == before
     assert json.loads(document.with_name("REP_FULL_repair_changes.json").read_text())["document_changed"] is False
+
+
+def test_a_corrected_document_is_stored_even_when_its_report_cannot_be_written(monkeypatch, tmp_path, db):
+    """Downloads come from storage: the first document there would not be the one in place."""
+    from unified_pipeline.repair.auto_repair import RepairOutcome
+
+    o, document = _with_repair(monkeypatch, tmp_path, db, "REP_NOREP", lambda work_dir, check, usage: RepairOutcome(
+        _write_corrected(work_dir, "REP_NOREP"), frozenset({0}), _changes("REP_NOREP")))
+
+    def disk_full(payload):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(o, "_write_doctor_report", disk_full)
+    asyncio.run(o.execute())
+
+    assert _run_row(db, "REP_NOREP").status == "complete"
+    assert _text(document) == ["Corrected Medical College"] and str(document) in o.persisted
+
+
+def test_the_stage_timeout_does_not_fail_the_check_step(monkeypatch, tmp_path, db):
+    import time
+
+    from app.pipeline import orchestrator as orch
+
+    monkeypatch.setattr(orch, "_get_stage_timeout_seconds", lambda: 0.01)
+    o, _ = _with_repair(monkeypatch, tmp_path, db, "REP_LONG", lambda *_: time.sleep(0.1))
+    asyncio.run(o.execute())
+    assert _run_row(db, "REP_LONG").status == _check_row(db, "REP_LONG").status == "complete"
 
 
 def test_the_corrected_document_is_put_in_place_last(monkeypatch, tmp_path):

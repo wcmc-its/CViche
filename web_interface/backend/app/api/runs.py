@@ -716,7 +716,7 @@ def retry_step(
 
     Re-runs the failed stage and every stage after it, reusing the outputs of
     the earlier completed stages already on disk. Cheaper than a full restart,
-    which re-runs all 12 stages from the uploaded file.
+    which re-runs every step from the uploaded file.
 
     Resuming depends on the prior stages' outputs still being present on this
     pod's filesystem. If the pod recycled since the original run those are gone

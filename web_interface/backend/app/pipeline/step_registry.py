@@ -19,7 +19,8 @@ web_interface/backend/tests/test_step_registry_contract.py::
 test_registry_order_matches_run_full_pipeline_driver compares this module's
 order against run_full_pipeline.get_stage_order() directly, so one driver
 adding/reordering/removing a stage without the other fails that test instead
-of silently drifting progress reporting.
+of silently drifting progress reporting. CHECK_STAGE_ID is this driver's own and
+exempt.
 """
 from dataclasses import dataclass
 from typing import TypedDict
@@ -29,7 +30,7 @@ from typing import TypedDict
 class StepDefinition:
     """Definition of a pipeline step."""
     number: int
-    stage_id: str  # e.g., '1a', '1b', '2', '3a', '3b', '4', '4.5', '5', '5b', '5c', '5d', '6'
+    stage_id: str  # e.g., '1a', '1b', '2', '3a', '3b', '4', '4.5', '5', '5b', '5c', '5d', '6', '7'
     name: str
     description: str
     uses_llm: bool = False
@@ -38,8 +39,13 @@ class StepDefinition:
     estimated_seconds: int = 30  # Estimated duration in seconds for time-based progress
 
 
-# Define all 12 steps - matches run_full_pipeline.py's own stage order
-# (enforced by test_step_registry_contract.py, see module docstring above).
+#: The step after the last pipeline stage: the run doctor and the automatic
+#: repair. Only the web driver has it; run_full_pipeline.py ends at stage 6.
+CHECK_STAGE_ID = '7'
+
+# The 12 pipeline stages match run_full_pipeline.py's own stage order
+# (enforced by test_step_registry_contract.py, see module docstring above);
+# CHECK_STAGE_ID follows them.
 # Weights and estimated_seconds based on empirical observation (~8 min total processing)
 # Total weight = 100, distributed proportionally to typical duration
 STEP_REGISTRY: tuple[StepDefinition, ...] = (
@@ -50,7 +56,7 @@ STEP_REGISTRY: tuple[StepDefinition, ...] = (
         description="LLM-powered hierarchical segmentation. Extracts section headers and structure from CV document using GPT. "
                     "Identifies all sections (Education, Publications, Grants, etc.) and their hierarchical relationships.",
         uses_llm=True,
-        weight=15.0,  # Major LLM stage - ~15% of total time
+        weight=12.0,  # Major LLM stage
         estimated_seconds=70
     ),
     StepDefinition(
@@ -60,7 +66,7 @@ STEP_REGISTRY: tuple[StepDefinition, ...] = (
         description="Maps headers to element indices (no LLM). Creates index mappings between extracted headers "
                     "and Word document paragraph indices. Handles synthetic headers and creates 'Personal Data' preamble.",
         uses_llm=False,
-        weight=2.0,  # Fast non-LLM stage
+        weight=1.6,  # Fast non-LLM stage
         estimated_seconds=10
     ),
     StepDefinition(
@@ -70,7 +76,7 @@ STEP_REGISTRY: tuple[StepDefinition, ...] = (
         description="Extracts individual entries from each section. Identifies entry boundaries within sections "
                     "(publications, positions, grants, etc.) achieving 100% document coverage. Entry types: paragraph, table, table_row, header, break.",
         uses_llm=False,
-        weight=3.0,  # Fast extraction
+        weight=2.4,  # Fast extraction
         estimated_seconds=15
     ),
     StepDefinition(
@@ -80,7 +86,7 @@ STEP_REGISTRY: tuple[StepDefinition, ...] = (
         description="Maps CV section headers to WCM taxonomy codes using LLM. Assigns codes like S1 (Peer-Reviewed Articles), "
                     "B1 (Education), M2A (Active Grants) with confidence weights. Supports multi-code mappings for ambiguous headers.",
         uses_llm=True,
-        weight=10.0,  # LLM taxonomy mapping
+        weight=8.0,  # LLM taxonomy mapping
         estimated_seconds=50
     ),
     StepDefinition(
@@ -91,7 +97,7 @@ STEP_REGISTRY: tuple[StepDefinition, ...] = (
                     "Includes 10-step post-classification correction pipeline for systematic error correction. "
                     "T-validation gate reclassifies uncertain entries.",
         uses_llm=True,
-        weight=12.0,  # LLM classification with corrections
+        weight=9.6,  # LLM classification with corrections
         estimated_seconds=55
     ),
     StepDefinition(
@@ -103,7 +109,7 @@ STEP_REGISTRY: tuple[StepDefinition, ...] = (
                     "Education: degrees, institutions, years. Also infers CV owner's current location from employment/education history "
                     "for downstream geographic scope classification. Uses two-tier LLM strategy (cheap model + retry).",
         uses_llm=True,
-        weight=20.0,  # Largest stage - many entries to extract
+        weight=16.0,  # Largest stage - many entries to extract
         estimated_seconds=100
     ),
     StepDefinition(
@@ -113,7 +119,7 @@ STEP_REGISTRY: tuple[StepDefinition, ...] = (
         description="Writes the M1 research summary statement. A CV with its own research activities (M1) "
                     "keeps them verbatim, with no LLM call; a CV without them gets a narrative generated from its content.",
         uses_llm=True,
-        weight=8.0,  # Single LLM call for summary
+        weight=6.4,  # Single LLM call for summary
         estimated_seconds=40
     ),
     StepDefinition(
@@ -124,7 +130,7 @@ STEP_REGISTRY: tuple[StepDefinition, ...] = (
                     "publication types, abstracts, PMCIDs. Handles PMID, PMCID, and DOI lookups.",
         uses_llm=False,
         uses_api=True,
-        weight=10.0,  # API calls can be slow
+        weight=8.0,  # API calls can be slow
         estimated_seconds=50
     ),
     StepDefinition(
@@ -136,7 +142,7 @@ STEP_REGISTRY: tuple[StepDefinition, ...] = (
                     "Applies to education (B1, B2), training (C, C1, C2, C3), and position (D1, D2, D3) entries.",
         uses_llm=True,  # calls llm_client.call_llm; the ROR API is retired (#523)
         uses_api=False,
-        weight=5.0,  # Fewer calls than PubMed
+        weight=4.0,  # Fewer calls than PubMed
         estimated_seconds=25
     ),
     StepDefinition(
@@ -146,7 +152,7 @@ STEP_REGISTRY: tuple[StepDefinition, ...] = (
         description="LLM-reformats K-code (teaching) entries for readability. Standardizes teaching activity descriptions "
                     "into consistent format with course names, roles, dates, and institutions.",
         uses_llm=True,
-        weight=5.0,  # Usually few teaching entries
+        weight=4.0,  # Usually few teaching entries
         estimated_seconds=25
     ),
     StepDefinition(
@@ -156,7 +162,7 @@ STEP_REGISTRY: tuple[StepDefinition, ...] = (
         description="LLM-reformats non-enriched citations to Vancouver format. Standardizes publication citations "
                     "that couldn't be enriched via PubMed into consistent bibliographic format.",
         uses_llm=True,
-        weight=7.0,  # Variable depending on PubMed coverage
+        weight=5.6,  # Variable depending on PubMed coverage
         estimated_seconds=35
     ),
     StepDefinition(
@@ -168,8 +174,19 @@ STEP_REGISTRY: tuple[StepDefinition, ...] = (
                     "Routes presentations (R) and service activities (Q2) to Regional/National/International tables "
                     "based on inferred CV owner location. This is the primary output of the entire pipeline.",
         uses_llm=False,
-        weight=3.0,  # Fast Word doc generation
+        weight=2.4,  # Fast Word doc generation
         estimated_seconds=15
+    ),
+    StepDefinition(
+        number=13,
+        stage_id=CHECK_STAGE_ID,
+        name="Check and Repair",
+        description="Checks the finished document against the original CV and corrects what it can (LLM). "
+                    "The run is complete, and the document offered for download, only after this step. "
+                    "It never fails the run: on any error the document stage 6 built is delivered.",
+        uses_llm=True,
+        weight=20.0,  # A review of one to three minutes, then a repair of one to six
+        estimated_seconds=240
     ),
 )
 

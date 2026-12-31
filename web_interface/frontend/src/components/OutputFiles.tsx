@@ -71,16 +71,14 @@ export const isFinalDocx = (f: string) => f.endsWith('.docx') && !isReviewDocx(f
 const baseName = (f: string) => f.split('/').pop() || f
 
 /** A finished run's document and its review copy (null when none was
- *  written), by base name: the latest step that lists a final .docx. */
+ *  written), by base name, each from the latest step that lists one: the check
+ *  step lists a document only when it corrected it. */
 export function finalDocuments(steps: Pick<OutputFilesProps['step'], 'output_files'>[]): { docx: string; review: string | null } | null {
-  for (let i = steps.length - 1; i >= 0; i--) {
-    const files = visibleOutputFiles(steps[i], false)
-    const docx = files.find(isFinalDocx)
-    if (!docx) continue
-    const review = files.find(isReviewDocx)
-    return { docx: baseName(docx), review: review ? baseName(review) : null }
-  }
-  return null
+  const files = steps.flatMap((step) => visibleOutputFiles(step, false))
+  const docx = files.filter(isFinalDocx).pop()
+  if (!docx) return null
+  const review = files.filter(isReviewDocx).pop()
+  return { docx: baseName(docx), review: review ? baseName(review) : null }
 }
 
 /** The step's output files this user will actually see listed. */
@@ -104,9 +102,9 @@ export default function OutputFiles({ runId, step, onOpenJson, showFinalOutput =
   const isFinalStep = step.stage_id === '6'
   const docxFile = outputFiles.find(isFinalDocx)
 
-  // For the final step, exclude the docx from the additional files list
-  // since it's already shown prominently in the Final Output section
-  const additionalFiles = isFinalStep && docxFile
+  // The finished document has its own card; the check step ('7') lists it too
+  // when it corrected it. Neither step repeats it among its other files.
+  const additionalFiles = (isFinalStep || step.stage_id === '7') && docxFile
     ? outputFiles.filter(f => f !== docxFile)
     : outputFiles
 

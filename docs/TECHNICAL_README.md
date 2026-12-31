@@ -495,7 +495,7 @@ Related centralized modules outside `services/`:
 
 `web_interface/backend/app/pipeline/orchestrator.py` manages pipeline execution:
 
-1. Launches the 12-stage pipeline in a **background thread** (not async -- the pipeline uses synchronous I/O)
+1. Launches the 12-stage pipeline and the final check step in a **background thread** (not async -- the pipeline uses synchronous I/O)
 2. Captures `stdout`/`stderr` via `redirect_stdout`/`redirect_stderr`
 3. Parses captured output with regex patterns to detect progress (e.g., "Processing 5 of 10 sections") and converts to structured WebSocket events
 4. Persists step state (`Step` model) to the database at each transition

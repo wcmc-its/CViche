@@ -102,7 +102,7 @@ After you click **Start Pipeline**, CViche processes your CV through a series of
 
 The pipeline viewer shows:
 
-- **Left sidebar:** All 12 processing stages with status icons (pending, running, complete, or error).
+- **Left sidebar:** All 13 processing stages with status icons (pending, running, complete, or error).
 - **Top bar:** Your run ID, total processing cost, token usage, and overall status.
 - **Main panel:** Details for the currently selected stage, including logs and output files.
 
@@ -120,8 +120,7 @@ The pipeline viewer shows:
 10. **Teaching Formatter** -- Standardizes teaching activity descriptions into a consistent format.
 11. **Citation Formatter** -- Reformats publication citations that were not found in PubMed into standard Vancouver format.
 12. **WCM Word Template** -- Produces the final formatted Word document in the official WCM CV layout.
-
-After the last stage, CViche checks the finished CV against your original and corrects what it finds. This adds a few minutes; the CV can be downloaded once it is done.
+13. **Check and Repair** -- Checks the finished CV against your original and corrects what it can. This adds a few minutes; the CV can be downloaded once it is done.
 
 You can watch each stage complete in real time. If a stage encounters an error, it will be flagged and you can view the error details in the logs.
 

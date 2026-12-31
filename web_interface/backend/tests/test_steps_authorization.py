@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import datetime
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy.orm import object_session
@@ -13,6 +15,7 @@ from sqlalchemy.orm import object_session
 import app.services.artifact_service as artifact_service_mod
 from app.auth import COOKIE_NAME, create_session_cookie
 from app.models import Run, Step, User
+from app.pipeline.step_registry import CHECK_STAGE_ID
 
 
 def _user_and_run(db, role="user", suffix=""):
@@ -128,6 +131,21 @@ class TestStepDetailPreview:
         resp = client.get(f"/api/run/{run.id}/step/3")
         assert resp.status_code == 200, resp.text
         assert resp.json()["output_preview"] is not None
+
+    @pytest.mark.parametrize("role, previewed", [("user", False), ("staff", True)])
+    def test_only_staff_get_the_check_steps_preview(
+            self, client, db, seed_simple_mode, monkeypatch, tmp_path, role, previewed):
+        """Its first file lists what the repair changed, which the owner never sees."""
+        user, run = _user_and_run(db, role=role, suffix=f"-step-check-{role}")
+        _seed_local_file(monkeypatch, tmp_path, run.id, "cv_repair_changes.json",
+                         content=json.dumps({"entries": [{"text": "x"}]}).encode())
+        db.add(Step(run_id=run.id, step_number=13, stage_id=CHECK_STAGE_ID, step_name="Check",
+                    status="complete", output_files=json.dumps(["/o/cv_repair_changes.json"])))
+        db.commit()
+        _auth(client, user)
+        resp = client.get(f"/api/run/{run.id}/step/13")
+        assert resp.status_code == 200
+        assert (resp.json()["output_preview"] is not None) == previewed
 
 
 class TestDataFileAuthorization:
@@ -366,6 +384,24 @@ class TestPromptLogsAuthorization:
         _auth(client, staff)
         resp = client.get(f"/api/run/{run.id}/prompt-logs")
         assert resp.status_code == 200
+
+    @pytest.mark.parametrize("role, listed", [("user", 0), ("staff", 1)])
+    def test_only_staff_read_the_check_steps_prompts(
+            self, client, db, seed_simple_mode, monkeypatch, role, listed):
+        """They quote the review's findings, which the owner never sees (#1589)."""
+        user, run = _user_and_run(db, role=role, suffix=f"-pl-check-{role}")
+        run.started_at = datetime(2026, 1, 1)
+        db.add(Step(run_id=run.id, step_number=13, stage_id=CHECK_STAGE_ID, step_name="Check", status="complete"))
+        db.commit()
+        _auth(client, user)
+        key = "prompt_logs/2026-01-01_00-00-00_auto_repair_0123456789ab.txt"
+        monkeypatch.setattr("app.api.steps.get_storage", lambda: SimpleNamespace(
+            list_files=lambda run_id, prefix: [key], get_file=lambda run_id, key: b"the prompt"))
+
+        body = client.get(f"/api/run/{run.id}/prompt-logs", params={"step": 13}).json()
+
+        assert len(body["logs"]) == listed
+        assert ("message" in body) == (not listed)
 
     def test_unauthenticated_gets_401(self, client, db, seed_simple_mode):
         _, run = _user_and_run(db, suffix="-pl-u")

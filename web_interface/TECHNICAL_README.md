@@ -581,7 +581,7 @@ web_interface/
 │   │   │   └── websocket.py        # Real-time pipeline streaming
 │   │   ├── pipeline/               # Pipeline orchestration
 │   │   │   ├── orchestrator.py     # Main executor
-│   │   │   ├── step_registry.py    # 12-step definitions with weights and timing
+│   │   │   ├── step_registry.py    # 13-step definitions with weights and timing
 │   │   │   └── event_emitter.py    # WebSocket events
 │   │   ├── storage/                # File storage abstraction
 │   │   │   ├── base.py             # RunStorage abstract interface

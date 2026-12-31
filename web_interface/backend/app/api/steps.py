@@ -17,6 +17,7 @@ from app.auth import (
 from app.database import get_db
 from app.errors import bad_request, forbidden, internal_error, not_found
 from app.models import User
+from app.pipeline.step_registry import CHECK_STAGE_ID
 from app.schemas import LogEntry, StepDetail
 from app.services import artifact_service, prompt_log_service
 from app.services.malware_scan import require_clean_scan
@@ -79,7 +80,9 @@ def get_step_detail(
     # paths; the resolver takes basenames only (it 400s on a leading "/"), so
     # passing the raw path failed every completed step's detail request.
     output_preview = None
-    if output_files and step.status == "complete":
+    # The check step's files say what the review found and the repair did: staff only.
+    may_preview = step.stage_id != CHECK_STAGE_ID or can_view_all_runs(current_user)
+    if output_files and step.status == "complete" and may_preview:
         output_preview = artifact_service.generate_preview(
             db, run_id, Path(output_files[0]).name)
 
@@ -309,6 +312,13 @@ def get_prompt_logs(
     stage_id = prompt_log_service.resolve_stage_id_for_step(db, run_id, step)
     if stage_id is None:
         return JSONResponse(content={"logs": []})
+
+    # The check step's prompts quote the review's findings, which are staff-only (#1589).
+    if stage_id == CHECK_STAGE_ID and not can_view_all_runs(current_user):
+        return JSONResponse(content={
+            "logs": [], "stage_id": stage_id, "step": step,
+            "message": "Only admins and staff can see this step's prompts.",
+        })
 
     # Check if this stage doesn't have prompt logs
     if stage_id in prompt_log_service.STAGES_WITHOUT_PROMPT_LOGS:

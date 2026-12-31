@@ -1212,7 +1212,7 @@ def test_upload_creates_pending_step_rows(client, db, seed_simple_mode, tmp_path
     assert resp.status_code == 200, resp.text
     run_id = resp.json()["run_id"]
     steps = db.query(Step).filter(Step.run_id == run_id).order_by(Step.step_number).all()
-    assert len(steps) == len(STEP_REGISTRY) == 12
+    assert len(steps) == len(STEP_REGISTRY) == 13
     assert [(s.step_number, s.stage_id, s.step_name, s.status) for s in steps] == [
         (d.number, d.stage_id, d.name, "pending") for d in STEP_REGISTRY
     ]
