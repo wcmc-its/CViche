@@ -38,6 +38,7 @@ const STAGE_DESCRIPTIONS: Record<string, string> = {
   '5c': 'Reformats teaching entries (K-codes) into a consistent, readable format.',
   '5d': 'Reformats non-enriched citations to Vancouver bibliographic format.',
   '6': 'Generates the final WCM-formatted Word document with all sections filled by taxonomy code. Routes presentations and service activities to Regional/National/International tables based on inferred CV owner location.',
+  '7': 'Checks the finished document against the original CV and corrects what it can. The document can be downloaded once this is done.',
 }
 
 const STEP_WEIGHTS: Record<string, { weight: number; estimated_seconds: number }> = {
@@ -53,8 +54,9 @@ const STEP_WEIGHTS: Record<string, { weight: number; estimated_seconds: number }
   '5c': { weight: 5, estimated_seconds: 25 },
   '5d': { weight: 7, estimated_seconds: 35 },
   '6': { weight: 3, estimated_seconds: 15 },
+  '7': { weight: 25, estimated_seconds: 240 },
 }
-const TOTAL_WEIGHT = Object.values(STEP_WEIGHTS).reduce((sum, s) => sum + s.weight, 0)
+const UNKNOWN_STEP = { weight: 1, estimated_seconds: 30 }
 
 /** URL hash -> the id of the section a finished run's page scrolls to. */
 const HASH_TARGETS: Record<string, string> = {
@@ -125,11 +127,13 @@ export default function PipelineViewer({ runId, onBack, onNavigateToRun }: Pipel
   // Pure data derived state execution calculation — maps linear updates instantly on changes
   const calculateProgress = useCallback(() => {
     if (!runStatus?.steps) return 0
-    let completedWeight = 0, runningWeight = 0, runningProgress = 0
+    // Over the run's own steps: a run from before the check step has no '7'.
+    let totalWeight = 0, completedWeight = 0, runningWeight = 0, runningProgress = 0
 
     runStatus.steps.forEach((step) => {
       const stageId = step.stage_id || String(step.step_number)
-      const stepInfo = STEP_WEIGHTS[stageId] || { weight: 1, estimated_seconds: 30 }
+      const stepInfo = STEP_WEIGHTS[stageId] || UNKNOWN_STEP
+      totalWeight += stepInfo.weight
 
       if (step.status === 'complete') {
         completedWeight += stepInfo.weight
@@ -144,7 +148,7 @@ export default function PipelineViewer({ runId, onBack, onNavigateToRun }: Pipel
         }
       }
     })
-    return Math.round(Math.min(100, Math.max(0, ((completedWeight + runningWeight * runningProgress) / TOTAL_WEIGHT) * 100)))
+    return Math.round(Math.min(100, Math.max(0, ((completedWeight + runningWeight * runningProgress) / (totalWeight || 1)) * 100)))
   }, [runStatus?.steps, stepProgress, stepStartTimes])
 
   // Animation layout frame interpolator for progress bar visualization adjustments
@@ -285,7 +289,7 @@ export default function PipelineViewer({ runId, onBack, onNavigateToRun }: Pipel
   // admin/staff-only, and on a finished run the final .docx sits in the download card.
   const currentOutputCount = currentStepData
     ? visibleOutputFiles(currentStepData, canViewAllRuns).filter(
-        f => !(isComplete && currentStepData.stage_id === '6' && f.endsWith('.docx')),
+        f => !(isComplete && ['6', '7'].includes(currentStepData.stage_id ?? '') && f.endsWith('.docx')),
       ).length
     : 0
   const showInsights = !!(cvInsights && cvInsights.cv_owner_location?.inference_success)

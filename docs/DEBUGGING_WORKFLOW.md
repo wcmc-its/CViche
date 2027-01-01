@@ -109,7 +109,7 @@ caps the run's score into the RED do-not-deliver band.
 
 ### On the server (automatic)
 
-Every run auto-runs the doctor after stage 6 (gated by `CVICHE_RUN_DOCTOR`,
+Every web run ends with the "Check and Repair" step (stage `7`), which runs the doctor (gated by `CVICHE_RUN_DOCTOR`,
 unset/`1` = on, `0` = off), then corrects the document from what the doctor's
 model review found (the automatic repair, `app/pipeline/run_repair.py`). Both
 come before the run is marked complete, under time limits, and neither can fail
@@ -120,7 +120,7 @@ says what it did. The report describes the document as delivered, and is:
 
 - written to `stage_7_doctor/<uid>_doctor.json` (served by the admin stage-JSON
   viewer, and mirrored to S3 for the durable fallback),
-- attached to the final step's output files, so the UI lists it,
+- attached to that step's output files, so the UI lists it,
 - summarized as a one-line **Teams card** "Doctor" fact (substantive finding
   count + the most-severe lint; the full findings are in the JSON report).
 

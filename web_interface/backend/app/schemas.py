@@ -103,7 +103,7 @@ class RunStatus(BaseModel):
 class StepSummary(BaseModel):
     """Summary of a single step."""
     step_number: int
-    stage_id: str | None = None  # e.g., '1a', '1b', '2', '3a', '3b', '4', '4.5', '5', '5b', '5c', '5d', '6'
+    stage_id: str | None = None  # e.g., '1a', '1b', '2', '3a', '3b', '4', '4.5', '5', '5b', '5c', '5d', '6', '7'
     step_name: str
     status: str
     started_at: TZDateTime | None = None

@@ -428,7 +428,7 @@ class Step(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     run_id = Column(String(10), ForeignKey("runs.id"), nullable=False, index=True)
     step_number = Column(Integer, nullable=False)  # 1-12
-    stage_id = Column(String(10), nullable=True)  # e.g., '1a', '1b', '2', '3a', '3b', '4', '4.5', '5', '5b', '5c', '5d', '6'
+    stage_id = Column(String(10), nullable=True)  # e.g., '1a', '1b', '2', '3a', '3b', '4', '4.5', '5', '5b', '5c', '5d', '6', '7'
     step_name = Column(String(255), nullable=False)
     status = Column(String(20), nullable=False)  # "pending", "running", "complete", "error"
     started_at = Column(UTCDateTime)

@@ -51,7 +51,7 @@ from app.pipeline.run_repair import (
     repaired_report,
     write_changes,
 )
-from app.pipeline.step_registry import STEP_REGISTRY, get_step_by_stage_id
+from app.pipeline.step_registry import CHECK_STAGE_ID, STEP_REGISTRY, get_step_by_stage_id
 from app.services.cv_owner_service import CV_OWNER_STAGE_ID, read_cv_owner_name
 from app.services.review_comments import REVIEW_DOCX_ERRORS, comment_map_path, write_review_docx
 from app.storage import get_storage
@@ -313,7 +313,7 @@ class CancelledException(Exception):
 STAGE_WORKER_EXIT_GRACE_SECONDS = 30
 
 
-# Limits for what follows the last stage, before the run is complete. A review
+# Limits for the check step, which has no stage timeout of its own. A review
 # takes one to three minutes and a repair one to six; one past its limit is
 # given up and the run completes with the document stage 6 built.
 REVIEW_TIMEOUT_S = 600
@@ -671,6 +671,11 @@ class PipelineOrchestrator:
         # How stage 6 built the document, for the repair to build it again.
         self._first_render: FirstRender | None = None
 
+        # What the check step found, for the score and the terminal card: the
+        # doctor's report, and its outcome (None until the step has run).
+        self._doctor: dict | None = None
+        self._doctor_outcome: str | None = None
+
         # Set by _copy_to_pipeline_input when the upload is a PDF (#806).
         self.pdf_conversion: ConversionResult | None = None
 
@@ -999,9 +1004,11 @@ class PipelineOrchestrator:
         storage = get_storage()
         self._rehydrate_stage_errors(storage)
 
-        effective_start = start_step_number
+        # The repair needs stage 6's own render call, which only a process that
+        # ran stage 6 holds, so a retry of the check step starts there.
+        effective_start = min(start_step_number, get_step_by_stage_id('6').number)
         for step_def in STEP_REGISTRY:
-            if step_def.number >= start_step_number:
+            if step_def.number >= effective_start:
                 break
             raw_path = output_paths.get(step_def.stage_id)
             if raw_path is None:
@@ -1104,7 +1111,9 @@ class PipelineOrchestrator:
                 # May lower the resume point if an earlier output is unrecoverable.
                 start_step_number = self._prepare_resume(run, start_step_number)
 
-            # Execute all 12 stages (or, on retry, from the failed step onward)
+            # Execute every step (or, on retry, from the failed step onward). The
+            # last one checks the finished document against the source CV and
+            # corrects it before anyone reads it.
             for step_def in STEP_REGISTRY:
                 if start_step_number is not None and step_def.number < start_step_number:
                     continue
@@ -1112,15 +1121,8 @@ class PipelineOrchestrator:
                 self.check_cancelled()
                 await self.execute_step(step_def.number, step_def.stage_id, cv_path)
 
-            # Check the finished document against the source CV and correct what
-            # the check finds, before anyone reads it. Gated by CVICHE_RUN_DOCTOR
-            # and best-effort: whatever goes wrong here, the run completes with
-            # the document stage 6 built.
-            self.check_cancelled()
-            doctor, doctor_outcome = await self._run_doctor_best_effort()
-
-            # Final cancellation check. A cancel signalled during the last stage
-            # or the check above must not be lost: re-checking here routes it
+            # Final cancellation check. A cancel signalled during the last step
+            # must not be lost: re-checking here routes it
             # into the CancelledException handler instead of falling through to
             # the "complete" commit below.
             self.check_cancelled()
@@ -1158,7 +1160,7 @@ class PipelineOrchestrator:
                     persist_score_columns,
                 )
                 score = await asyncio.get_running_loop().run_in_executor(
-                    None, compute_and_cache_score, self.run_id, doctor_outcome
+                    None, compute_and_cache_score, self.run_id, self._doctor_outcome
                 )
                 # On this thread: self.db must not be touched from the executor.
                 persist_score_columns(self.db, self.run_id, score)
@@ -1170,7 +1172,7 @@ class PipelineOrchestrator:
             # the Teams message includes it. Fully decoupled and best-effort:
             # notify_run_terminal swallows all failures, so this never affects
             # run status (which is already committed above).
-            await self._notify_terminal(run, score, doctor)
+            await self._notify_terminal(run, score, self._doctor)
 
         except CancelledException:
             if self._stopped_by_shutdown():
@@ -1325,7 +1327,16 @@ class PipelineOrchestrator:
         from app.services.batch_completion import notify_if_batch_complete
         await asyncio.get_running_loop().run_in_executor(None, notify_if_batch_complete, run.batch_id)
 
-    async def _run_doctor_best_effort(self) -> tuple[dict | None, str]:
+    async def _check_document(self, step_number: int) -> dict[str, Any]:
+        """The check step: its files and cost, as `execute_step` records them.
+        Best-effort: whatever goes wrong but a cancel, the run completes with
+        the document stage 6 built."""
+        spent_before = self.total_cost
+        files: list[str] = []
+        self._doctor, self._doctor_outcome = await self._run_doctor_best_effort(step_number, files)
+        return {"output_files": files, "cost": round(self.total_cost - spent_before, 6)}
+
+    async def _run_doctor_best_effort(self, step_number: int, files: list[str]) -> tuple[dict | None, str]:
         """Run the doctor and the repair without letting them fail the run;
         returns the report (None when there is none) and its outcome for the
         score: DOCTOR_RAN, DOCTOR_SKIPPED (CVICHE_RUN_DOCTOR=0) or DOCTOR_FAILED.
@@ -1333,15 +1344,15 @@ class PipelineOrchestrator:
         from app.services.quality_score_service import DOCTOR_FAILED, DOCTOR_RAN, DOCTOR_SKIPPED
 
         try:
-            doctor = await self._run_doctor()
+            doctor = await self._run_doctor(step_number, files)
         except CancelledException:
             raise
         except Exception as e:
             logger.warning("Run doctor failed for run %s: %s", self.run_id, redacted_error_label(e))
             logger.debug("Run doctor failed for run %s: %s", self.run_id, e)
             try:
-                # A failed output_files commit would leave the session in
-                # pending-rollback and strip the submitter off the card.
+                # A failed commit would leave the session in pending-rollback
+                # and strip the submitter off the card.
                 self.db.rollback()
             except Exception:
                 logger.warning("Rollback after the doctor failed for run %s also failed",
@@ -1383,7 +1394,7 @@ class PipelineOrchestrator:
             await asyncio.to_thread(guard.wait_idle, STAGE_WORKER_EXIT_GRACE_SECONDS)
             raise
 
-    async def _run_doctor(self) -> dict | None:
+    async def _run_doctor(self, step_number: int, files: list[str]) -> dict | None:
         """Run cross-stage lints over this run's artifacts, correct the
         document from what the model review found, and publish the report.
 
@@ -1394,9 +1405,9 @@ class PipelineOrchestrator:
         with it onto the worker thread, so those calls' prompt logs stay in
         the run's own directory. The report, on the document as corrected,
         lands in the pipeline outputs dir at stage_7_doctor/<uid>_doctor.json
-        -- a location the stage-JSON viewer already serves -- then is attached
-        to the final step's output_files so the UI lists it, and mirrored to
-        durable storage for the S3 fallback. Returns the report dict, or None
+        -- a location the stage-JSON viewer already serves. Every file written
+        is added to ``files`` as it is, so one that stands when a later part
+        fails is still listed and mirrored. Returns the report dict, or None
         when disabled.
         """
         enabled, _ = get_config("doctor", "CVICHE_RUN_DOCTOR", default="1")
@@ -1404,20 +1415,9 @@ class PipelineOrchestrator:
             return None
 
         loop = asyncio.get_running_loop()
-        started = utc_now()
-        # Read here, on the orchestrator's thread (like _submitter_label: the
-        # session must not be touched from an executor thread).
-        step = (
-            self.db.query(Step)
-            .filter(Step.run_id == self.run_id)
-            .order_by(Step.step_number.desc())
-            .first()
-        )
-        finished = self._get_output_paths()['6']
-        new_files: list[str] = []
         if self._first_render is not None:
-            new_files.append(str(await asyncio.to_thread(write_changes, finished, no_changes(self.document_uid))))
-        step_number = step.step_number if step is not None else None
+            files.append(str(await asyncio.to_thread(
+                write_changes, self._get_output_paths()['6'], no_changes(self.document_uid))))
         reviewed = LlmUsage()
         try:
             payload = await self._review_document(reviewed)
@@ -1425,32 +1425,16 @@ class PipelineOrchestrator:
             await self._track_spent(step_number, reviewed)
         self.check_cancelled()
         payload, repaired_files = await self._repair_best_effort(payload, step_number)
-
-        out_path = await loop.run_in_executor(None, self._write_doctor_report, payload)
-        new_files = list(dict.fromkeys([*new_files, *repaired_files, str(out_path)]))
+        files += [f for f in repaired_files if f not in files]
+        files.append(str(await loop.run_in_executor(None, self._write_doctor_report, payload)))
         review_path = await loop.run_in_executor(None, self._review_docx, payload)
         if review_path is not None:
-            new_files += [str(review_path), str(comment_map_path(review_path))]
-
-        if step is not None:
-            files = json.loads(step.output_files) if step.output_files else []
-            added = [f for f in new_files if f not in files]
-            if added:
-                step.output_files = json.dumps(files + added)
-                self.db.commit()
-            # The review's prompt logs come after the last step's sync (#2180).
-            await asyncio.to_thread(self._sync_prompt_logs_to_storage, started, step.step_number)
-
-        await loop.run_in_executor(
-            None, self._persist_outputs_to_storage, new_files
-        )
+            files += [str(review_path), str(comment_map_path(review_path))]
         return payload
 
-    async def _track_spent(self, step_number: int | None, usage: LlmUsage) -> None:
+    async def _track_spent(self, step_number: int, usage: LlmUsage) -> None:
         """Add what a review or a repair paid for to the run, also when it was
         given up. Best-effort: the document and its report matter more."""
-        if step_number is None:
-            return
         try:
             await self._track_llm_cost(step_number, usage.cost, usage.token_totals())
         except Exception as e:
@@ -1470,7 +1454,7 @@ class PipelineOrchestrator:
                 logger.warning("Model review of run %s outlasted its limit; free checks only", self.run_id)
         return await self._within(FREE_DOCTOR_TIMEOUT_S, lambda _: self._doctor_report())
 
-    async def _repair_best_effort(self, report: dict, step_number: int | None) -> tuple[dict, list[str]]:
+    async def _repair_best_effort(self, report: dict, step_number: int) -> tuple[dict, list[str]]:
         """Correct the document from ``report``'s model review: the report on
         the document that stands afterwards, and the files written. On any
         failure but a cancel, ``report`` and no files: the document is still
@@ -1582,6 +1566,7 @@ class PipelineOrchestrator:
             step = Step(
                 run_id=self.run_id,
                 step_number=step_number,
+                stage_id=stage_id,
                 step_name=step_def.name,
                 status="pending"
             )
@@ -1604,9 +1589,12 @@ class PipelineOrchestrator:
             # then raises TimeoutError into the except below instead of
             # leaving the run pinned at "running" forever. Translate it to a
             # clear, user-facing message rather than a bare asyncio error.
+            # The check step keeps its own limits and is never failed by one.
             stage_timeout = _get_stage_timeout_seconds()
             try:
-                if stage_timeout > 0:
+                if stage_id == CHECK_STAGE_ID:
+                    result = await self._check_document(step_number)
+                elif stage_timeout > 0:
                     result = await asyncio.wait_for(
                         self._execute_stage_logic(stage_id, cv_path),
                         timeout=stage_timeout,

@@ -21,7 +21,11 @@ from pathlib import Path
 
 import pytest
 
-from app.pipeline.step_registry import STEP_REGISTRY, validate_registry
+from app.pipeline.step_registry import (
+    CHECK_STAGE_ID,
+    STEP_REGISTRY,
+    validate_registry,
+)
 
 # repo_root/web_interface/backend/tests/test_x.py -> parents[3] == repo_root,
 # matching the sys.path setup other backend tests use for `src/` (e.g.
@@ -42,11 +46,12 @@ def test_registry_order_matches_run_full_pipeline_driver():
     '3' is excluded from the CLI's list: per run_full_pipeline.py's own
     --stage help text it means "run 3a then 3b together", a CLI-only alias
     for two existing stages, not a distinct pipeline stage -- it has no
-    STEP_REGISTRY entry and no stage_3 output file.
+    STEP_REGISTRY entry and no stage_3 output file. CHECK_STAGE_ID is the web
+    driver's own last step.
     """
     cli_stage_order = [s for s in run_full_pipeline.get_stage_order() if s != '3']
     registry_stage_order = [step.stage_id for step in STEP_REGISTRY]
-    assert registry_stage_order == cli_stage_order
+    assert registry_stage_order == [*cli_stage_order, CHECK_STAGE_ID]
 
 
 def test_step_registry_is_a_tuple():
